@@ -7,14 +7,8 @@
 
   let { activeLogbook = null } = $props();
 
-  const AMSAT_SLOT_LABELS = [
-    '-24h to -20h',
-    '-20h to -16h',
-    '-16h to -12h',
-    '-12h to -8h',
-    '-8h to -4h',
-    '-4h to now'
-  ];
+  const PASS_PRESET_KEY = 'signalbook.satellites.passPreset';
+  const HOURS_24 = Array.from({ length: 24 }, (_, idx) => idx);
 
   const AMSAT_STATES = {
     heard: {
@@ -53,12 +47,80 @@
     'KP4/KF0ACN': '2026-11-28'
   };
 
+  function loadStoredPreset() {
+    const defaults = {
+      stationGrid: 'EN34',
+      minElevation: 0,
+      minAzimuth: 0,
+      maxAzimuth: 360,
+      satFilter: 'all',
+      timeWindow: 'all'
+    };
+    if (typeof window === 'undefined') return defaults;
+    try {
+      const raw = window.localStorage.getItem(PASS_PRESET_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        stationGrid: typeof parsed.stationGrid === 'string' ? parsed.stationGrid : defaults.stationGrid,
+        minElevation: Number.isFinite(Number(parsed.minElevation)) ? Number(parsed.minElevation) : 0,
+        minAzimuth: Number.isFinite(Number(parsed.minAzimuth)) ? Number(parsed.minAzimuth) : 0,
+        maxAzimuth: Number.isFinite(Number(parsed.maxAzimuth)) ? Number(parsed.maxAzimuth) : 360,
+        satFilter: typeof parsed.satFilter === 'string' ? parsed.satFilter : 'all',
+        timeWindow: typeof parsed.timeWindow === 'string' ? parsed.timeWindow : 'all'
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  const initialPreset = loadStoredPreset();
+
   let activeTab = $state('passes'); // 'passes' | 'amsat' | 'hamsat'
-  let minElevation = $state('0');
+  let passSearchOpen = $state(false);
+  let stationGrid = $state(initialPreset.stationGrid);
+  let minElevation = $state(initialPreset.minElevation);
+  let minAzimuth = $state(initialPreset.minAzimuth);
+  let maxAzimuth = $state(initialPreset.maxAzimuth);
+  let satFilter = $state(initialPreset.satFilter);
+  let timeWindow = $state(initialPreset.timeWindow);
+  let presetSaved = $state(false);
+  let workableOnly = $state(false);
 
   let loading = $state(true);
   let error = $state('');
   let satData = $state(null);
+
+  function savePassPreset() {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(
+        PASS_PRESET_KEY,
+        JSON.stringify({
+          stationGrid: stationGrid.trim().toUpperCase(),
+          minElevation: Number(minElevation || 0),
+          minAzimuth: Number(minAzimuth || 0),
+          maxAzimuth: Number(maxAzimuth || 360),
+          satFilter,
+          timeWindow
+        })
+      );
+      presetSaved = true;
+      setTimeout(() => {
+        presetSaved = false;
+      }, 2200);
+    } catch {
+      // Ignore storage write errors in restricted contexts.
+    }
+  }
+
+  function resetPassFilters() {
+    minElevation = 0;
+    minAzimuth = 0;
+    maxAzimuth = 360;
+    satFilter = 'all';
+    timeWindow = 'all';
+  }
 
   async function loadSatellites(signal) {
     loading = true;
@@ -87,16 +149,118 @@
   let amsatRows = $derived(satData?.amsat_status || []);
   let hamsatAlerts = $derived(satData?.hamsat_alerts || []);
 
+  let availableSatellites = $derived.by(() => {
+    const seen = new Set();
+    for (const p of passes) {
+      if (p.sat_name) seen.add(p.sat_name);
+    }
+    return Array.from(seen);
+  });
+
+  let passFilterCount = $derived.by(() => {
+    let count = 0;
+    if (Number(minElevation || 0) > 0) count += 1;
+    if (Number(minAzimuth || 0) > 0 || Number(maxAzimuth ?? 360) < 360) count += 1;
+    if (satFilter !== 'all') count += 1;
+    if (timeWindow !== 'all') count += 1;
+    return count;
+  });
+
+  let filteredPasses = $derived.by(() => {
+    const elThreshold = Math.max(0, Math.min(90, Number(minElevation || 0)));
+    const azMin = Math.max(0, Math.min(360, Number(minAzimuth || 0)));
+    const azMax = Math.max(0, Math.min(360, Number(maxAzimuth ?? 360)));
+
+    let windowLimitMs = null;
+    if (timeWindow !== 'all' && passes.length > 0) {
+      const hours = Number(timeWindow);
+      const earliest = Math.min(
+        ...passes.map((p) => Date.parse(p.aos_utc)).filter((t) => !Number.isNaN(t))
+      );
+      if (Number.isFinite(earliest) && Number.isFinite(hours)) {
+        windowLimitMs = earliest + hours * 3600 * 1000;
+      }
+    }
+
+    return passes.filter((p) => {
+      if (Number(p.max_elevation || 0) < elThreshold) return false;
+      if (satFilter !== 'all' && p.sat_name !== satFilter) return false;
+
+      const aosAz = Number(p.aos_azimuth ?? 0);
+      const losAz = Number(p.los_azimuth ?? 0);
+      if (azMin > 0 || azMax < 360) {
+        const aosInRange = aosAz >= azMin && aosAz <= azMax;
+        const losInRange = losAz >= azMin && losAz <= azMax;
+        if (!aosInRange && !losInRange) return false;
+      }
+
+      if (windowLimitMs !== null) {
+        const aosMs = Date.parse(p.aos_utc);
+        if (!Number.isNaN(aosMs) && aosMs > windowLimitMs) return false;
+      }
+
+      return true;
+    });
+  });
+
+  let amsatKpis = $derived.by(() => {
+    const tracked = amsatRows.length;
+    const activeLastHour = amsatRows.filter((row) => {
+      const slots = row.slots || [];
+      if (slots.length === 0) return false;
+      const latest = String(slots[slots.length - 1] || '').toLowerCase();
+      return latest === 'heard' || latest === 'crew_active';
+    }).length;
+    const nextPass = passes.length > 0 ? passes[0] : null;
+    return { tracked, activeLastHour, nextPass };
+  });
+
+  let passSatNames = $derived(new Set(passes.map((p) => p.sat_name)));
+
+  function isAlertWorkable(alert) {
+    if (typeof alert?.workable === 'boolean') return alert.workable;
+    if (passSatNames.has(alert?.sat_name)) return true;
+    const grids = alert?.grids || [];
+    return grids.some((g) => gridStatusFor(alert, g) === 'unworked');
+  }
+
+  let enrichedHamsatAlerts = $derived(
+    hamsatAlerts.map((alert) => ({
+      ...alert,
+      isWorkable: isAlertWorkable(alert)
+    }))
+  );
+
+  let workableCount = $derived(
+    enrichedHamsatAlerts.filter((a) => a.isWorkable).length
+  );
+
+  let visibleHamsatAlerts = $derived(
+    workableOnly
+      ? enrichedHamsatAlerts.filter((a) => a.isWorkable)
+      : enrichedHamsatAlerts
+  );
+
   let satTabs = $derived([
-    { id: 'passes', label: 'Upcoming passes', count: passes.length },
+    { id: 'passes', label: 'Upcoming passes', count: filteredPasses.length },
     { id: 'amsat', label: 'AMSAT status', count: amsatRows.length },
     { id: 'hamsat', label: 'Hamsat activations', count: hamsatAlerts.length }
   ]);
 
-  let filteredPasses = $derived.by(() => {
-    const threshold = Number(minElevation || 0);
-    return passes.filter((p) => Number(p.max_elevation || 0) >= threshold);
-  });
+  function expandTo24Hours(slots) {
+    if (!Array.isArray(slots) || slots.length === 0) {
+      return HOURS_24.map(() => 'not_heard');
+    }
+    if (slots.length >= 24) {
+      return slots.slice(slots.length - 24);
+    }
+    const result = [];
+    for (let h = 0; h < 24; h += 1) {
+      const idx = Math.min(slots.length - 1, Math.floor((h * slots.length) / 24));
+      result.push(slots[idx]);
+    }
+    return result;
+  }
 
   function formatUtcTime(iso) {
     if (!iso) return '--';
@@ -188,29 +352,189 @@
         </div>
 
         {#if activeTab === 'passes'}
-          <div class="inline-flex items-center gap-2 pb-2 text-sm text-muted">
-            <label for="sat-min-el">Minimum elevation</label>
-            <select
-              id="sat-min-el"
-              class="select !w-auto !min-h-8 !py-1 !px-2 text-[13px]"
-              bind:value={minElevation}
+          <div class="inline-flex flex-wrap items-center gap-2 pb-2">
+            <button
+              type="button"
+              class="btn btn-sm"
+              class:btn-primary={passSearchOpen}
+              aria-expanded={passSearchOpen}
+              aria-controls="sat-pass-search"
+              onclick={() => (passSearchOpen = !passSearchOpen)}
             >
-              <option value="0">All passes</option>
-              <option value="30">30° or higher</option>
-              <option value="50">50° or higher</option>
-            </select>
+              <span>Pass search</span>
+              {#if passFilterCount > 0}
+                <span
+                  class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full text-[11px] font-mono font-semibold tabular-nums {passSearchOpen
+                    ? 'bg-surface/20 text-accent-contrast'
+                    : 'bg-confirmed-bg text-confirmed'}"
+                >
+                  {passFilterCount}
+                </span>
+              {/if}
+            </button>
+            {#if passFilterCount > 0}
+              <button type="button" class="btn btn-sm btn-ghost" onclick={resetPassFilters}>
+                Reset
+              </button>
+            {/if}
+          </div>
+        {:else if activeTab === 'hamsat'}
+          <div class="inline-flex items-center gap-2 pb-2">
+            <button
+              type="button"
+              class="btn btn-sm"
+              class:btn-primary={workableOnly}
+              aria-pressed={workableOnly}
+              onclick={() => (workableOnly = !workableOnly)}
+            >
+              <span>Workable only</span>
+              <span
+                class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full text-[11px] font-mono font-semibold tabular-nums {workableOnly
+                  ? 'bg-surface/20 text-accent-contrast'
+                  : 'bg-confirmed-bg text-confirmed'}"
+              >
+                {workableCount}
+              </span>
+            </button>
           </div>
         {/if}
       </div>
 
       {#if activeTab === 'passes'}
         <div id="panel-passes" role="tabpanel" aria-labelledby="tab-passes">
+          {#if passSearchOpen}
+            <div
+              id="sat-pass-search"
+              class="px-5 py-4 border-b border-border-muted bg-subtle/60 grid grid-cols-1 md:grid-cols-2 gap-4"
+            >
+              <div class="p-4 rounded-md border border-border-muted bg-surface flex flex-col gap-3">
+                <h2 class="text-sm font-semibold text-ink">Your station</h2>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div class="flex flex-col gap-1">
+                    <label for="sat-station-grid" class="text-xs font-medium text-muted">Grid square</label>
+                    <input
+                      id="sat-station-grid"
+                      type="text"
+                      maxlength="8"
+                      class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono uppercase"
+                      placeholder="EN34"
+                      bind:value={stationGrid}
+                    />
+                  </div>
+
+                  <div class="flex flex-col gap-1">
+                    <label for="sat-min-el" class="text-xs font-medium text-muted">
+                      Min elevation ({minElevation}°)
+                    </label>
+                    <div class="flex items-center gap-2">
+                      <input
+                        id="sat-min-el"
+                        type="range"
+                        min="0"
+                        max="90"
+                        step="5"
+                        class="flex-1 accent-accent"
+                        bind:value={minElevation}
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="90"
+                        aria-label="Minimum elevation degrees"
+                        class="input !w-16 !min-h-8 !py-1 !px-2 text-xs mono text-right"
+                        bind:value={minElevation}
+                      />
+                    </div>
+                  </div>
+
+                  <div class="flex flex-col gap-1">
+                    <label for="sat-min-az" class="text-xs font-medium text-muted">Min azimuth (0–360°)</label>
+                    <input
+                      id="sat-min-az"
+                      type="number"
+                      min="0"
+                      max="360"
+                      class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono"
+                      bind:value={minAzimuth}
+                    />
+                  </div>
+
+                  <div class="flex flex-col gap-1">
+                    <label for="sat-max-az" class="text-xs font-medium text-muted">Max azimuth (0–360°)</label>
+                    <input
+                      id="sat-max-az"
+                      type="number"
+                      min="0"
+                      max="360"
+                      class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono"
+                      bind:value={maxAzimuth}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div class="p-4 rounded-md border border-border-muted bg-surface flex flex-col justify-between gap-3">
+                <div class="flex flex-col gap-3">
+                  <h2 class="text-sm font-semibold text-ink">Satellite and time window</h2>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="flex flex-col gap-1">
+                      <label for="sat-name-filter" class="text-xs font-medium text-muted">Satellite</label>
+                      <select
+                        id="sat-name-filter"
+                        class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                        bind:value={satFilter}
+                      >
+                        <option value="all">All satellites</option>
+                        {#each availableSatellites as name}
+                          <option value={name}>{name}</option>
+                        {/each}
+                      </select>
+                    </div>
+
+                    <div class="flex flex-col gap-1">
+                      <label for="sat-time-window" class="text-xs font-medium text-muted">Time window</label>
+                      <select
+                        id="sat-time-window"
+                        class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                        bind:value={timeWindow}
+                      >
+                        <option value="all">All upcoming passes</option>
+                        <option value="3">Next 3 hours</option>
+                        <option value="6">Next 6 hours</option>
+                        <option value="12">Next 12 hours</option>
+                        <option value="24">Next 24 hours</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-muted">
+                  <span class="text-xs text-muted">
+                    {#if presetSaved}
+                      <span class="text-confirmed font-medium">Preset saved to this browser.</span>
+                    {:else}
+                      Save station and pass filters for your next visit.
+                    {/if}
+                  </span>
+                  <div class="inline-flex items-center gap-2">
+                    <button type="button" class="btn btn-sm" onclick={resetPassFilters}>
+                      Reset
+                    </button>
+                    <button type="button" class="btn btn-sm btn-primary" onclick={savePassPreset}>
+                      Save preset
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          {/if}
+
           {#if filteredPasses.length === 0}
             <div class="card-body">
               <StateBox
                 state="empty"
-                title="No passes meet this elevation threshold"
-                message="Lower the minimum elevation filter to view additional passes."
+                title="No passes match your search criteria"
+                message="Lower the minimum elevation or widen the azimuth and satellite filters to see more passes."
               />
             </div>
           {:else}
@@ -268,80 +592,76 @@
         </div>
       {:else if activeTab === 'amsat'}
         <div id="panel-amsat" role="tabpanel" aria-labelledby="tab-amsat">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 border-b border-border-muted bg-subtle/40">
+            <div class="px-4 py-3 rounded-md border border-border-muted bg-surface flex flex-col gap-0.5">
+              <span class="text-xs font-medium text-muted">Satellites tracked</span>
+              <span class="text-2xl font-bold leading-tight text-ink mono tabular-nums">
+                {amsatKpis.tracked}
+              </span>
+              <span class="text-xs text-muted">Reporting in AMSAT status feed</span>
+            </div>
+
+            <div class="px-4 py-3 rounded-md border border-border-muted bg-surface flex flex-col gap-0.5">
+              <span class="text-xs font-medium text-muted">Active last hour</span>
+              <span class="text-2xl font-bold leading-tight text-confirmed mono tabular-nums">
+                {amsatKpis.activeLastHour}
+              </span>
+              <span class="text-xs text-muted">Heard or crew active in latest hour</span>
+            </div>
+
+            <div class="px-4 py-3 rounded-md border border-border-muted bg-surface flex flex-col gap-0.5">
+              <span class="text-xs font-medium text-muted">Next pass</span>
+              {#if amsatKpis.nextPass}
+                <span class="text-lg font-bold leading-tight text-ink callsign truncate">
+                  {amsatKpis.nextPass.sat_name}
+                  <span class="mono font-semibold text-confirmed text-sm ml-1">
+                    {amsatKpis.nextPass.max_elevation}°
+                  </span>
+                </span>
+                <span class="text-xs text-muted utc-time">
+                  AOS {formatUtcTime(amsatKpis.nextPass.aos_utc)}
+                </span>
+              {:else}
+                <span class="text-lg font-bold leading-tight text-muted mono">--</span>
+                <span class="text-xs text-muted">No upcoming passes loaded</span>
+              {/if}
+            </div>
+          </div>
+
           <div
             class="flex flex-wrap items-center gap-4 px-5 py-3 border-b border-border-muted bg-subtle text-[13px] text-muted"
             aria-label="AMSAT status legend"
           >
-            <span class="inline-flex items-center gap-2">
-              <span
-                class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border font-mono text-xs font-semibold leading-tight text-confirmed bg-confirmed-bg border-confirmed/35"
-                aria-hidden="true"
-              >
-                <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
-                  <path
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M2.2 6.2 4.8 8.8 9.8 3.2"
-                  />
-                </svg>
-                <span>H</span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-flex items-center justify-center w-6 h-5 rounded-sm border font-mono text-xs font-semibold text-confirmed bg-confirmed-bg border-confirmed/35">
+                H
               </span>
               <span>Heard</span>
             </span>
 
-            <span class="inline-flex items-center gap-2">
-              <span
-                class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border font-mono text-xs font-semibold leading-tight text-queued bg-queued-bg border-queued/35"
-                aria-hidden="true"
-              >
-                <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
-                  <polygon points="6,1.5 7.4,4.4 10.6,4.8 8.2,7 8.8,10.2 6,8.6 3.2,10.2 3.8,7 1.4,4.8 4.6,4.4" fill="currentColor" />
-                </svg>
-                <span>C</span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-flex items-center justify-center w-6 h-5 rounded-sm border font-mono text-xs font-semibold text-queued bg-queued-bg border-queued/35">
+                C
               </span>
               <span>Crew active</span>
             </span>
 
-            <span class="inline-flex items-center gap-2">
-              <span
-                class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border font-mono text-xs font-semibold leading-tight text-worked bg-worked-bg border-worked/35"
-                aria-hidden="true"
-              >
-                <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
-                  <path
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M1.5 6h2l1.3-3 2.2 6 1.5-3h2"
-                  />
-                </svg>
-                <span>T</span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-flex items-center justify-center w-6 h-5 rounded-sm border font-mono text-xs font-semibold text-worked bg-worked-bg border-worked/35">
+                T
               </span>
               <span>Telemetry only</span>
             </span>
 
-            <span class="inline-flex items-center gap-2">
-              <span
-                class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border font-mono text-xs font-semibold leading-tight text-alert bg-alert-bg border-alert/35"
-                aria-hidden="true"
-              >
-                <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
-                  <path
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    d="M3 3l6 6M9 3 3 9"
-                  />
-                </svg>
-                <span>N</span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-flex items-center justify-center w-6 h-5 rounded-sm border font-mono text-xs font-semibold text-alert bg-alert-bg border-alert/35">
+                N
               </span>
               <span>Not heard</span>
+            </span>
+
+            <span class="text-xs text-muted ml-auto">
+              24-hour pill timeline from 0h (oldest) to 23h (latest)
             </span>
           </div>
 
@@ -360,68 +680,47 @@
                   <tr>
                     <th scope="col">Satellite</th>
                     <th scope="col">Mode</th>
-                    {#each AMSAT_SLOT_LABELS as label}
-                      <th scope="col" class="text-center mono">{label}</th>
-                    {/each}
+                    <th scope="col">
+                      <div class="flex items-center justify-between gap-2 min-w-[576px]">
+                        <span>24-hour status timeline</span>
+                        <span class="mono text-[11px] font-normal text-muted">0h to 23h</span>
+                      </div>
+                    </th>
                     <th scope="col">Latest</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each amsatRows as row (row.sat_name)}
                     {@const latest = latestAmsatBadge(row.slots)}
+                    {@const hours = expandTo24Hours(row.slots)}
                     <tr>
-                      <td class="callsign">{row.sat_name}</td>
-                      <td>{row.mode}</td>
-                      {#each row.slots || [] as slot, idx}
-                        {@const meta = slotMeta(slot)}
-                        <td class="text-center">
-                          <span
-                            class={`inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border font-mono text-xs font-semibold leading-tight ${meta.cls}`}
-                            title={`${row.sat_name} (${AMSAT_SLOT_LABELS[idx] || 'Slot'}): ${meta.label}`}
-                            aria-label={`${row.sat_name} ${AMSAT_SLOT_LABELS[idx] || ''}: ${meta.label}`}
-                          >
-                            {#if meta.code === 'H'}
-                              <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                                <path
-                                  fill="none"
-                                  stroke="currentColor"
-                                  stroke-width="1.8"
-                                  stroke-linecap="round"
-                                  stroke-linejoin="round"
-                                  d="M2.2 6.2 4.8 8.8 9.8 3.2"
-                                />
-                              </svg>
-                            {:else if meta.code === 'C'}
-                              <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                                <polygon points="6,1.5 7.4,4.4 10.6,4.8 8.2,7 8.8,10.2 6,8.6 3.2,10.2 3.8,7 1.4,4.8 4.6,4.4" fill="currentColor" />
-                              </svg>
-                            {:else if meta.code === 'T'}
-                              <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                                <path
-                                  fill="none"
-                                  stroke="currentColor"
-                                  stroke-width="1.6"
-                                  stroke-linecap="round"
-                                  stroke-linejoin="round"
-                                  d="M1.5 6h2l1.3-3 2.2 6 1.5-3h2"
-                                />
-                              </svg>
-                            {:else}
-                              <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                                <path
-                                  fill="none"
-                                  stroke="currentColor"
-                                  stroke-width="1.7"
-                                  stroke-linecap="round"
-                                  d="M3 3l6 6M9 3 3 9"
-                                />
-                              </svg>
-                            {/if}
-                            <span>{meta.code}</span>
-                          </span>
-                        </td>
-                      {/each}
+                      <td class="callsign whitespace-nowrap">{row.sat_name}</td>
+                      <td class="whitespace-nowrap">{row.mode}</td>
                       <td>
+                        <div class="grid grid-cols-24 gap-1 min-w-[576px]" role="list" aria-label={`${row.sat_name} 24-hour timeline`}>
+                          {#each hours as slot, hourIdx}
+                            {@const meta = slotMeta(slot)}
+                            {@const hoursAgo = 23 - hourIdx}
+                            {@const ageText = hoursAgo === 0 ? 'Current hour' : `${hoursAgo}h ago`}
+                            <span
+                              role="listitem"
+                              class={`inline-flex items-center justify-center h-6 rounded-xs border font-mono text-[11px] font-semibold leading-none select-none ${meta.cls}`}
+                              title={`${row.sat_name} (${row.mode}) — ${hourIdx}h (${ageText}): ${meta.label}`}
+                              aria-label={`${row.sat_name} hour ${hourIdx} (${ageText}): ${meta.label}`}
+                            >
+                              {meta.code}
+                            </span>
+                          {/each}
+                        </div>
+                        <div class="flex items-center justify-between mt-1 text-[10px] mono text-muted min-w-[576px]">
+                          <span>0h</span>
+                          <span>6h</span>
+                          <span>12h</span>
+                          <span>18h</span>
+                          <span>23h</span>
+                        </div>
+                      </td>
+                      <td class="whitespace-nowrap">
                         <StatusBadge variant={latest.variant} label={latest.label} />
                       </td>
                     </tr>
@@ -433,15 +732,17 @@
         </div>
       {:else}
         <div id="panel-hamsat" role="tabpanel" aria-labelledby="tab-hamsat" class="card-body">
-          {#if hamsatAlerts.length === 0}
+          {#if visibleHamsatAlerts.length === 0}
             <StateBox
               state="empty"
-              title="No upcoming Hamsat activations"
-              message="Scheduled satellite rover activations will appear here when published on Hamsat."
+              title={workableOnly ? 'No workable Hamsat activations right now' : 'No upcoming Hamsat activations'}
+              message={workableOnly
+                ? 'Disable the Workable only filter to view all scheduled satellite rover activations.'
+                : 'Scheduled satellite rover activations will appear here when published on Hamsat.'}
             />
           {:else}
             <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {#each hamsatAlerts as alert (alert.call + alert.aos_utc)}
+              {#each visibleHamsatAlerts as alert (alert.call + alert.aos_utc)}
                 <article class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="inline-flex flex-wrap items-center gap-2">
@@ -452,7 +753,11 @@
                       <span class="text-sm text-muted">{alert.mode}</span>
                     </div>
 
-                    <div>
+                    <div class="inline-flex items-center gap-2">
+                      <StatusBadge
+                        variant={alert.isWorkable ? 'confirmed' : 'unworked'}
+                        label={alert.isWorkable ? 'Workable' : 'Out of window'}
+                      />
                       <ActivityIndicator
                         service="LoTW"
                         lastSeen={lotwDateFor(alert)}

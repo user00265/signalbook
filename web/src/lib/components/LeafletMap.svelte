@@ -405,6 +405,39 @@
       }
     }
   });
+
+  export function fitView() {
+    const map = mapInstance;
+    if (!map) return;
+
+    const coords = [];
+    if (home && hasCoords(home.lat, home.lon)) {
+      coords.push([Number(home.lat), Number(home.lon)]);
+    }
+
+    if (mode === 'qso') {
+      for (const pt of points || []) {
+        if (hasCoords(pt.lat, pt.lon)) {
+          coords.push([Number(pt.lat), Number(pt.lon)]);
+        }
+      }
+    } else {
+      for (const item of grids || []) {
+        const bounds = maidenheadBounds(item.grid);
+        if (bounds) {
+          coords.push(bounds[0], bounds[1]);
+        }
+      }
+    }
+
+    if (coords.length > 1) {
+      map.fitBounds(L.latLngBounds(coords), { padding: [36, 36], maxZoom: 7 });
+    } else if (coords.length === 1) {
+      map.setView(coords[0], 4);
+    } else {
+      map.setView([25, 0], 2);
+    }
+  }
 </script>
 
 <div

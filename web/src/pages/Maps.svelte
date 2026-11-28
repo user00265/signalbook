@@ -13,6 +13,23 @@
     { id: 'grid', label: 'Grid map' }
   ];
 
+  const DATE_PRESETS = [
+    { id: 'today', label: 'Today' },
+    { id: '7d', label: 'Last 7d' },
+    { id: '30d', label: 'Last 30d' },
+    { id: 'month', label: 'This month' },
+    { id: 'year', label: 'This year' },
+    { id: 'all', label: 'All time' }
+  ];
+
+  const QSL_SOURCES = [
+    { id: 'paper', label: 'Paper' },
+    { id: 'lotw', label: 'LoTW' },
+    { id: 'eqsl', label: 'eQSL' },
+    { id: 'qrz', label: 'QRZ' },
+    { id: 'clublog', label: 'ClubLog' }
+  ];
+
   let {
     activeLogbook = null,
     tileUrl: configTileUrl = '',
@@ -29,15 +46,98 @@
       viewMode = initialMode;
     }
   });
+
+  let filtersOpen = $state(false);
+  let datePreset = $state('all');
+  let dateFrom = $state('');
+  let dateTo = $state('');
+  let callsignFilter = $state('');
   let bandFilter = $state('all');
   let statusFilter = $state('all');
+  let selectedQslSources = $state([]);
 
   let loading = $state(true);
   let error = $state('');
   let mapData = $state(null);
 
+  let mapRef = $state(null);
   let selectedPathCall = $state('');
   let selectedGridCode = $state('');
+
+  function toIsoDate(date) {
+    const y = date.getUTCFullYear();
+    const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(date.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function applyDatePreset(presetId) {
+    datePreset = presetId;
+    const now = new Date();
+    const todayStr = toIsoDate(now);
+
+    if (presetId === 'all') {
+      dateFrom = '';
+      dateTo = '';
+      return;
+    }
+    if (presetId === 'today') {
+      dateFrom = todayStr;
+      dateTo = todayStr;
+      return;
+    }
+    if (presetId === '7d') {
+      const start = new Date(now);
+      start.setUTCDate(start.getUTCDate() - 6);
+      dateFrom = toIsoDate(start);
+      dateTo = todayStr;
+      return;
+    }
+    if (presetId === '30d') {
+      const start = new Date(now);
+      start.setUTCDate(start.getUTCDate() - 29);
+      dateFrom = toIsoDate(start);
+      dateTo = todayStr;
+      return;
+    }
+    if (presetId === 'month') {
+      const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      dateFrom = toIsoDate(start);
+      dateTo = todayStr;
+      return;
+    }
+    if (presetId === 'year') {
+      const start = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+      dateFrom = toIsoDate(start);
+      dateTo = todayStr;
+    }
+  }
+
+  function handleDateInputChange() {
+    if (!dateFrom && !dateTo) {
+      datePreset = 'all';
+    } else {
+      datePreset = 'custom';
+    }
+  }
+
+  function toggleQslSource(sourceId) {
+    if (selectedQslSources.includes(sourceId)) {
+      selectedQslSources = selectedQslSources.filter((s) => s !== sourceId);
+    } else {
+      selectedQslSources = [...selectedQslSources, sourceId];
+    }
+  }
+
+  function resetFilters() {
+    datePreset = 'all';
+    dateFrom = '';
+    dateTo = '';
+    callsignFilter = '';
+    bandFilter = 'all';
+    statusFilter = 'all';
+    selectedQslSources = [];
+  }
 
   function toRad(deg) {
     return (deg * Math.PI) / 180;
@@ -88,6 +188,34 @@
     return `${Math.abs(lat).toFixed(2)}°${ns} ${Math.abs(lon).toFixed(2)}°${ew}`;
   }
 
+  function matchesDateRange(iso) {
+    if (!dateFrom && !dateTo) return true;
+    if (!iso) return true;
+    const day = String(iso).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return true;
+    if (dateFrom && day < dateFrom) return false;
+    if (dateTo && day > dateTo) return false;
+    return true;
+  }
+
+  function matchesQslSources(item, confirmed) {
+    if (selectedQslSources.length === 0) return true;
+    const explicit = [];
+    if (Array.isArray(item?.qsl_sources)) {
+      for (const s of item.qsl_sources) explicit.push(String(s).toLowerCase());
+    }
+    if (item?.qsl_rcvd === 'Y' || item?.paper_confirmed) explicit.push('paper');
+    if (item?.lotw_qsl_rcvd === 'Y' || item?.lotw_confirmed) explicit.push('lotw');
+    if (item?.eqsl_qsl_rcvd === 'Y' || item?.eqsl_confirmed) explicit.push('eqsl');
+    if (item?.qrz_qsl_rcvd === 'Y' || item?.qrz_confirmed) explicit.push('qrz');
+    if (item?.clublog_qsl_rcvd === 'Y' || item?.clublog_confirmed) explicit.push('clublog');
+
+    if (explicit.length > 0) {
+      return selectedQslSources.some((src) => explicit.includes(src));
+    }
+    return Boolean(confirmed);
+  }
+
   async function loadMap(signal) {
     loading = true;
     error = '';
@@ -121,6 +249,14 @@
   let tileUrl = $derived(configTileUrl || mapData?.map_tile_url || mapData?.tile_url || DEFAULT_TILE_URL);
   let attribution = $derived(configAttribution || mapData?.map_attribution || DEFAULT_ATTRIBUTION);
 
+  let tileHost = $derived.by(() => {
+    try {
+      return new URL(tileUrl).host;
+    } catch {
+      return tileUrl;
+    }
+  });
+
   let station = $derived(mapData?.station || null);
 
   let homeStation = $derived(
@@ -135,21 +271,46 @@
   );
 
   let availableBands = $derived.by(() => {
-    const list = mapData?.paths || [];
     const seen = new Set();
-    for (const item of list) {
+    for (const item of mapData?.paths || []) {
       if (item.band) seen.add(item.band);
+    }
+    for (const grid of mapData?.grids || []) {
+      if (grid.band) seen.add(grid.band);
+      if (Array.isArray(grid.bands)) {
+        for (const b of grid.bands) {
+          if (b) seen.add(b);
+        }
+      }
     }
     return Array.from(seen);
   });
 
+  let activeFilterCount = $derived.by(() => {
+    let count = 0;
+    if (datePreset !== 'all' || dateFrom || dateTo) count += 1;
+    if (callsignFilter.trim()) count += 1;
+    if (bandFilter !== 'all') count += 1;
+    if (statusFilter !== 'all') count += 1;
+    if (selectedQslSources.length > 0) count += selectedQslSources.length;
+    return count;
+  });
+
   let filteredPaths = $derived.by(() => {
     const list = mapData?.paths || [];
+    const callQuery = callsignFilter.trim().toUpperCase();
     return list
       .filter((item) => {
         if (bandFilter !== 'all' && item.band !== bandFilter) return false;
         if (statusFilter === 'confirmed' && !item.confirmed) return false;
         if (statusFilter === 'worked' && item.confirmed) return false;
+        if (callQuery) {
+          const callMatch = String(item.call || '').toUpperCase().includes(callQuery);
+          const gridMatch = String(item.grid || '').toUpperCase().includes(callQuery);
+          if (!callMatch && !gridMatch) return false;
+        }
+        if (!matchesDateRange(item.qso_start || item.date)) return false;
+        if (!matchesQslSources(item, item.confirmed)) return false;
         return true;
       })
       .map((item) => {
@@ -175,8 +336,31 @@
     return filteredPaths.find((p) => p.call === selectedPathCall) || filteredPaths[0];
   });
 
+  let pathBandsByGrid = $derived.by(() => {
+    const map = new Map();
+    for (const item of mapData?.paths || []) {
+      const code = String(item.grid || '').trim().toUpperCase().slice(0, 4);
+      if (!code) continue;
+      if (!map.has(code)) map.set(code, new Set());
+      if (item.band) map.get(code).add(item.band);
+    }
+    return map;
+  });
+
+  let pathCallsByGrid = $derived.by(() => {
+    const map = new Map();
+    for (const item of mapData?.paths || []) {
+      const code = String(item.grid || '').trim().toUpperCase().slice(0, 4);
+      if (!code || !item.call) continue;
+      if (!map.has(code)) map.set(code, []);
+      map.get(code).push(String(item.call).toUpperCase());
+    }
+    return map;
+  });
+
   let filteredGrids = $derived.by(() => {
     const list = mapData?.grids || [];
+    const callQuery = callsignFilter.trim().toUpperCase();
     return list
       .map((item) => {
         const confirmed =
@@ -200,6 +384,31 @@
         if (!item.center) return false;
         if (statusFilter === 'confirmed' && !item.confirmed) return false;
         if (statusFilter === 'worked' && item.confirmed) return false;
+
+        const grid4 = String(item.grid || '').trim().toUpperCase().slice(0, 4);
+        if (bandFilter !== 'all') {
+          const explicitBands = Array.isArray(item.bands)
+            ? item.bands
+            : item.band
+              ? [item.band]
+              : null;
+          if (explicitBands && explicitBands.length > 0) {
+            if (!explicitBands.includes(bandFilter)) return false;
+          } else {
+            const derivedBands = pathBandsByGrid.get(grid4);
+            if (!derivedBands || !derivedBands.has(bandFilter)) return false;
+          }
+        }
+
+        if (callQuery) {
+          const gridMatch = grid4.includes(callQuery);
+          const calls = pathCallsByGrid.get(grid4) || [];
+          const callMatch = calls.some((c) => c.includes(callQuery));
+          if (!gridMatch && !callMatch) return false;
+        }
+
+        if (!matchesDateRange(item.last_qso || item.qso_start)) return false;
+        if (!matchesQslSources(item, item.confirmed)) return false;
         return true;
       });
   });
@@ -213,14 +422,29 @@
     const paths = mapData?.paths || [];
     const grids = mapData?.grids || [];
     return {
+      pathsTotal: paths.length,
       pathsConfirmed: paths.filter((p) => p.confirmed).length,
       pathsWorked: paths.filter((p) => !p.confirmed).length,
+      gridsTotal: grids.length,
       gridsConfirmed: grids.filter((g) =>
         typeof g.confirmed === 'boolean' ? g.confirmed : g.status === 'confirmed'
       ).length,
       gridsWorked: grids.filter((g) =>
         typeof g.confirmed === 'boolean' ? !g.confirmed : g.status !== 'confirmed'
       ).length
+    };
+  });
+
+  let telemetry = $derived.by(() => {
+    const items = viewMode === 'qso' ? filteredPaths : filteredGrids;
+    const total = viewMode === 'qso' ? summaryCounts.pathsTotal : summaryCounts.gridsTotal;
+    const confirmedCount = items.filter((i) => i.confirmed).length;
+    const rate = items.length > 0 ? ((confirmedCount / items.length) * 100).toFixed(1) : '0.0';
+    return {
+      plotted: items.length,
+      total,
+      confirmedCount,
+      rate
     };
   });
 
@@ -285,44 +509,153 @@
       message="Log contacts with grid squares or station coordinates to plot them here."
     />
   {:else}
-    <section class="card px-4 pt-2 pb-3 flex flex-wrap items-center justify-between gap-3" aria-label="Map controls">
-      <TabBar
-        tabs={MAP_TABS}
-        active={viewMode}
-        ariaLabel="Map mode"
-        onSelect={(id) => (viewMode = id)}
-      />
+    <section class="card overflow-hidden" aria-label="Map controls">
+      <div class="px-4 pt-2 pb-2.5 flex flex-wrap items-center justify-between gap-3">
+        <TabBar
+          tabs={MAP_TABS}
+          active={viewMode}
+          ariaLabel="Map mode"
+          onSelect={(id) => (viewMode = id)}
+        />
 
-      <div class="flex flex-wrap items-center gap-3">
-        {#if viewMode === 'qso'}
-          <div class="inline-flex items-center gap-2 text-sm text-muted">
-            <label for="map-band-filter">Band</label>
-            <select
-              id="map-band-filter"
-              class="select !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
-              bind:value={bandFilter}
-            >
-              <option value="all">All bands</option>
-              {#each availableBands as band}
-                <option value={band}>{band}</option>
-              {/each}
-            </select>
-          </div>
-        {/if}
-
-        <div class="inline-flex items-center gap-2 text-sm text-muted">
-          <label for="map-status-filter">Status</label>
-          <select
-            id="map-status-filter"
-            class="select !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
-            bind:value={statusFilter}
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="btn btn-sm"
+            class:btn-primary={filtersOpen}
+            aria-expanded={filtersOpen}
+            aria-controls="map-filter-panel"
+            onclick={() => (filtersOpen = !filtersOpen)}
           >
-            <option value="all">All statuses</option>
-            <option value="confirmed">Confirmed only</option>
-            <option value="worked">Worked only</option>
-          </select>
+            <span>Filters</span>
+            {#if activeFilterCount > 0}
+              <span
+                class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full text-[11px] font-mono font-semibold tabular-nums {filtersOpen
+                  ? 'bg-surface/20 text-accent-contrast'
+                  : 'bg-confirmed-bg text-confirmed'}"
+              >
+                {activeFilterCount}
+              </span>
+            {/if}
+          </button>
+
+          {#if activeFilterCount > 0}
+            <button type="button" class="btn btn-sm btn-ghost" onclick={resetFilters}>
+              Clear
+            </button>
+          {/if}
         </div>
       </div>
+
+      {#if filtersOpen}
+        <div
+          id="map-filter-panel"
+          class="px-5 py-4 border-t border-border-muted bg-subtle/60 flex flex-col gap-4"
+        >
+          <div class="flex flex-col gap-2">
+            <span class="text-xs font-medium text-muted">Date range</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex flex-wrap items-center gap-1.5" role="group" aria-label="Date presets">
+                {#each DATE_PRESETS as preset (preset.id)}
+                  {@const isActive = datePreset === preset.id}
+                  <button
+                    type="button"
+                    aria-pressed={isActive}
+                    class="px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors {isActive
+                      ? 'bg-confirmed-bg border-confirmed/40 text-confirmed font-semibold'
+                      : 'bg-surface border-border text-ink hover:bg-subtle'}"
+                    onclick={() => applyDatePreset(preset.id)}
+                  >
+                    {preset.label}
+                  </button>
+                {/each}
+              </div>
+
+              <div class="inline-flex flex-wrap items-center gap-2 ml-auto">
+                <label class="inline-flex items-center gap-1.5 text-xs text-muted">
+                  <span>From</span>
+                  <input
+                    type="date"
+                    class="input !w-auto !min-h-8 !py-1 !px-2 text-xs mono"
+                    bind:value={dateFrom}
+                    onchange={handleDateInputChange}
+                  />
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-xs text-muted">
+                  <span>To</span>
+                  <input
+                    type="date"
+                    class="input !w-auto !min-h-8 !py-1 !px-2 text-xs mono"
+                    bind:value={dateTo}
+                    onchange={handleDateInputChange}
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div class="flex flex-col gap-1">
+              <label for="map-callsign-filter" class="text-xs font-medium text-muted">
+                Callsign or grid
+              </label>
+              <input
+                id="map-callsign-filter"
+                type="search"
+                class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono"
+                placeholder="e.g. DL1ABC or JO62"
+                bind:value={callsignFilter}
+              />
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <label for="map-band-filter" class="text-xs font-medium text-muted">Band</label>
+              <select
+                id="map-band-filter"
+                class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                bind:value={bandFilter}
+              >
+                <option value="all">All bands</option>
+                {#each availableBands as band}
+                  <option value={band}>{band}</option>
+                {/each}
+              </select>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <label for="map-status-filter" class="text-xs font-medium text-muted">Status</label>
+              <select
+                id="map-status-filter"
+                class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                bind:value={statusFilter}
+              >
+                <option value="all">All statuses</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="worked">Worked</option>
+              </select>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <span class="text-xs font-medium text-muted">QSL source</span>
+              <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="QSL source filters">
+                {#each QSL_SOURCES as src (src.id)}
+                  {@const active = selectedQslSources.includes(src.id)}
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    class="px-2 py-1 rounded-full border text-xs font-medium cursor-pointer transition-colors {active
+                      ? 'bg-confirmed-bg border-confirmed/40 text-confirmed font-semibold'
+                      : 'bg-surface border-border text-muted hover:text-ink hover:bg-subtle'}"
+                    onclick={() => toggleQslSource(src.id)}
+                  >
+                    {src.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          </div>
+        </div>
+      {/if}
     </section>
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -344,37 +677,56 @@
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted" aria-label="Map legend">
-            {#if viewMode === 'qso'}
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block w-4 h-0 border-t-2 border-solid border-confirmed" aria-hidden="true"></span>
-                <span class="inline-block w-2 h-2 rounded-full bg-confirmed" aria-hidden="true"></span>
-                <span>Confirmed path</span>
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block w-4 h-0 border-t-2 border-dashed border-worked" aria-hidden="true"></span>
-                <span class="inline-block w-2 h-2 rounded-full bg-worked" aria-hidden="true"></span>
-                <span>Worked path (dashed)</span>
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block w-3 h-3 rounded-full bg-ink border-2 border-confirmed ring-2 ring-confirmed-bg" aria-hidden="true"></span>
-                <span>Station QTH</span>
-              </span>
-            {:else}
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block w-3.5 h-3.5 rounded-xs bg-confirmed/35 border-[1.5px] border-solid border-confirmed" aria-hidden="true"></span>
-                <span>Confirmed grid (solid)</span>
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block w-3.5 h-3.5 rounded-xs bg-worked/30 border-[1.5px] border-dashed border-worked" aria-hidden="true"></span>
-                <span>Worked grid (dashed)</span>
-              </span>
-            {/if}
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted mr-1" aria-label="Map legend">
+              {#if viewMode === 'qso'}
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="inline-block w-4 h-0 border-t-2 border-solid border-confirmed" aria-hidden="true"></span>
+                  <span class="inline-block w-2 h-2 rounded-full bg-confirmed" aria-hidden="true"></span>
+                  <span>Confirmed</span>
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="inline-block w-4 h-0 border-t-2 border-dashed border-worked" aria-hidden="true"></span>
+                  <span class="inline-block w-2 h-2 rounded-full bg-worked" aria-hidden="true"></span>
+                  <span>Worked</span>
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="inline-block w-3 h-3 rounded-full bg-ink border-2 border-confirmed ring-2 ring-confirmed-bg" aria-hidden="true"></span>
+                  <span>Station QTH</span>
+                </span>
+              {:else}
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="inline-block w-3.5 h-3.5 rounded-xs bg-confirmed/35 border-[1.5px] border-solid border-confirmed" aria-hidden="true"></span>
+                  <span>Confirmed</span>
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="inline-block w-3.5 h-3.5 rounded-xs bg-worked/30 border-[1.5px] border-dashed border-worked" aria-hidden="true"></span>
+                  <span>Worked</span>
+                </span>
+              {/if}
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => mapRef?.fitView?.()}
+            >
+              Fit view
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={activeFilterCount === 0}
+              onclick={resetFilters}
+            >
+              Reset filters
+            </button>
           </div>
         </div>
 
         <div class="p-3 bg-subtle">
           <LeafletMap
+            bind:this={mapRef}
             mode={viewMode}
             home={homeStation}
             points={filteredPaths}
@@ -389,9 +741,41 @@
           />
         </div>
 
-        <div class="card-footer justify-start gap-2 text-[13px] text-muted">
-          <span class="font-medium">Tile source</span>
-          <code class="text-xs text-ink break-all">{tileUrl}</code>
+        <div
+          class="grid grid-cols-2 lg:grid-cols-4 gap-3 px-5 py-3 border-t border-border-muted bg-subtle text-xs"
+          aria-label="Map telemetry"
+        >
+          <div class="min-w-0 flex flex-col gap-0.5">
+            <span class="text-muted">Station grid</span>
+            <span class="mono font-semibold text-ink truncate">
+              {station?.grid || '--'}
+              {#if station?.call}
+                <span class="text-muted font-normal ml-1">{station.call}</span>
+              {/if}
+            </span>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-0.5">
+            <span class="text-muted">
+              {viewMode === 'qso' ? 'Plotted paths' : 'Plotted grids'}
+            </span>
+            <span class="mono font-semibold text-ink tabular-nums">
+              {telemetry.plotted.toLocaleString('en-US')} / {telemetry.total.toLocaleString('en-US')}
+            </span>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-0.5">
+            <span class="text-muted">Confirmed rate</span>
+            <span class="mono font-semibold text-confirmed tabular-nums">
+              {telemetry.rate}%
+              <span class="text-muted font-normal ml-1">({telemetry.confirmedCount})</span>
+            </span>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-0.5">
+            <span class="text-muted">Tile source</span>
+            <code class="text-xs text-ink truncate block" title={tileUrl}>{tileHost}</code>
+          </div>
         </div>
       </div>
 
@@ -433,7 +817,7 @@
                   </div>
                 </dl>
               {:else}
-                <p class="text-sm text-muted">No paths match the active band and status filters.</p>
+                <p class="text-sm text-muted">No paths match the active filters.</p>
               {/if}
             </div>
           </section>
@@ -445,7 +829,7 @@
             </div>
             {#if filteredPaths.length === 0}
               <div class="card-body">
-                <p class="text-sm text-muted">Adjust the band or status filter to show worked stations.</p>
+                <p class="text-sm text-muted">Adjust or reset the active filters to show worked stations.</p>
               </div>
             {:else}
               <ul class="list-none m-0 p-2 flex flex-col gap-0.5 max-h-80 overflow-y-auto">
@@ -509,7 +893,7 @@
                   </div>
                 </dl>
               {:else}
-                <p class="text-sm text-muted">No grids match the active status filter.</p>
+                <p class="text-sm text-muted">No grids match the active filters.</p>
               {/if}
             </div>
           </section>
@@ -521,7 +905,7 @@
             </div>
             {#if filteredGrids.length === 0}
               <div class="card-body">
-                <p class="text-sm text-muted">Adjust the status filter to display worked grid squares.</p>
+                <p class="text-sm text-muted">Adjust or reset the active filters to display worked grid squares.</p>
               </div>
             {:else}
               <ul class="list-none m-0 p-2 flex flex-col gap-0.5 max-h-80 overflow-y-auto">
