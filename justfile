@@ -48,6 +48,6 @@ build:
 dev:
     air
 
-# Build frontend assets (placeholder until M0b)
+# Build frontend assets
 web:
-    @echo "web: frontend build arrives in M0b"
+    pnpm --dir web build

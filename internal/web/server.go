@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -26,6 +27,7 @@ const (
 	sessionCookieName    = "signalbook_session"
 	reverseProxyDocsPath = "documentation/reverse-proxy.md"
 	defaultJobsListLimit = 50
+	defaultSessionTTL    = 24 * 7 * time.Hour
 )
 
 type sessionContextKey struct{}
@@ -95,15 +97,17 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		})
 
 		api.Get("/health", s.handleHealth)
-		api.Post("/auth/login", s.handleNotImplemented)
+		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
 		api.Get("/auth/callback", s.handleNotImplemented)
-		api.Post("/setup", s.handleNotImplemented)
+		api.Post("/setup", s.handleSetup)
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
 			authed.Get("/system/status", s.handleSystemStatus)
 			authed.Get("/jobs", s.handleListJobs)
+
+			authed.Route("/demo", s.mountDemoRoutes)
 		})
 	})
 
@@ -140,17 +144,21 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.setSessionCookie(w, r, "", -1)
+
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
-		Value:    "",
+		Value:    token,
 		Path:     "/",
-		MaxAge:   -1,
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   r.TLS != nil || strings.HasPrefix(strings.ToLower(s.deps.Config.Server.BaseURL), "https://"),
 		SameSite: http.SameSiteLaxMode,
 	})
-
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *server) requireAuth(next http.Handler) http.Handler {
