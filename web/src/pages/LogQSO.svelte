@@ -1,10 +1,13 @@
 <script>
+  import { tick } from 'svelte';
   import { api, ApiError } from '../lib/api.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
+  import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import TabBar from '../lib/components/TabBar.svelte';
 
   const BANDS = [
     { name: '160m', defaultMHz: '1.840', minHz: 1800000, maxHz: 2000000 },
@@ -57,6 +60,13 @@
 
   const SATELLITES = ['AO-91', 'SO-50', 'RS-44', 'ISS', 'QO-100', 'IO-117', 'TEVEL-1'];
   const SAT_MODES = ['FM', 'Linear', 'V/U', 'U/V', 'NB', 'CW/SSB'];
+
+  const PINNABLE_FIELDS = [
+    { key: 'pota', label: 'POTA' },
+    { key: 'sota', label: 'SOTA' },
+    { key: 'iota', label: 'IOTA' },
+    { key: 'wwff', label: 'WWFF' }
+  ];
 
   // Demo callbook reference table so callsign entry gives immediate realistic feedback.
   const DEMO_CALLBOOK = {
@@ -151,6 +161,13 @@
     };
   }
 
+  function formatUtcCompact(iso) {
+    if (!iso) return '--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
+  }
+
   function bandFromHz(hz) {
     if (!hz) return '';
     const match = BANDS.find((b) => hz >= b.minHz && hz <= b.maxHz);
@@ -231,6 +248,9 @@
 
   const initialUtc = utcParts();
 
+  let activeTab = $state('qso');
+  let callInputEl = $state(null);
+
   let liveUtc = $state(true);
   let qsoDate = $state(initialUtc.date);
   let qsoTime = $state(initialUtc.time);
@@ -238,6 +258,8 @@
   let call = $state('');
   let band = $state('20m');
   let freqMHz = $state('14.074');
+  let rxBand = $state('');
+  let rxFreqMHz = $state('');
   let mode = $state('FT8');
   let submode = $state('');
   let propMode = $state('');
@@ -253,6 +275,7 @@
   let country = $state('');
   let dxcc = $state('');
   let stateCode = $state('');
+  let county = $state('');
   let iota = $state('');
   let sotaRef = $state('');
   let potaRef = $state('');
@@ -260,11 +283,18 @@
   let comment = $state('');
   let notes = $state('');
 
+  // User-pinnable activation fields right on the QSO tab
+  let pinnedFields = $state({
+    pota: false,
+    sota: false,
+    iota: false,
+    wwff: false
+  });
+
   let fieldErrors = $state({});
   let submitting = $state(false);
   let submitError = $state('');
   let submitSuccess = $state('');
-  let sessionLogged = $state([]);
   let liveActivity = $state(null);
 
   // Live callbook lookup state
@@ -272,6 +302,16 @@
   let callbookLoading = $state(false);
   let callbookError = $state('');
   let liveCallbook = $state(null);
+
+  // Live context stack state (map + recent QSOs + worked-before matches)
+  let mapLoading = $state(true);
+  let mapError = $state('');
+  let mapData = $state(null);
+
+  let recentQsos = $state([]);
+  let recentLoading = $state(false);
+  let recentError = $state('');
+  let workedMatches = $state([]);
 
   let availableSubmodes = $derived.by(() => {
     const entry = MODES.find((m) => m.mode === mode);
@@ -300,6 +340,10 @@
     selectedLocation?.gridsquare || selectedLocation?.my_gridsquare || ''
   );
 
+  let selectedLocationState = $derived(
+    selectedLocation?.state || selectedLocation?.my_state || ''
+  );
+
   let selectedLocationPota = $derived(
     selectedLocation?.pota_ref || selectedLocation?.my_pota_ref || ''
   );
@@ -324,17 +368,17 @@
       effectiveStationCallsign.toUpperCase() !== effectiveOperator.toUpperCase()
   );
 
+  let cleanTypedCall = $derived(call.trim().toUpperCase());
+
   let callbookPreview = $derived.by(() => {
-    const clean = call.trim().toUpperCase();
-    if (liveCallbook && liveCallbook.query === clean) {
+    if (liveCallbook && liveCallbook.query === cleanTypedCall) {
       return liveCallbook;
     }
     return lookupDemoCallbook(call);
   });
 
   let activityForCall = $derived.by(() => {
-    const clean = call.trim().toUpperCase();
-    if (liveActivity && liveActivity.callsign === clean) {
+    if (liveActivity && liveActivity.callsign === cleanTypedCall) {
       return liveActivity;
     }
     return {
@@ -344,8 +388,129 @@
     };
   });
 
+  let mapHome = $derived(
+    mapData?.station
+      ? {
+          lat: mapData.station.lat,
+          lon: mapData.station.lon,
+          callsign: mapData.station.call || mapData.station.callsign || effectiveStationCallsign,
+          grid: mapData.station.grid || selectedLocationGrid
+        }
+      : null
+  );
+
+  let mapPoints = $derived(Array.isArray(mapData?.paths) ? mapData.paths : []);
+
+  let exactWorkedRows = $derived.by(() => {
+    if (cleanTypedCall.length < 3) return [];
+    const byId = new Map();
+    for (const row of workedMatches) {
+      if (String(row?.call || '').trim().toUpperCase() === cleanTypedCall) {
+        byId.set(row.id, row);
+      }
+    }
+    for (const row of recentQsos) {
+      if (String(row?.call || '').trim().toUpperCase() === cleanTypedCall) {
+        byId.set(row.id, row);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      String(b.qso_start || '').localeCompare(String(a.qso_start || ''))
+    );
+  });
+
+  let displayRecentRows = $derived.by(() => {
+    if (exactWorkedRows.length === 0) {
+      return recentQsos.map((qso) => ({ qso, matched: false }));
+    }
+    const matchedIds = new Set(exactWorkedRows.map((item) => item.id));
+    const head = exactWorkedRows.map((qso) => ({ qso, matched: true }));
+    const tail = recentQsos
+      .filter((qso) => !matchedIds.has(qso.id))
+      .map((qso) => ({ qso, matched: false }));
+    return [...head, ...tail].slice(0, 15);
+  });
+
+  let entryTabs = $derived([
+    {
+      id: 'qso',
+      label: 'QSO',
+      dotVariant: fieldErrors.call || fieldErrors.band || fieldErrors.mode || fieldErrors.freqMHz || fieldErrors.qsoTime
+        ? 'alert'
+        : undefined
+    },
+    { id: 'station', label: 'Station' },
+    {
+      id: 'awards',
+      label: 'Awards',
+      count: [stateCode, county, iota, sotaRef, potaRef, wwffRef].filter((v) => v.trim()).length || undefined
+    },
+    {
+      id: 'satellite',
+      label: 'Satellite',
+      dotVariant: fieldErrors.satName || fieldErrors.rxFreqMHz ? 'alert' : propMode === 'SAT' ? 'queued' : undefined
+    },
+    {
+      id: 'notes',
+      label: 'Notes',
+      dotVariant: comment.trim() || notes.trim() ? 'worked' : undefined
+    }
+  ]);
+
+  let anyPinned = $derived(
+    pinnedFields.pota || pinnedFields.sota || pinnedFields.iota || pinnedFields.wwff
+  );
+
+  // Focus callsign input on initial mount.
   $effect(() => {
-    const clean = call.trim().toUpperCase();
+    if (callInputEl) {
+      callInputEl.focus();
+    }
+  });
+
+  // Load recent QSOs and station map whenever the active logbook changes.
+  $effect(() => {
+    const lbId = activeLogbook?.id || '';
+    const controller = new AbortController();
+    loadRecentQsos(lbId, controller.signal);
+    loadMapContext(lbId, controller.signal);
+    return () => controller.abort();
+  });
+
+  // Debounced worked-before check against the active logbook when typing a callsign.
+  $effect(() => {
+    const lbId = activeLogbook?.id || '';
+    const clean = cleanTypedCall;
+    if (!lbId || clean.length < 3) {
+      workedMatches = [];
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api.get(`/logbooks/${encodeURIComponent(lbId)}/qsos`, {
+          query: { search: clean, limit: 10 },
+          signal: controller.signal
+        });
+        if (!controller.signal.aborted) {
+          workedMatches = Array.isArray(data?.items) ? data.items : [];
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        workedMatches = [];
+      }
+    }, 260);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  });
+
+  // Debounced LoTW / eQSL activity lookup.
+  $effect(() => {
+    const clean = cleanTypedCall;
     if (clean.length < 3) {
       liveActivity = null;
       return;
@@ -377,18 +542,20 @@
     };
   });
 
+  // Live UTC ticker.
   $effect(() => {
     if (!liveUtc) return;
-    const tick = () => {
+    const tickClock = () => {
       const now = utcParts();
       qsoDate = now.date;
       qsoTime = now.time;
     };
-    tick();
-    const timer = window.setInterval(tick, 1000);
+    tickClock();
+    const timer = window.setInterval(tickClock, 1000);
     return () => window.clearInterval(timer);
   });
 
+  // Keep stationLocationId synced to the active logbook's default location.
   $effect(() => {
     if (!Array.isArray(stationLocations) || stationLocations.length === 0) return;
     const preferred =
@@ -400,8 +567,9 @@
     }
   });
 
+  // Optional auto-lookup against /api/callbook/{call}.
   $effect(() => {
-    const clean = call.trim().toUpperCase();
+    const clean = cleanTypedCall;
     if (clean.length < 3) {
       liveCallbook = null;
       callbookError = '';
@@ -420,6 +588,54 @@
     };
   });
 
+  async function loadRecentQsos(logbookId = activeLogbook?.id || '', signal = undefined) {
+    if (!logbookId) {
+      recentQsos = [];
+      recentError = '';
+      recentLoading = false;
+      return;
+    }
+    recentLoading = true;
+    recentError = '';
+    try {
+      const data = await api.get(`/logbooks/${encodeURIComponent(logbookId)}/qsos`, {
+        query: { limit: 15 },
+        signal
+      });
+      if (!signal?.aborted) {
+        recentQsos = Array.isArray(data?.items) ? data.items : [];
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      recentError = err instanceof Error ? err.message : 'Unable to load recent contacts.';
+    } finally {
+      if (!signal?.aborted) {
+        recentLoading = false;
+      }
+    }
+  }
+
+  async function loadMapContext(logbookId = activeLogbook?.id || '', signal = undefined) {
+    mapLoading = true;
+    mapError = '';
+    try {
+      const data = await api.get('/map', {
+        query: logbookId ? { logbook_id: logbookId } : undefined,
+        signal
+      });
+      if (!signal?.aborted) {
+        mapData = data;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      mapError = err instanceof Error ? err.message : 'Unable to load station map.';
+    } finally {
+      if (!signal?.aborted) {
+        mapLoading = false;
+      }
+    }
+  }
+
   function handleCallInput(event) {
     call = event.currentTarget.value.toUpperCase().replace(/\s+/g, '');
     if (liveCallbook && liveCallbook.query !== call.trim().toUpperCase()) {
@@ -437,6 +653,7 @@
     if (info.qth && !qth.trim()) qth = info.qth;
     if (info.grid && !grid.trim()) grid = info.grid;
     if (info.state && !stateCode.trim()) stateCode = info.state;
+    if (info.county && !county.trim()) county = info.county;
     if (info.country && !country.trim()) country = info.country;
     if (info.dxcc && !String(dxcc).trim()) dxcc = String(info.dxcc);
     if (info.iota && !iota.trim()) iota = info.iota;
@@ -488,6 +705,15 @@
     }
   }
 
+  function resetToUtcNow() {
+    const now = utcParts();
+    qsoDate = now.date;
+    qsoTime = now.time;
+    if (fieldErrors.qsoTime) {
+      fieldErrors = { ...fieldErrors, qsoTime: '' };
+    }
+  }
+
   function handleBandChange(event) {
     const nextBand = event.currentTarget.value;
     band = nextBand;
@@ -511,6 +737,20 @@
       }
       if (fieldErrors.freqMHz) {
         fieldErrors = { ...fieldErrors, freqMHz: '' };
+      }
+    }
+  }
+
+  function handleRxFreqInput(event) {
+    rxFreqMHz = event.currentTarget.value;
+    const hz = parseMHzToHz(rxFreqMHz);
+    if (hz) {
+      const matchedBand = bandFromHz(hz);
+      if (matchedBand) {
+        rxBand = matchedBand;
+      }
+      if (fieldErrors.rxFreqMHz) {
+        fieldErrors = { ...fieldErrors, rxFreqMHz: '' };
       }
     }
   }
@@ -546,6 +786,10 @@
     syncDefaultRst(mode, submode, propMode);
   }
 
+  function togglePinnedField(key) {
+    pinnedFields = { ...pinnedFields, [key]: !pinnedFields[key] };
+  }
+
   function validateForm() {
     const errors = {};
     const cleanCall = call.trim().toUpperCase();
@@ -568,6 +812,16 @@
       errors.freqMHz = 'Enter a valid frequency in MHz, such as 14.074 or 7.0245.';
     }
 
+    let parsedRxHz = 0;
+    if (rxFreqMHz.trim()) {
+      const rxHz = parseMHzToHz(rxFreqMHz);
+      if (rxHz === null || rxHz <= 0) {
+        errors.rxFreqMHz = 'Enter a valid RX frequency in MHz, or leave blank.';
+      } else {
+        parsedRxHz = rxHz;
+      }
+    }
+
     if (!liveUtc) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(qsoDate)) {
         errors.qsoTime = 'Enter a valid UTC date (YYYY-MM-DD).';
@@ -581,7 +835,7 @@
     }
 
     fieldErrors = errors;
-    return { valid: Object.keys(errors).length === 0, parsedHz };
+    return { valid: Object.keys(errors).length === 0, parsedHz, parsedRxHz };
   }
 
   function buildUtcIso() {
@@ -592,14 +846,27 @@
     return `${qsoDate}T${timeNormalized}Z`;
   }
 
+  async function focusCallsignInput() {
+    if (activeTab !== 'qso') {
+      activeTab = 'qso';
+    }
+    await tick();
+    callInputEl?.focus();
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     submitError = '';
     submitSuccess = '';
 
-    const { valid, parsedHz } = validateForm();
+    const { valid, parsedHz, parsedRxHz } = validateForm();
     if (!valid) {
       submitError = 'Fix the highlighted fields before saving the contact.';
+      if (fieldErrors.call || fieldErrors.band || fieldErrors.mode || fieldErrors.freqMHz || fieldErrors.qsoTime) {
+        activeTab = 'qso';
+      } else if (fieldErrors.satName || fieldErrors.rxFreqMHz) {
+        activeTab = 'satellite';
+      }
       return;
     }
 
@@ -615,6 +882,8 @@
       qso_start: buildUtcIso(),
       band,
       freq_hz: parsedHz,
+      rx_band: rxBand,
+      rx_freq_hz: parsedRxHz,
       mode,
       submode,
       rst_sent: rstSent.trim() || defaultRst(mode, submode, propMode),
@@ -628,6 +897,7 @@
       cq_zone: preview?.cq_zone || 0,
       itu_zone: preview?.itu_zone || 0,
       state: stateCode.trim().toUpperCase(),
+      county: county.trim(),
       iota: iota.trim().toUpperCase(),
       sota_ref: sotaRef.trim().toUpperCase(),
       pota_ref: potaRef.trim().toUpperCase(),
@@ -648,10 +918,6 @@
       );
       const saved = res?.qso || { ...payload, id: `local-${Date.now()}` };
       const action = res?.action || 'added';
-      sessionLogged = [
-        saved,
-        ...sessionLogged.filter((item) => item.id !== saved.id)
-      ].slice(0, 8);
       if (action === 'merged') {
         submitSuccess = `Merged new details into existing QSO with ${saved.call} on ${saved.band} ${saved.submode || saved.mode}.`;
       } else if (action === 'skipped') {
@@ -666,6 +932,7 @@
       country = '';
       dxcc = '';
       stateCode = '';
+      county = '';
       iota = '';
       sotaRef = '';
       potaRef = '';
@@ -674,8 +941,14 @@
       notes = '';
       liveCallbook = null;
       callbookError = '';
+      workedMatches = [];
       syncDefaultRst(mode, submode, propMode);
       fieldErrors = {};
+      await Promise.allSettled([
+        loadRecentQsos(activeLogbook.id),
+        loadMapContext(activeLogbook.id)
+      ]);
+      await focusCallsignInput();
     } catch (err) {
       submitError = err instanceof Error
         ? err.message
@@ -685,10 +958,12 @@
     }
   }
 
-  function resetForm() {
+  async function resetForm() {
     call = '';
     band = '20m';
     freqMHz = '14.074';
+    rxBand = '';
+    rxFreqMHz = '';
     mode = 'FT8';
     submode = '';
     propMode = '';
@@ -701,6 +976,7 @@
     country = '';
     dxcc = '';
     stateCode = '';
+    county = '';
     iota = '';
     sotaRef = '';
     potaRef = '';
@@ -709,804 +985,942 @@
     notes = '';
     liveCallbook = null;
     callbookError = '';
+    workedMatches = [];
     fieldErrors = {};
     submitError = '';
     submitSuccess = '';
+    await focusCallsignInput();
   }
 </script>
 
-<div class="log-workbench">
-  <form class="card" onsubmit={handleSubmit} novalidate aria-label="Log a new QSO">
-    <div class="card-header">
-      <div>
-        <h2 class="card-title">Contact details</h2>
-        <p class="card-subtitle">
-          Logging as <span class="mono">{effectiveStationCallsign}</span>
-          {#if isClubOperating}
-            with operator <span class="mono">{effectiveOperator}</span>
-          {/if}
-        </p>
-      </div>
-
-      <div class="time-mode-toggle" role="group" aria-label="Time entry mode">
-        <button
-          type="button"
-          class="btn btn-sm"
-          class:btn-primary={liveUtc}
-          aria-pressed={liveUtc}
-          onclick={() => (liveUtc = true)}
-        >
-          Live UTC
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          class:btn-primary={!liveUtc}
-          aria-pressed={!liveUtc}
-          onclick={() => (liveUtc = false)}
-        >
-          Post-QSO time
-        </button>
-      </div>
+<div class="flex flex-col gap-4">
+  <!-- Compact page header -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h1 class="text-xl font-semibold tracking-tight text-ink">Log QSO</h1>
+      <p class="text-sm text-muted">
+        Station <span class="mono font-semibold text-ink">{effectiveStationCallsign}</span>
+        {#if isClubOperating}
+          <span class="ml-1.5">
+            Operator <span class="mono font-semibold text-ink">{effectiveOperator}</span>
+          </span>
+        {/if}
+        {#if selectedLocationGrid}
+          <span class="ml-1.5 mono text-xs text-muted">{selectedLocationGrid}</span>
+        {/if}
+      </p>
+      {#if isClubOperating}
+        <StatusBadge variant="queued" label="Club station" />
+      {/if}
     </div>
 
-    <div class="card-body form-grid">
-      {#if submitSuccess}
-        <div class="alert alert-info" role="status">
-          <p>{submitSuccess}</p>
-        </div>
-      {/if}
+    <div
+      class="inline-flex items-center gap-1 p-0.5 rounded-md border border-border bg-subtle"
+      role="group"
+      aria-label="Time entry mode"
+    >
+      <button
+        type="button"
+        class="px-2.5 py-1 rounded text-xs font-medium cursor-pointer border-0 transition-colors {liveUtc
+          ? 'bg-accent text-accent-contrast shadow-[var(--shadow-sm)]'
+          : 'bg-transparent text-muted hover:text-ink'}"
+        aria-pressed={liveUtc}
+        onclick={() => (liveUtc = true)}
+      >
+        Live UTC
+      </button>
+      <button
+        type="button"
+        class="px-2.5 py-1 rounded text-xs font-medium cursor-pointer border-0 transition-colors {!liveUtc
+          ? 'bg-accent text-accent-contrast shadow-[var(--shadow-sm)]'
+          : 'bg-transparent text-muted hover:text-ink'}"
+        aria-pressed={!liveUtc}
+        onclick={() => (liveUtc = false)}
+      >
+        Post-QSO
+      </button>
+    </div>
+  </div>
 
-      {#if submitError}
-        <div class="alert alert-error" role="alert">
-          <p>{submitError}</p>
-        </div>
-      {/if}
-
-      <div class="form-row time-call-row">
-        <div class="field callsign-field">
-          <label for="qso-call">Callsign</label>
-          <div class="input-with-action">
-            <input
-              id="qso-call"
-              name="call"
-              type="text"
-              class="input mono callsign-input"
-              placeholder="VK2BKM"
-              autocomplete="off"
-              spellcheck="false"
-              value={call}
-              oninput={handleCallInput}
-              aria-invalid={fieldErrors.call ? 'true' : undefined}
-              aria-describedby={fieldErrors.call ? 'qso-call-err' : undefined}
-              required
-            />
-            <button
-              type="button"
-              class="btn"
-              onclick={() => lookupCallbook(call, { populate: true })}
-              disabled={call.trim().length < 3 || callbookLoading}
-            >
-              {callbookLoading ? 'Looking up...' : 'Lookup callsign'}
-            </button>
-          </div>
-          {#if fieldErrors.call}
-            <span id="qso-call-err" class="field-error">{fieldErrors.call}</span>
-          {:else}
-            <span class="field-hint">Supports prefix and suffix modifiers such as KP4/W1AW or K0MOS/P.</span>
-          {/if}
-        </div>
-
-        <div class="field">
-          <label for="qso-date">UTC date</label>
-          <input
-            id="qso-date"
-            name="qso_date"
-            type="date"
-            class="input mono"
-            bind:value={qsoDate}
-            disabled={liveUtc}
-            aria-invalid={fieldErrors.qsoTime ? 'true' : undefined}
-          />
-        </div>
-
-        <div class="field">
-          <label for="qso-time">UTC time</label>
-          <input
-            id="qso-time"
-            name="qso_time"
-            type="text"
-            class="input mono"
-            placeholder="14:30:00"
-            bind:value={qsoTime}
-            disabled={liveUtc}
-            aria-invalid={fieldErrors.qsoTime ? 'true' : undefined}
-          />
-          {#if fieldErrors.qsoTime}
-            <span class="field-error">{fieldErrors.qsoTime}</span>
-          {/if}
-        </div>
+  <!-- 5/7 Wavelog-style responsive workbench -->
+  <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+    <!-- Left column (5/12): Tabbed QSO Entry Card -->
+    <form
+      class="card xl:col-span-5 flex flex-col overflow-hidden"
+      onsubmit={handleSubmit}
+      novalidate
+      aria-label="Log a new QSO"
+    >
+      <div class="px-4 pt-2 bg-subtle border-b border-border-muted">
+        <TabBar
+          tabs={entryTabs}
+          active={activeTab}
+          compact={true}
+          ariaLabel="QSO entry sections"
+          onSelect={(id) => (activeTab = id)}
+        />
       </div>
 
-      <div class="form-row">
-        <div class="field">
-          <label for="qso-freq">Frequency (MHz)</label>
-          <input
-            id="qso-freq"
-            name="freq_mhz"
-            type="text"
-            inputmode="decimal"
-            class="input mono"
-            placeholder="14.074"
-            value={freqMHz}
-            oninput={handleFreqInput}
-            aria-invalid={fieldErrors.freqMHz ? 'true' : undefined}
-            aria-describedby={fieldErrors.freqMHz ? 'qso-freq-err' : undefined}
-            required
-          />
-          {#if fieldErrors.freqMHz}
-            <span id="qso-freq-err" class="field-error">{fieldErrors.freqMHz}</span>
-          {:else}
-            <span class="field-hint">Stored as exact integer Hz without float drift.</span>
-          {/if}
-        </div>
-
-        <div class="field">
-          <label for="qso-band">Band</label>
-          <select
-            id="qso-band"
-            name="band"
-            class="select mono"
-            value={band}
-            onchange={handleBandChange}
-            aria-invalid={fieldErrors.band ? 'true' : undefined}
-            required
-          >
-            {#each BANDS as item}
-              <option value={item.name}>{item.name}</option>
-            {/each}
-          </select>
-          {#if fieldErrors.band}
-            <span class="field-error">{fieldErrors.band}</span>
-          {/if}
-        </div>
-
-        <div class="field">
-          <label for="qso-mode">Mode</label>
-          <select
-            id="qso-mode"
-            name="mode"
-            class="select mono"
-            value={mode}
-            onchange={handleModeChange}
-            aria-invalid={fieldErrors.mode ? 'true' : undefined}
-            required
-          >
-            {#each MODES as item}
-              <option value={item.mode}>{item.mode}</option>
-            {/each}
-          </select>
-          {#if fieldErrors.mode}
-            <span class="field-error">{fieldErrors.mode}</span>
-          {/if}
-        </div>
-
-        <div class="field">
-          <label for="qso-submode">Submode</label>
-          <select
-            id="qso-submode"
-            name="submode"
-            class="select mono"
-            value={submode}
-            onchange={handleSubmodeChange}
-            disabled={availableSubmodes.length === 0}
-          >
-            {#if availableSubmodes.length === 0}
-              <option value="">None</option>
-            {:else}
-              {#each availableSubmodes as sub}
-                <option value={sub}>{sub}</option>
-              {/each}
-            {/if}
-          </select>
-        </div>
-      </div>
-
-      <div class="form-row">
-        <div class="field">
-          <label for="qso-rst-sent">RST sent</label>
-          <input
-            id="qso-rst-sent"
-            name="rst_sent"
-            type="text"
-            class="input mono"
-            bind:value={rstSent}
-          />
-          <span class="field-hint">Default for {submode || mode}: <span class="mono">{defaultRst(mode, submode, propMode)}</span></span>
-        </div>
-
-        <div class="field">
-          <label for="qso-rst-rcvd">RST received</label>
-          <input
-            id="qso-rst-rcvd"
-            name="rst_rcvd"
-            type="text"
-            class="input mono"
-            bind:value={rstRcvd}
-          />
-        </div>
-
-        <div class="field">
-          <label for="qso-prop">Propagation mode</label>
-          <select
-            id="qso-prop"
-            name="prop_mode"
-            class="select"
-            value={propMode}
-            onchange={handlePropModeChange}
-          >
-            {#each PROP_MODES as pm}
-              <option value={pm.value}>{pm.label}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="qso-station-loc">Station location</label>
-          <select
-            id="qso-station-loc"
-            name="station_location_id"
-            class="select"
-            bind:value={stationLocationId}
-            disabled={!stationLocations || stationLocations.length === 0}
-          >
-            {#if !stationLocations || stationLocations.length === 0}
-              <option value="">Default station location</option>
-            {:else}
-              {#each stationLocations as loc}
-                {@const locGrid = loc.gridsquare || loc.my_gridsquare}
-                <option value={String(loc.id)}>
-                  {loc.name} ({loc.station_callsign}{locGrid ? `, ${locGrid}` : ''})
-                </option>
-              {/each}
-            {/if}
-          </select>
-        </div>
-      </div>
-
-      {#if propMode === 'SAT'}
-        <div class="sat-panel">
-          <div class="form-row">
+      <div class="p-4 flex flex-col gap-3">
+        {#if activeTab === 'qso'}
+          <div id="panel-qso" role="tabpanel" aria-labelledby="tab-qso" class="flex flex-col gap-3">
+            <!-- Callsign + inline Lookup + Auto -->
             <div class="field">
-              <label for="qso-sat-name">Satellite name</label>
-              <input
-                id="qso-sat-name"
-                name="sat_name"
-                type="text"
-                list="sat-name-options"
-                class="input mono"
-                placeholder="AO-91"
-                bind:value={satName}
-                aria-invalid={fieldErrors.satName ? 'true' : undefined}
-              />
-              <datalist id="sat-name-options">
-                {#each SATELLITES as sat}
-                  <option value={sat}></option>
-                {/each}
-              </datalist>
-              {#if fieldErrors.satName}
-                <span class="field-error">{fieldErrors.satName}</span>
+              <div class="flex items-center justify-between gap-2">
+                <label for="qso-call">Callsign</label>
+                <label class="inline-flex items-center gap-1.5 text-xs font-medium text-muted cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    class="accent-[var(--accent)]"
+                    bind:checked={autoLookup}
+                  />
+                  <span>Auto</span>
+                </label>
+              </div>
+              <div class="flex items-stretch gap-2">
+                <input
+                  bind:this={callInputEl}
+                  id="qso-call"
+                  name="call"
+                  type="text"
+                  class="input mono text-lg font-bold tracking-wider uppercase flex-1 min-w-0"
+                  placeholder="VK2BKM"
+                  autocomplete="off"
+                  spellcheck="false"
+                  value={call}
+                  oninput={handleCallInput}
+                  aria-invalid={fieldErrors.call ? 'true' : undefined}
+                  aria-describedby={fieldErrors.call ? 'qso-call-err' : 'qso-call-feedback'}
+                  required
+                />
+                <button
+                  type="button"
+                  class="btn shrink-0"
+                  onclick={() => lookupCallbook(call, { populate: true })}
+                  disabled={cleanTypedCall.length < 3 || callbookLoading}
+                >
+                  {callbookLoading ? 'Looking up...' : 'Lookup'}
+                </button>
+              </div>
+              {#if fieldErrors.call}
+                <span id="qso-call-err" class="field-error">{fieldErrors.call}</span>
               {/if}
+
+              <!-- Fixed-height micro-feedback strip (zero layout shift) -->
+              <div
+                id="qso-call-feedback"
+                aria-live="polite"
+                class="min-h-[32px] px-2.5 py-1 rounded-md border border-border-muted bg-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                {#if cleanTypedCall.length >= 3 && callbookPreview}
+                  <div class="inline-flex items-center gap-1.5 min-w-0">
+                    <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
+                    <span class="font-medium text-ink truncate">
+                      {callbookPreview.country || 'Unknown entity'}
+                    </span>
+                    {#if exactWorkedRows.length > 0}
+                      <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/30 font-semibold whitespace-nowrap">
+                        Worked {exactWorkedRows.length}x
+                      </span>
+                    {:else}
+                      <span class="px-1.5 py-0.5 rounded bg-confirmed-bg text-confirmed border border-confirmed/30 font-semibold whitespace-nowrap">
+                        New call
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="inline-flex items-center gap-1.5 shrink-0">
+                    <ActivityIndicator service="LoTW" lastSeen={activityForCall.lotw_last_upload} />
+                    <ActivityIndicator service="eQSL" lastSeen={activityForCall.eqsl_last_upload} />
+                  </div>
+                {:else}
+                  <span class="text-muted">
+                    Enter callsign for DXCC entity, worked history, and QSL activity.
+                  </span>
+                {/if}
+              </div>
             </div>
 
+            <!-- UTC Date & Time -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-date">UTC date</label>
+                <input
+                  id="qso-date"
+                  name="qso_date"
+                  type="date"
+                  class="input mono"
+                  bind:value={qsoDate}
+                  disabled={liveUtc}
+                  aria-invalid={fieldErrors.qsoTime ? 'true' : undefined}
+                />
+              </div>
+
+              <div class="field">
+                <div class="flex items-center justify-between gap-2">
+                  <label for="qso-time">UTC time</label>
+                  {#if !liveUtc}
+                    <button
+                      type="button"
+                      class="text-xs font-medium text-accent hover:text-accent-hover bg-transparent border-0 p-0 cursor-pointer"
+                      onclick={resetToUtcNow}
+                    >
+                      Now
+                    </button>
+                  {/if}
+                </div>
+                <input
+                  id="qso-time"
+                  name="qso_time"
+                  type="text"
+                  class="input mono"
+                  placeholder="14:30:00"
+                  bind:value={qsoTime}
+                  disabled={liveUtc}
+                  aria-invalid={fieldErrors.qsoTime ? 'true' : undefined}
+                />
+              </div>
+            </div>
+            {#if fieldErrors.qsoTime}
+              <span class="field-error -mt-2">{fieldErrors.qsoTime}</span>
+            {/if}
+
+            <!-- Frequency, Band, Mode, Submode -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div class="field">
+                <label for="qso-freq">Freq (MHz)</label>
+                <input
+                  id="qso-freq"
+                  name="freq_mhz"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="14.074"
+                  value={freqMHz}
+                  oninput={handleFreqInput}
+                  aria-invalid={fieldErrors.freqMHz ? 'true' : undefined}
+                  aria-describedby={fieldErrors.freqMHz ? 'qso-freq-err' : undefined}
+                  required
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-band">Band</label>
+                <select
+                  id="qso-band"
+                  name="band"
+                  class="select mono"
+                  value={band}
+                  onchange={handleBandChange}
+                  aria-invalid={fieldErrors.band ? 'true' : undefined}
+                  required
+                >
+                  {#each BANDS as item}
+                    <option value={item.name}>{item.name}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-mode">Mode</label>
+                <select
+                  id="qso-mode"
+                  name="mode"
+                  class="select mono"
+                  value={mode}
+                  onchange={handleModeChange}
+                  aria-invalid={fieldErrors.mode ? 'true' : undefined}
+                  required
+                >
+                  {#each MODES as item}
+                    <option value={item.mode}>{item.mode}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-submode">Submode</label>
+                <select
+                  id="qso-submode"
+                  name="submode"
+                  class="select mono"
+                  value={submode}
+                  onchange={handleSubmodeChange}
+                  disabled={availableSubmodes.length === 0}
+                >
+                  {#if availableSubmodes.length === 0}
+                    <option value="">None</option>
+                  {:else}
+                    {#each availableSubmodes as sub}
+                      <option value={sub}>{sub}</option>
+                    {/each}
+                  {/if}
+                </select>
+              </div>
+            </div>
+            {#if fieldErrors.freqMHz}
+              <span id="qso-freq-err" class="field-error -mt-2">{fieldErrors.freqMHz}</span>
+            {/if}
+
+            <!-- RST Sent, RST Rcvd, Name, Gridsquare -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div class="field">
+                <label for="qso-rst-sent">RST sent</label>
+                <input
+                  id="qso-rst-sent"
+                  name="rst_sent"
+                  type="text"
+                  class="input mono"
+                  bind:value={rstSent}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-rst-rcvd">RST rcvd</label>
+                <input
+                  id="qso-rst-rcvd"
+                  name="rst_rcvd"
+                  type="text"
+                  class="input mono"
+                  bind:value={rstRcvd}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-name">Name</label>
+                <input
+                  id="qso-name"
+                  name="name"
+                  type="text"
+                  class="input"
+                  placeholder="Operator"
+                  bind:value={operatorName}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-grid">Gridsquare</label>
+                <input
+                  id="qso-grid"
+                  name="grid"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="EN34"
+                  bind:value={grid}
+                />
+              </div>
+            </div>
+
+            <!-- Quick-pin activation fields toggle -->
+            <div class="pt-2 border-t border-border-muted flex flex-col gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-xs text-muted mr-1">Pin fields:</span>
+                {#each PINNABLE_FIELDS as item}
+                  {@const isPinned = pinnedFields[item.key]}
+                  <button
+                    type="button"
+                    class="px-2 py-0.5 rounded border text-xs font-medium cursor-pointer transition-colors {isPinned
+                      ? 'bg-confirmed-bg border-confirmed text-confirmed'
+                      : 'bg-subtle border-border text-muted hover:text-ink'}"
+                    aria-pressed={isPinned}
+                    onclick={() => togglePinnedField(item.key)}
+                  >
+                    {item.label}
+                  </button>
+                {/each}
+              </div>
+
+              {#if anyPinned}
+                <div class="grid grid-cols-2 gap-2.5">
+                  {#if pinnedFields.pota}
+                    <div class="field">
+                      <label for="qso-pin-pota">POTA reference</label>
+                      <input
+                        id="qso-pin-pota"
+                        type="text"
+                        class="input mono uppercase"
+                        placeholder="US-2485"
+                        bind:value={potaRef}
+                      />
+                    </div>
+                  {/if}
+                  {#if pinnedFields.sota}
+                    <div class="field">
+                      <label for="qso-pin-sota">SOTA reference</label>
+                      <input
+                        id="qso-pin-sota"
+                        type="text"
+                        class="input mono uppercase"
+                        placeholder="W0C/FR-004"
+                        bind:value={sotaRef}
+                      />
+                    </div>
+                  {/if}
+                  {#if pinnedFields.iota}
+                    <div class="field">
+                      <label for="qso-pin-iota">IOTA reference</label>
+                      <input
+                        id="qso-pin-iota"
+                        type="text"
+                        class="input mono uppercase"
+                        placeholder="NA-099"
+                        bind:value={iota}
+                      />
+                    </div>
+                  {/if}
+                  {#if pinnedFields.wwff}
+                    <div class="field">
+                      <label for="qso-pin-wwff">WWFF reference</label>
+                      <input
+                        id="qso-pin-wwff"
+                        type="text"
+                        class="input mono uppercase"
+                        placeholder="KFF-2485"
+                        bind:value={wwffRef}
+                      />
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {:else if activeTab === 'station'}
+          <div id="panel-station" role="tabpanel" aria-labelledby="tab-station" class="flex flex-col gap-3">
             <div class="field">
-              <label for="qso-sat-mode">Satellite mode</label>
-              <select id="qso-sat-mode" name="sat_mode" class="select mono" bind:value={satMode}>
-                {#each SAT_MODES as sm}
-                  <option value={sm}>{sm}</option>
+              <label for="qso-station-loc">Station location</label>
+              <select
+                id="qso-station-loc"
+                name="station_location_id"
+                class="select"
+                bind:value={stationLocationId}
+                disabled={!stationLocations || stationLocations.length === 0}
+              >
+                {#if !stationLocations || stationLocations.length === 0}
+                  <option value="">Default station location</option>
+                {:else}
+                  {#each stationLocations as loc}
+                    {@const locGrid = loc.gridsquare || loc.my_gridsquare}
+                    <option value={String(loc.id)}>
+                      {loc.name} ({loc.station_callsign}{locGrid ? `, ${locGrid}` : ''})
+                    </option>
+                  {/each}
+                {/if}
+              </select>
+              <span class="field-hint">
+                Snapshotted onto this QSO at log time so later location edits never rewrite history.
+              </span>
+            </div>
+
+            <div class="rounded-md border border-border-muted bg-subtle p-3">
+              <div class="text-xs font-semibold text-muted mb-2">
+                Station snapshot preview (MY_* ADIF fields)
+              </div>
+              <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                <div class="flex flex-col">
+                  <dt class="text-xs text-muted">Station callsign</dt>
+                  <dd class="m-0 mono font-semibold text-ink">{effectiveStationCallsign}</dd>
+                </div>
+                <div class="flex flex-col">
+                  <dt class="text-xs text-muted">Operator</dt>
+                  <dd class="m-0 mono font-semibold text-ink">{effectiveOperator}</dd>
+                </div>
+                <div class="flex flex-col">
+                  <dt class="text-xs text-muted">My gridsquare</dt>
+                  <dd class="m-0 mono text-ink">{selectedLocationGrid || '--'}</dd>
+                </div>
+                <div class="flex flex-col">
+                  <dt class="text-xs text-muted">My state</dt>
+                  <dd class="m-0 mono text-ink">{selectedLocationState || '--'}</dd>
+                </div>
+                <div class="flex flex-col">
+                  <dt class="text-xs text-muted">My POTA</dt>
+                  <dd class="m-0 mono text-ink">{selectedLocationPota || '--'}</dd>
+                </div>
+                <div class="flex flex-col">
+                  <dt class="text-xs text-muted">My SOTA</dt>
+                  <dd class="m-0 mono text-ink">{selectedLocationSota || '--'}</dd>
+                </div>
+                {#if selectedLocationIota}
+                  <div class="flex flex-col">
+                    <dt class="text-xs text-muted">My IOTA</dt>
+                    <dd class="m-0 mono text-ink">{selectedLocationIota}</dd>
+                  </div>
+                {/if}
+                {#if selectedLocationWwff}
+                  <div class="flex flex-col">
+                    <dt class="text-xs text-muted">My WWFF</dt>
+                    <dd class="m-0 mono text-ink">{selectedLocationWwff}</dd>
+                  </div>
+                {/if}
+              </dl>
+            </div>
+          </div>
+        {:else if activeTab === 'awards'}
+          <div id="panel-awards" role="tabpanel" aria-labelledby="tab-awards" class="flex flex-col gap-3">
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-qth">QTH</label>
+                <input
+                  id="qso-qth"
+                  name="qth"
+                  type="text"
+                  class="input"
+                  placeholder="City or town"
+                  bind:value={qth}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-country">Country</label>
+                <input
+                  id="qso-country"
+                  name="country"
+                  type="text"
+                  class="input"
+                  placeholder="Australia"
+                  bind:value={country}
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2.5">
+              <div class="field">
+                <label for="qso-state">State</label>
+                <input
+                  id="qso-state"
+                  name="state"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="MN"
+                  bind:value={stateCode}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-county">County</label>
+                <input
+                  id="qso-county"
+                  name="county"
+                  type="text"
+                  class="input"
+                  placeholder="Hennepin"
+                  bind:value={county}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-dxcc">DXCC</label>
+                <input
+                  id="qso-dxcc"
+                  name="dxcc"
+                  type="text"
+                  inputmode="numeric"
+                  class="input mono"
+                  placeholder="150"
+                  bind:value={dxcc}
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-iota">IOTA</label>
+                <input
+                  id="qso-iota"
+                  name="iota"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="NA-099"
+                  bind:value={iota}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-sota">SOTA</label>
+                <input
+                  id="qso-sota"
+                  name="sota_ref"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="W0C/FR-004"
+                  bind:value={sotaRef}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-pota">POTA</label>
+                <input
+                  id="qso-pota"
+                  name="pota_ref"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="US-2485"
+                  bind:value={potaRef}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-wwff">WWFF</label>
+                <input
+                  id="qso-wwff"
+                  name="wwff_ref"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="KFF-2485"
+                  bind:value={wwffRef}
+                />
+              </div>
+            </div>
+          </div>
+        {:else if activeTab === 'satellite'}
+          <div id="panel-satellite" role="tabpanel" aria-labelledby="tab-satellite" class="flex flex-col gap-3">
+            <div class="field">
+              <label for="qso-prop">Propagation mode</label>
+              <select
+                id="qso-prop"
+                name="prop_mode"
+                class="select"
+                value={propMode}
+                onchange={handlePropModeChange}
+              >
+                {#each PROP_MODES as pm}
+                  <option value={pm.value}>{pm.label}</option>
                 {/each}
               </select>
             </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-sat-name">Satellite name</label>
+                <input
+                  id="qso-sat-name"
+                  name="sat_name"
+                  type="text"
+                  list="sat-name-options"
+                  class="input mono uppercase"
+                  placeholder="AO-91"
+                  bind:value={satName}
+                  aria-invalid={fieldErrors.satName ? 'true' : undefined}
+                />
+                <datalist id="sat-name-options">
+                  {#each SATELLITES as sat}
+                    <option value={sat}></option>
+                  {/each}
+                </datalist>
+                {#if fieldErrors.satName}
+                  <span class="field-error">{fieldErrors.satName}</span>
+                {/if}
+              </div>
+
+              <div class="field">
+                <label for="qso-sat-mode">Satellite mode</label>
+                <select id="qso-sat-mode" name="sat_mode" class="select mono" bind:value={satMode}>
+                  {#each SAT_MODES as sm}
+                    <option value={sm}>{sm}</option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-rx-band">RX band</label>
+                <select id="qso-rx-band" name="rx_band" class="select mono" bind:value={rxBand}>
+                  <option value="">Same as TX</option>
+                  {#each BANDS as item}
+                    <option value={item.name}>{item.name}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-rx-freq">RX frequency (MHz)</label>
+                <input
+                  id="qso-rx-freq"
+                  name="rx_freq_mhz"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="145.960"
+                  value={rxFreqMHz}
+                  oninput={handleRxFreqInput}
+                  aria-invalid={fieldErrors.rxFreqMHz ? 'true' : undefined}
+                />
+                {#if fieldErrors.rxFreqMHz}
+                  <span class="field-error">{fieldErrors.rxFreqMHz}</span>
+                {/if}
+              </div>
+            </div>
           </div>
-        </div>
-      {/if}
-
-      <fieldset class="qth-fieldset">
-        <legend>Contact QTH and award references</legend>
-        <div class="form-row">
-          <div class="field">
-            <label for="qso-name">Operator name</label>
-            <input
-              id="qso-name"
-              name="name"
-              type="text"
-              class="input"
-              placeholder="Operator name"
-              bind:value={operatorName}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-qth">QTH</label>
-            <input
-              id="qso-qth"
-              name="qth"
-              type="text"
-              class="input"
-              placeholder="City or town"
-              bind:value={qth}
-            />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="field">
-            <label for="qso-grid">Grid square</label>
-            <input
-              id="qso-grid"
-              name="grid"
-              type="text"
-              class="input mono"
-              placeholder="EN34"
-              bind:value={grid}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-country">Entity or country</label>
-            <input
-              id="qso-country"
-              name="country"
-              type="text"
-              class="input"
-              placeholder="Australia"
-              bind:value={country}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-dxcc">DXCC number</label>
-            <input
-              id="qso-dxcc"
-              name="dxcc"
-              type="text"
-              inputmode="numeric"
-              class="input mono"
-              placeholder="150"
-              bind:value={dxcc}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-state">State or province</label>
-            <input
-              id="qso-state"
-              name="state"
-              type="text"
-              class="input mono"
-              placeholder="MN"
-              bind:value={stateCode}
-            />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="field">
-            <label for="qso-sota">SOTA reference</label>
-            <input
-              id="qso-sota"
-              name="sota_ref"
-              type="text"
-              class="input mono"
-              placeholder="W0C/FR-004"
-              bind:value={sotaRef}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-pota">POTA reference</label>
-            <input
-              id="qso-pota"
-              name="pota_ref"
-              type="text"
-              class="input mono"
-              placeholder="US-2485"
-              bind:value={potaRef}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-iota">IOTA reference</label>
-            <input
-              id="qso-iota"
-              name="iota"
-              type="text"
-              class="input mono"
-              placeholder="NA-099"
-              bind:value={iota}
-            />
-          </div>
-
-          <div class="field">
-            <label for="qso-wwff">WWFF reference</label>
-            <input
-              id="qso-wwff"
-              name="wwff_ref"
-              type="text"
-              class="input mono"
-              placeholder="KFF-2485"
-              bind:value={wwffRef}
-            />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="field">
-            <label for="qso-comment">Comment</label>
-            <input
-              id="qso-comment"
-              name="comment"
-              type="text"
-              class="input"
-              placeholder="Rig, antenna, power, or QSO remarks"
-              bind:value={comment}
-            />
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="qso-notes">Notes</label>
-          <textarea
-            id="qso-notes"
-            name="notes"
-            class="textarea"
-            placeholder="Private logbook notes"
-            bind:value={notes}
-          ></textarea>
-        </div>
-      </fieldset>
-    </div>
-
-    <div class="card-footer">
-      <button type="button" class="btn" onclick={resetForm} disabled={submitting}>
-        Reset form
-      </button>
-      <button type="submit" class="btn btn-primary" disabled={submitting}>
-        {submitting ? 'Saving QSO...' : 'Save QSO'}
-      </button>
-    </div>
-  </form>
-
-  <aside class="workbench-side" aria-label="Callbook and station snapshot">
-    <section class="card" aria-labelledby="callbook-heading">
-      <div class="card-header">
-        <div>
-          <h2 id="callbook-heading" class="card-title">Callbook preview</h2>
-          <p class="card-subtitle">Entity and QSL activity for the entered callsign.</p>
-        </div>
-        <label class="auto-lookup-toggle">
-          <input type="checkbox" bind:checked={autoLookup} />
-          <span>Auto-lookup</span>
-        </label>
-      </div>
-
-      <div class="card-body">
-        {#if callbookError}
-          <div class="alert alert-warning callbook-alert" role="status">
-            <p>{callbookError}</p>
-          </div>
-        {/if}
-
-        {#if !callbookPreview}
-          <StateBox
-            state="empty"
-            title="Enter a callsign"
-            message="Type at least 3 characters to preview DXCC entity, grid square, and LoTW or eQSL activity."
-          />
         {:else}
-          <div class="callbook-summary">
-            <div class="callbook-head">
-              <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
-              <span class="callsign callbook-call">{call.trim().toUpperCase()}</span>
-              <span class="muted">{callbookPreview.country || '--'}</span>
+          <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="flex flex-col gap-3">
+            <div class="field">
+              <label for="qso-comment">Comment (exported to ADIF)</label>
+              <textarea
+                id="qso-comment"
+                name="comment"
+                class="textarea"
+                placeholder="Rig, antenna, power, or QSO remarks"
+                bind:value={comment}
+              ></textarea>
             </div>
 
-            <div class="activity-row">
-              <ActivityIndicator
-                service="LoTW"
-                lastSeen={activityForCall.lotw_last_upload}
-                showDate={true}
-              />
-              <ActivityIndicator
-                service="eQSL"
-                lastSeen={activityForCall.eqsl_last_upload}
-                showDate={true}
-              />
+            <div class="field">
+              <label for="qso-notes">Private notes</label>
+              <textarea
+                id="qso-notes"
+                name="notes"
+                class="textarea"
+                placeholder="Private logbook notes"
+                bind:value={notes}
+              ></textarea>
             </div>
+          </div>
+        {/if}
 
-            <dl class="meta-kv">
-              <div>
-                <dt>Operator name</dt>
-                <dd>{callbookPreview.name || '--'}</dd>
-              </div>
-              {#if callbookPreview.qth || callbookPreview.state}
-                <div>
-                  <dt>QTH</dt>
-                  <dd>
-                    {[callbookPreview.qth, callbookPreview.state].filter(Boolean).join(', ')}
-                  </dd>
-                </div>
-              {/if}
-              <div>
-                <dt>Grid</dt>
-                <dd class="mono">{callbookPreview.grid || '--'}</dd>
-              </div>
-              <div>
-                <dt>DXCC / CQ / ITU</dt>
-                <dd class="mono">
-                  {callbookPreview.dxcc || '--'} / {callbookPreview.cq_zone || '--'} / {callbookPreview.itu_zone || '--'}
-                </dd>
-              </div>
-              {#if callbookPreview.qsl_info}
-                <div>
-                  <dt>QSL info</dt>
-                  <dd>{callbookPreview.qsl_info}</dd>
-                </div>
-              {/if}
-              <div>
-                <dt>Source</dt>
-                <dd>{callbookLoading ? 'Looking up...' : callbookPreview.source}</dd>
-              </div>
-            </dl>
+        {#if submitSuccess}
+          <div class="alert alert-info py-2 px-3 text-xs" role="status">
+            <p>{submitSuccess}</p>
+          </div>
+        {/if}
+
+        {#if submitError}
+          <div class="alert alert-error py-2 px-3 text-xs" role="alert">
+            <p>{submitError}</p>
           </div>
         {/if}
       </div>
-    </section>
 
-    <section class="card" aria-labelledby="snapshot-heading">
-      <div class="card-header">
-        <div>
-          <h2 id="snapshot-heading" class="card-title">Station snapshot</h2>
-          <p class="card-subtitle">Copied to the QSO so later edits never alter history.</p>
-        </div>
-        {#if isClubOperating}
-          <StatusBadge variant="queued" label="Club station" />
-        {/if}
+      <div class="card-footer justify-between">
+        <button type="button" class="btn" onclick={resetForm} disabled={submitting}>
+          Reset
+        </button>
+        <button type="submit" class="btn btn-primary" disabled={submitting}>
+          {submitting ? 'Saving QSO...' : 'Save QSO'}
+        </button>
       </div>
+    </form>
 
-      <div class="card-body">
-        <dl class="meta-kv">
-          <div>
-            <dt>Station callsign</dt>
-            <dd class="callsign">{effectiveStationCallsign}</dd>
+    <!-- Right column (7/12): Live Context Stack -->
+    <div class="xl:col-span-7 flex flex-col gap-4">
+      <!-- Compact 220px QSO Map Card -->
+      <section class="card overflow-hidden" aria-labelledby="workbench-map-heading">
+        <div class="px-4 py-2.5 border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 id="workbench-map-heading" class="text-sm font-semibold text-ink">Station map</h2>
+            {#if mapHome?.grid}
+              <span class="mono text-xs text-muted">{mapHome.grid}</span>
+            {/if}
           </div>
-          <div>
-            <dt>Operator callsign</dt>
-            <dd class="callsign">{effectiveOperator}</dd>
+          <div class="inline-flex items-center gap-3 text-xs text-muted">
+            <span class="inline-flex items-center gap-1">
+              <span class="w-2.5 h-2.5 rounded-full bg-confirmed inline-block" aria-hidden="true"></span>
+              <span>Confirmed</span>
+            </span>
+            <span class="inline-flex items-center gap-1">
+              <span class="w-2.5 h-2.5 rounded-full bg-worked inline-block" aria-hidden="true"></span>
+              <span>Worked</span>
+            </span>
           </div>
-          <div>
-            <dt>My grid</dt>
-            <dd class="mono">{selectedLocationGrid || '--'}</dd>
-          </div>
-          <div>
-            <dt>My QTH</dt>
-            <dd>
-              {#if selectedLocation}
-                {selectedLocation.name}
-              {:else}
-                Not selected
-              {/if}
-            </dd>
-          </div>
-          {#if selectedLocationPota}
-            <div>
-              <dt>My POTA</dt>
-              <dd class="mono">{selectedLocationPota}</dd>
-            </div>
-          {/if}
-          {#if selectedLocationSota}
-            <div>
-              <dt>My SOTA</dt>
-              <dd class="mono">{selectedLocationSota}</dd>
-            </div>
-          {/if}
-          {#if selectedLocationIota}
-            <div>
-              <dt>My IOTA</dt>
-              <dd class="mono">{selectedLocationIota}</dd>
-            </div>
-          {/if}
-          {#if selectedLocationWwff}
-            <div>
-              <dt>My WWFF</dt>
-              <dd class="mono">{selectedLocationWwff}</dd>
-            </div>
-          {/if}
-        </dl>
-      </div>
-    </section>
-
-    {#if sessionLogged.length > 0}
-      <section class="card" aria-labelledby="session-logged-heading">
-        <div class="card-header">
-          <h2 id="session-logged-heading" class="card-title">Logged this session</h2>
         </div>
-        <div class="card-body">
-          <ul class="session-list">
-            {#each sessionLogged as item (item.id)}
-              <li class="session-item">
-                <span class="callsign">{item.call}</span>
-                <span class="mono muted">{item.band} {item.submode || item.mode}</span>
-                <span class="mono">{formatHzToMHz(item.freq_hz)} MHz</span>
-              </li>
-            {/each}
-          </ul>
+        <div class="p-2.5">
+          {#if mapError}
+            <StateBox
+              state="error"
+              title="Map unavailable"
+              message={mapError}
+              onRetry={() => loadMapContext(activeLogbook?.id || '')}
+            />
+          {:else}
+            <LeafletMap
+              mode="qso"
+              home={mapHome}
+              points={mapPoints}
+              selectedCall={cleanTypedCall}
+              height="220px"
+            />
+          {/if}
         </div>
       </section>
-    {/if}
-  </aside>
+
+      <!-- Callbook Preview Card (shown when lookup returns data or error) -->
+      {#if liveCallbook || callbookError || callbookLoading}
+        <section class="card" aria-labelledby="callbook-heading">
+          <div class="px-4 py-2.5 border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 id="callbook-heading" class="text-sm font-semibold text-ink">Callbook preview</h2>
+              {#if liveCallbook?.source}
+                <span class="text-xs text-muted">{liveCallbook.source}</span>
+              {/if}
+            </div>
+            {#if liveCallbook}
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => applyCallbookFields(liveCallbook)}
+              >
+                Fill empty fields
+              </button>
+            {/if}
+          </div>
+
+          <div class="p-4 flex flex-col gap-3">
+            {#if callbookError}
+              <div class="alert alert-warning py-2 px-3 text-xs" role="status">
+                <p>{callbookError}</p>
+              </div>
+            {:else if callbookLoading && !liveCallbook}
+              <p class="text-sm text-muted">Looking up {cleanTypedCall}...</p>
+            {:else if liveCallbook}
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="inline-flex items-center gap-2">
+                  <FlagIcon code={liveCallbook.country_code} name={liveCallbook.country} />
+                  <span class="callsign text-base text-ink">{liveCallbook.callsign}</span>
+                  <span class="text-sm text-muted">{liveCallbook.country || '--'}</span>
+                </div>
+                <div class="inline-flex items-center gap-1.5">
+                  <ActivityIndicator
+                    service="LoTW"
+                    lastSeen={activityForCall.lotw_last_upload}
+                    showDate={true}
+                  />
+                  <ActivityIndicator
+                    service="eQSL"
+                    lastSeen={activityForCall.eqsl_last_upload}
+                    showDate={true}
+                  />
+                </div>
+              </div>
+
+              <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
+                <div>
+                  <dt class="text-xs text-muted">Name</dt>
+                  <dd class="m-0 font-medium text-ink">{liveCallbook.name || '--'}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">QTH</dt>
+                  <dd class="m-0 font-medium text-ink">
+                    {[liveCallbook.qth, liveCallbook.state].filter(Boolean).join(', ') || '--'}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">Grid</dt>
+                  <dd class="m-0 mono font-medium text-ink">{liveCallbook.grid || '--'}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
+                  <dd class="m-0 mono font-medium text-ink">
+                    {liveCallbook.dxcc || '--'} / {liveCallbook.cq_zone || '--'} / {liveCallbook.itu_zone || '--'}
+                  </dd>
+                </div>
+                {#if liveCallbook.qsl_info}
+                  <div class="col-span-2">
+                    <dt class="text-xs text-muted">QSL info</dt>
+                    <dd class="m-0 text-ink">{liveCallbook.qsl_info}</dd>
+                  </div>
+                {/if}
+              </dl>
+            {/if}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Live Recent QSOs & Worked-Before Table -->
+      <section class="card overflow-hidden" aria-labelledby="recent-qsos-heading">
+        <div class="px-4 py-2.5 border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 id="recent-qsos-heading" class="text-sm font-semibold text-ink">
+              Recent QSOs
+            </h2>
+            {#if exactWorkedRows.length > 0}
+              <StatusBadge
+                variant="worked"
+                label={`${exactWorkedRows.length} worked before (${cleanTypedCall})`}
+              />
+            {/if}
+          </div>
+          <span class="text-xs text-muted mono">
+            {displayRecentRows.length} shown
+          </span>
+        </div>
+
+        {#if recentLoading && recentQsos.length === 0}
+          <div class="p-4">
+            <StateBox
+              state="loading"
+              title="Loading recent contacts"
+              message="Fetching the latest logged QSOs for this logbook."
+            />
+          </div>
+        {:else if recentError}
+          <div class="p-4">
+            <StateBox
+              state="error"
+              title="Could not load recent contacts"
+              message={recentError}
+              onRetry={() => loadRecentQsos(activeLogbook?.id || '')}
+            />
+          </div>
+        {:else if displayRecentRows.length === 0}
+          <div class="p-4">
+            <StateBox
+              state="empty"
+              title="No contacts logged yet"
+              message="Save your first QSO on the left and it will appear here right away."
+            />
+          </div>
+        {:else}
+          <div class="overflow-x-auto">
+            <table class="data-table text-xs">
+              <thead>
+                <tr>
+                  <th scope="col">UTC</th>
+                  <th scope="col">Callsign</th>
+                  <th scope="col">Band / Mode</th>
+                  <th scope="col" class="hidden sm:table-cell">RST S/R</th>
+                  <th scope="col" class="hidden md:table-cell">Grid</th>
+                  <th scope="col" class="hidden lg:table-cell">Entity</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each displayRecentRows as entry (entry.qso.id)}
+                  {@const item = entry.qso}
+                  <tr class={entry.matched ? 'bg-worked-bg/60' : ''}>
+                    <td class="mono whitespace-nowrap text-muted">
+                      {formatUtcCompact(item.qso_start)}
+                    </td>
+                    <td>
+                      <div class="inline-flex items-center gap-1.5">
+                        <span class="callsign text-ink">{item.call}</span>
+                        {#if entry.matched}
+                          <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/35 text-[11px] font-semibold">
+                            Worked
+                          </span>
+                        {/if}
+                      </div>
+                    </td>
+                    <td class="mono whitespace-nowrap">
+                      <span class="font-medium text-ink">{item.band}</span>
+                      <span class="text-muted ml-1">{item.submode || item.mode}</span>
+                    </td>
+                    <td class="mono hidden sm:table-cell whitespace-nowrap">
+                      {item.rst_sent || '--'} / {item.rst_rcvd || '--'}
+                    </td>
+                    <td class="mono hidden md:table-cell whitespace-nowrap text-muted">
+                      {item.grid || '--'}
+                    </td>
+                    <td class="hidden lg:table-cell">
+                      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <FlagIcon code={item.country_code} name={item.country} />
+                        <span class="truncate max-w-[140px]">{item.country || '--'}</span>
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </section>
+    </div>
+  </div>
 </div>
-
-<style>
-  .log-workbench {
-    display: grid;
-    grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
-    gap: var(--space-5);
-    align-items: start;
-  }
-
-  .workbench-side {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .time-mode-toggle {
-    display: inline-flex;
-    gap: var(--space-1);
-  }
-
-  .time-call-row {
-    grid-template-columns: minmax(220px, 1.6fr) minmax(140px, 1fr) minmax(130px, 1fr);
-  }
-
-  .input-with-action {
-    display: flex;
-    gap: var(--space-2);
-  }
-
-  .callsign-input {
-    font-size: 1.125rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-  }
-
-  .sat-panel {
-    padding: var(--space-4);
-    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border-default));
-    border-radius: var(--radius-md);
-    background-color: var(--bg-subtle);
-  }
-
-  .qth-fieldset {
-    margin: 0;
-    padding: var(--space-4);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .qth-fieldset legend {
-    padding: 0 var(--space-2);
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-  }
-
-  .callbook-summary {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .auto-lookup-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--text-secondary);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .auto-lookup-toggle input {
-    accent-color: var(--accent);
-  }
-
-  .callbook-alert {
-    margin-bottom: var(--space-3);
-  }
-
-  .callbook-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .callbook-call {
-    font-size: 1.125rem;
-  }
-
-  .activity-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .meta-kv {
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    border-top: 1px solid var(--border-muted);
-    padding-top: var(--space-3);
-  }
-
-  .meta-kv > div {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-3);
-    font-size: 0.875rem;
-  }
-
-  .meta-kv dt {
-    color: var(--text-secondary);
-  }
-
-  .meta-kv dd {
-    margin: 0;
-    font-weight: 500;
-    text-align: right;
-  }
-
-  .session-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .session-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font-size: 0.8125rem;
-    padding-bottom: var(--space-2);
-    border-bottom: 1px solid var(--border-muted);
-  }
-
-  .session-item:last-child {
-    padding-bottom: 0;
-    border-bottom: none;
-  }
-
-  @media (max-width: 1020px) {
-    .log-workbench {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  @media (max-width: 640px) {
-    .time-call-row {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>

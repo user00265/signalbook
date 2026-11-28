@@ -5,9 +5,33 @@
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import TabBar from '../lib/components/TabBar.svelte';
 
-  const FILTER_BANDS = ['160m', '80m', '60m', '40m', '30m', '20m', '17m', '15m', '12m', '10m', '6m', '2m', '70cm', '13cm'];
-  const FILTER_MODES = ['FT8', 'FT4', 'CW', 'SSB', 'FM', 'MSK144', 'RTTY', 'PSK31', 'AM', 'MFSK'];
+  const FILTER_BANDS = ['160m', '80m', '60m', '40m', '30m', '20m', '17m', '15m', '12m', '10m', '6m', '2m', '70cm', '23cm', '13cm'];
+  const FILTER_MODES = ['FT8', 'FT4', 'CW', 'SSB', 'FM', 'MSK144', 'RTTY', 'PSK31', 'PSK63', 'AM', 'MFSK', 'JT65', 'JT9', 'FSK441', 'SSTV', 'ATV'];
+
+  const MODE_SUBMODES = {
+    SSB: ['USB', 'LSB'],
+    MFSK: ['FT4', 'JS8'],
+    JT65: ['JT65B', 'JT6C'],
+    JT9: ['JT9-1']
+  };
+
+  const PROP_MODES = [
+    { value: '', label: 'None (standard)' },
+    { value: 'F2', label: 'F2 reflection' },
+    { value: 'ES', label: 'Sporadic E' },
+    { value: 'TEP', label: 'Trans-equatorial' },
+    { value: 'AUR', label: 'Aurora' },
+    { value: 'MS', label: 'Meteor scatter' },
+    { value: 'SAT', label: 'Satellite' },
+    { value: 'EME', label: 'Earth-Moon-Earth' },
+    { value: 'TRO', label: 'Tropospheric ducting' },
+    { value: 'RPT', label: 'Terrestrial repeater' }
+  ];
+
+  const SATELLITES = ['AO-91', 'SO-50', 'RS-44', 'ISS', 'QO-100', 'IO-117', 'TEVEL-1'];
+  const SAT_MODES = ['', 'FM', 'Linear', 'V/U', 'U/V', 'NB', 'CW/SSB'];
 
   const QSL_TABS = [
     { key: 'paper', label: 'QSL Card', supportsImage: true, supportsRcvd: true, supportsMsg: true },
@@ -17,6 +41,13 @@
     { key: 'clublog', label: 'ClubLog', supportsImage: false, supportsRcvd: true, supportsMsg: false },
     { key: 'hrdlog', label: 'HRDlog', supportsImage: false, supportsRcvd: false, supportsMsg: false },
     { key: 'dcl', label: 'DCL', supportsImage: false, supportsRcvd: true, supportsMsg: false }
+  ];
+
+  const EDIT_TABS = [
+    { id: 'edit-qso', label: 'QSO' },
+    { id: 'edit-awards', label: 'Awards & QTH' },
+    { id: 'edit-satellite', label: 'Satellite' },
+    { id: 'edit-notes', label: 'Notes' }
   ];
 
   const ADIF_SENT_OPTIONS = [
@@ -71,7 +102,7 @@
   let qslDialogEl = $state(null);
   let qslTarget = $state(null);
   let qslDraft = $state(null);
-  let qslActiveTab = $state('paper');
+  let qslActiveTab = $state('qsl-paper');
   let qslSaving = $state(false);
   let qslModalError = $state('');
   let qslImages = $state([]);
@@ -86,7 +117,11 @@
   let editDialogEl = $state(null);
   let editTarget = $state(null);
   let editDraft = $state(null);
+  let editActiveTab = $state('edit-qso');
+  let editDate = $state('');
+  let editTime = $state('');
   let editFreqMHz = $state('');
+  let editRxFreqMHz = $state('');
   let editSaving = $state(false);
   let editModalError = $state('');
 
@@ -103,6 +138,30 @@
   let hasActiveFilters = $derived(
     Boolean(searchQuery.trim() || bandFilter || modeFilter || qslFilter !== 'all')
   );
+
+  let qslTabItems = $derived.by(() => {
+    return QSL_TABS.map((tab) => {
+      const tabState = qslDraft?.[tab.key];
+      let dotVariant = 'unworked';
+      if (tabState?.rcvd === 'Y') {
+        dotVariant = 'confirmed';
+      } else if (tabState?.sent === 'Q') {
+        dotVariant = 'queued';
+      } else if (tabState?.sent === 'Y' || tabState?.sent === 'R') {
+        dotVariant = 'worked';
+      }
+      return {
+        id: `qsl-${tab.key}`,
+        label: tab.label,
+        dotVariant
+      };
+    });
+  });
+
+  let editAvailableSubmodes = $derived.by(() => {
+    if (!editDraft?.mode) return [];
+    return MODE_SUBMODES[editDraft.mode] || [];
+  });
 
   $effect(() => {
     const lbId = activeLogbook?.id || '';
@@ -200,9 +259,20 @@
     qslFilter = 'all';
   }
 
+  function todayUtcDate() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
   function toDateInput(iso) {
     if (!iso) return '';
     return String(iso).slice(0, 10);
+  }
+
+  function toTimeInput(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(11, 19);
   }
 
   function fromDateInput(yyyyMmDd) {
@@ -357,7 +427,7 @@
   function openQslModal(qso) {
     qslTarget = qso;
     qslDraft = normalizeQslSet(qso);
-    qslActiveTab = 'paper';
+    qslActiveTab = 'qsl-paper';
     qslModalError = '';
     qslImageNotice = '';
     qslImageSide = 'front';
@@ -384,6 +454,21 @@
   function handleQslBackdropClick(event) {
     if (event.target === qslDialogEl) {
       closeQslModal();
+    }
+  }
+
+  function applyQuickPaperStatus(action) {
+    if (!qslDraft?.paper) return;
+    const today = todayUtcDate();
+    if (action === 'received') {
+      qslDraft.paper.rcvd = 'Y';
+      if (!qslDraft.paper.rcvd_date) qslDraft.paper.rcvd_date = today;
+    } else if (action === 'sent') {
+      qslDraft.paper.sent = 'Y';
+      if (!qslDraft.paper.sent_date) qslDraft.paper.sent_date = today;
+    } else if (action === 'requested') {
+      qslDraft.paper.sent = 'R';
+      if (!qslDraft.paper.sent_date) qslDraft.paper.sent_date = today;
     }
   }
 
@@ -530,22 +615,37 @@
 
   function openEditModal(qso) {
     editTarget = qso;
+    editActiveTab = 'edit-qso';
     editDraft = {
       ...qso,
       call: qso.call || '',
       band: qso.band || '20m',
+      rx_band: qso.rx_band || '',
       mode: qso.mode || 'FT8',
       submode: qso.submode || '',
       rst_sent: qso.rst_sent || '',
       rst_rcvd: qso.rst_rcvd || '',
+      name: qso.name || '',
+      qth: qso.qth || '',
       grid: qso.grid || '',
+      country: qso.country || '',
+      dxcc: qso.dxcc ? String(qso.dxcc) : '',
       state: qso.state || '',
+      county: qso.county || '',
+      iota: qso.iota || '',
       sota_ref: qso.sota_ref || '',
       pota_ref: qso.pota_ref || '',
-      iota: qso.iota || '',
-      comment: qso.comment || ''
+      wwff_ref: qso.wwff_ref || '',
+      prop_mode: qso.prop_mode || '',
+      sat_name: qso.sat_name || '',
+      sat_mode: qso.sat_mode || '',
+      comment: qso.comment || '',
+      notes: qso.notes || ''
     };
+    editDate = toDateInput(qso.qso_start);
+    editTime = toTimeInput(qso.qso_start);
     editFreqMHz = qso.freq_hz ? formatHzToMHz(qso.freq_hz) : '';
+    editRxFreqMHz = qso.rx_freq_hz ? formatHzToMHz(qso.rx_freq_hz) : '';
     editModalError = '';
     if (editDialogEl && !editDialogEl.open) {
       editDialogEl.showModal();
@@ -571,6 +671,8 @@
     if (!editDraft) return;
     const nextMode = event.currentTarget.value;
     editDraft.mode = nextMode;
+    const subs = MODE_SUBMODES[nextMode] || [];
+    editDraft.submode = subs.length > 0 ? subs[0] : '';
     const nextRst = defaultRst(nextMode, editDraft.submode, editDraft.prop_mode);
     editDraft.rst_sent = nextRst;
     editDraft.rst_rcvd = nextRst;
@@ -583,12 +685,43 @@
     const cleanCall = editDraft.call.trim().toUpperCase();
     if (!cleanCall) {
       editModalError = 'Callsign is required.';
+      editActiveTab = 'edit-qso';
       return;
     }
+
+    if (editDate && !/^\d{4}-\d{2}-\d{2}$/.test(editDate)) {
+      editModalError = 'Enter a valid UTC date (YYYY-MM-DD).';
+      editActiveTab = 'edit-qso';
+      return;
+    }
+    if (editTime && !/^\d{2}:\d{2}(:\d{2})?$/.test(editTime)) {
+      editModalError = 'Enter a valid UTC time (HH:MM or HH:MM:SS).';
+      editActiveTab = 'edit-qso';
+      return;
+    }
+
     const parsedHz = editFreqMHz.trim() ? parseMHzToHz(editFreqMHz) : editTarget.freq_hz || 0;
     if (editFreqMHz.trim() && (parsedHz === null || parsedHz <= 0)) {
       editModalError = 'Enter a valid frequency in MHz, such as 14.074.';
+      editActiveTab = 'edit-qso';
       return;
+    }
+
+    let parsedRxHz = 0;
+    if (editRxFreqMHz.trim()) {
+      const rxHz = parseMHzToHz(editRxFreqMHz);
+      if (rxHz === null || rxHz <= 0) {
+        editModalError = 'Enter a valid RX frequency in MHz, or leave blank.';
+        editActiveTab = 'edit-satellite';
+        return;
+      }
+      parsedRxHz = rxHz;
+    }
+
+    let qsoStartIso = editTarget.qso_start;
+    if (editDate && editTime) {
+      const timeNormalized = editTime.length === 5 ? `${editTime}:00` : editTime;
+      qsoStartIso = `${editDate}T${timeNormalized}Z`;
     }
 
     editSaving = true;
@@ -599,13 +732,26 @@
     const payload = {
       ...editDraft,
       call: cleanCall,
+      qso_start: qsoStartIso,
       freq_hz: parsedHz,
+      rx_band: editDraft.rx_band || '',
+      rx_freq_hz: parsedRxHz,
+      name: editDraft.name.trim(),
+      qth: editDraft.qth.trim(),
       grid: editDraft.grid.trim().toUpperCase(),
+      country: editDraft.country.trim(),
+      dxcc: Number(editDraft.dxcc) || 0,
       state: editDraft.state.trim().toUpperCase(),
+      county: editDraft.county.trim(),
+      iota: editDraft.iota.trim().toUpperCase(),
       sota_ref: editDraft.sota_ref.trim().toUpperCase(),
       pota_ref: editDraft.pota_ref.trim().toUpperCase(),
-      iota: editDraft.iota.trim().toUpperCase(),
-      comment: editDraft.comment.trim()
+      wwff_ref: editDraft.wwff_ref.trim().toUpperCase(),
+      prop_mode: editDraft.prop_mode || '',
+      sat_name: editDraft.prop_mode === 'SAT' ? editDraft.sat_name.trim().toUpperCase() : '',
+      sat_mode: editDraft.prop_mode === 'SAT' ? editDraft.sat_mode : '',
+      comment: editDraft.comment.trim(),
+      notes: editDraft.notes.trim()
     };
 
     try {
@@ -648,10 +794,31 @@
   }
 </script>
 
-<div class="logbook-stack">
-  <section class="card" aria-label="Search and filter contacts">
-    <div class="card-body filter-bar">
-      <div class="field filter-search">
+<div class="flex flex-col gap-4">
+  <!-- Compact page header -->
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h1 class="text-xl font-semibold tracking-tight text-ink">Logbook</h1>
+      {#if activeLogbook}
+        <span class="text-sm text-muted">
+          <span class="mono font-semibold text-ink">{activeLogbook.callsign}</span>
+          {#if activeLogbook.name}
+            <span class="ml-1">{activeLogbook.name}</span>
+          {/if}
+        </span>
+      {/if}
+    </div>
+    {#if status === 'ready'}
+      <span class="text-xs text-muted mono">
+        Showing {filteredQsos.length} {filteredQsos.length === 1 ? 'contact' : 'contacts'}
+      </span>
+    {/if}
+  </div>
+
+  <!-- Search & filter toolbar -->
+  <section class="card p-3.5" aria-label="Search and filter contacts">
+    <div class="flex flex-wrap items-end gap-2.5">
+      <div class="field flex-1 min-w-[200px]">
         <label for="logbook-search">Search callsign, entity, or grid</label>
         <input
           id="logbook-search"
@@ -662,7 +829,7 @@
         />
       </div>
 
-      <div class="field">
+      <div class="field w-32">
         <label for="logbook-band">Band</label>
         <select id="logbook-band" class="select mono" bind:value={bandFilter}>
           <option value="">All bands</option>
@@ -672,7 +839,7 @@
         </select>
       </div>
 
-      <div class="field">
+      <div class="field w-32">
         <label for="logbook-mode">Mode</label>
         <select id="logbook-mode" class="select mono" bind:value={modeFilter}>
           <option value="">All modes</option>
@@ -682,7 +849,7 @@
         </select>
       </div>
 
-      <div class="field">
+      <div class="field w-40">
         <label for="logbook-qsl">QSL status</label>
         <select id="logbook-qsl" class="select" bind:value={qslFilter}>
           <option value="all">All contacts</option>
@@ -692,13 +859,11 @@
         </select>
       </div>
 
-      <div class="filter-actions">
-        {#if hasActiveFilters}
-          <button type="button" class="btn btn-sm" onclick={clearFilters}>
-            Clear filters
-          </button>
-        {/if}
-      </div>
+      {#if hasActiveFilters}
+        <button type="button" class="btn btn-sm h-9" onclick={clearFilters}>
+          Clear filters
+        </button>
+      {/if}
     </div>
   </section>
 
@@ -743,29 +908,19 @@
       onRetry={hasActiveFilters ? clearFilters : null}
     />
   {:else}
-    <section class="card" aria-labelledby="logbook-table-heading">
-      <div class="card-header">
-        <div>
-          <h2 id="logbook-table-heading" class="card-title">Logged contacts</h2>
-          <p class="card-subtitle">
-            Showing <span class="mono">{filteredQsos.length}</span>
-            {filteredQsos.length === 1 ? 'contact' : 'contacts'}
-          </p>
-        </div>
-      </div>
-
-      <div class="table-wrap table-flush">
+    <section class="card overflow-hidden" aria-label="Logged contacts">
+      <div class="overflow-x-auto">
         <table class="data-table">
           <thead>
             <tr>
-              <th scope="col">UTC</th>
+              <th scope="col" class="hidden sm:table-cell">UTC</th>
               <th scope="col">Callsign</th>
-              <th scope="col">Entity</th>
-              <th scope="col">Frequency</th>
-              <th scope="col">Mode</th>
-              <th scope="col">RST S/R</th>
-              <th scope="col">Grid</th>
-              <th scope="col">Activity</th>
+              <th scope="col" class="hidden md:table-cell">Entity</th>
+              <th scope="col">Band / Mode</th>
+              <th scope="col" class="hidden lg:table-cell">Frequency</th>
+              <th scope="col" class="hidden md:table-cell">RST S/R</th>
+              <th scope="col" class="hidden lg:table-cell">Grid</th>
+              <th scope="col" class="hidden xl:table-cell">Activity</th>
               <th scope="col">QSL</th>
               <th scope="col">Actions</th>
             </tr>
@@ -775,13 +930,18 @@
               {@const qslSummary = summarizeQsl(qso)}
               {@const club = isClubQso(qso)}
               <tr>
-                <td class="mono utc-col">{formatUtc(qso.qso_start)}</td>
+                <td class="mono whitespace-nowrap text-xs text-muted hidden sm:table-cell">
+                  {formatUtc(qso.qso_start)}
+                </td>
                 <td>
-                  <div class="call-cell">
-                    <span class="callsign">{qso.call}</span>
+                  <div class="flex flex-col gap-0.5">
+                    <span class="callsign text-ink">{qso.call}</span>
+                    <span class="mono text-[11px] text-muted sm:hidden">
+                      {formatUtc(qso.qso_start)}
+                    </span>
                     {#if club}
                       <span
-                        class="club-tag mono"
+                        class="inline-block w-fit px-1.5 py-0.5 rounded bg-queued-bg text-queued border border-queued/30 text-[11px] font-semibold mono"
                         title={`Station ${qso.station_callsign} operated by ${qso.operator}`}
                       >
                         Stn {qso.station_callsign} / Op {qso.operator}
@@ -789,33 +949,36 @@
                     {/if}
                   </div>
                 </td>
-                <td>
-                  <span class="country-cell">
+                <td class="hidden md:table-cell">
+                  <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <FlagIcon code={qso.country_code} name={qso.country} />
-                    <span>{qso.country || '--'}</span>
+                    <span class="truncate max-w-[160px]">{qso.country || '--'}</span>
                   </span>
                 </td>
-                <td class="mono">
-                  <div>{qso.freq_hz ? `${formatHzToMHz(qso.freq_hz)} MHz` : '--'}</div>
-                  <div class="muted">{qso.band}</div>
-                </td>
-                <td class="mono">
-                  <div>{qso.submode || qso.mode}</div>
+                <td class="mono whitespace-nowrap">
+                  <div class="font-medium text-ink">
+                    {qso.band} <span class="text-muted font-normal">{qso.submode || qso.mode}</span>
+                  </div>
                   {#if qso.prop_mode === 'SAT' && qso.sat_name}
-                    <div class="muted">SAT {qso.sat_name}</div>
+                    <div class="text-xs text-muted">SAT {qso.sat_name}</div>
                   {:else if qso.prop_mode}
-                    <div class="muted">{qso.prop_mode}</div>
+                    <div class="text-xs text-muted">{qso.prop_mode}</div>
                   {/if}
                 </td>
-                <td class="mono">{qso.rst_sent || '--'} / {qso.rst_rcvd || '--'}</td>
-                <td class="mono">
+                <td class="mono whitespace-nowrap hidden lg:table-cell text-xs">
+                  {qso.freq_hz ? `${formatHzToMHz(qso.freq_hz)} MHz` : '--'}
+                </td>
+                <td class="mono whitespace-nowrap hidden md:table-cell text-xs">
+                  {qso.rst_sent || '--'} / {qso.rst_rcvd || '--'}
+                </td>
+                <td class="mono hidden lg:table-cell text-xs">
                   <div>{qso.grid || '--'}</div>
                   {#if qso.distance_km}
-                    <div class="muted">{qso.distance_km.toLocaleString('en-US')} km</div>
+                    <div class="text-muted">{qso.distance_km.toLocaleString('en-US')} km</div>
                   {/if}
                 </td>
-                <td>
-                  <div class="activity-pair">
+                <td class="hidden xl:table-cell">
+                  <div class="inline-flex items-center gap-1.5">
                     <ActivityIndicator service="LoTW" lastSeen={qso.activity?.lotw_last_upload} />
                     <ActivityIndicator service="eQSL" lastSeen={qso.activity?.eqsl_last_upload} />
                   </div>
@@ -829,7 +992,7 @@
                 </td>
                 <td>
                   {#if pendingDeleteId === qso.id}
-                    <div class="row-actions">
+                    <div class="inline-flex items-center gap-1 whitespace-nowrap">
                       <button
                         type="button"
                         class="btn btn-danger btn-sm"
@@ -848,7 +1011,7 @@
                       </button>
                     </div>
                   {:else}
-                    <div class="row-actions">
+                    <div class="inline-flex items-center gap-1 whitespace-nowrap">
                       <button type="button" class="btn btn-sm" onclick={() => openQslModal(qso)}>
                         QSL
                       </button>
@@ -857,7 +1020,7 @@
                       </button>
                       <button
                         type="button"
-                        class="btn btn-ghost btn-sm delete-trigger"
+                        class="btn btn-ghost btn-sm text-alert"
                         onclick={() => (pendingDeleteId = qso.id)}
                       >
                         Delete
@@ -872,7 +1035,7 @@
       </div>
 
       {#if hasMore}
-        <div class="card-footer load-more-footer">
+        <div class="card-footer justify-center">
           <button
             type="button"
             class="btn"
@@ -890,7 +1053,7 @@
 <!-- Wavelog-style QSL management modal -->
 <dialog
   bind:this={qslDialogEl}
-  class="sb-dialog qsl-dialog m-auto"
+  class="sb-dialog m-auto w-[min(740px,calc(100vw-2rem))]"
   aria-labelledby="qsl-modal-title"
   onclick={handleQslBackdropClick}
   oncancel={() => {
@@ -902,16 +1065,16 @@
   }}
 >
   {#if qslTarget && qslDraft}
-    <form class="dialog-shell" onsubmit={saveQslChanges}>
+    <form class="flex flex-col max-h-[90vh]" onsubmit={saveQslChanges}>
       <div class="card-header">
         <div>
           <h2 id="qsl-modal-title" class="card-title">
             QSL status for <span class="callsign">{qslTarget.call}</span>
           </h2>
-          <p class="card-subtitle">
-            <span class="mono">{formatUtc(qslTarget.qso_start)}</span>
-            <span class="mono">{qslTarget.band}</span>
-            <span class="mono">{qslTarget.submode || qslTarget.mode}</span>
+          <p class="card-subtitle flex flex-wrap gap-2 mono text-xs">
+            <span>{formatUtc(qslTarget.qso_start)}</span>
+            <span>{qslTarget.band}</span>
+            <span>{qslTarget.submode || qslTarget.mode}</span>
           </p>
         </div>
         <button
@@ -929,30 +1092,14 @@
         </button>
       </div>
 
-      <div class="qsl-tabs-bar">
-        <div class="tabs" role="tablist" aria-label="QSL services">
-          {#each QSL_TABS as tab}
-            {@const tabState = qslDraft[tab.key]}
-            <button
-              type="button"
-              role="tab"
-              id={`qsl-tab-${tab.key}`}
-              class="tab-btn"
-              aria-selected={qslActiveTab === tab.key}
-              aria-controls={`qsl-panel-${tab.key}`}
-              onclick={() => (qslActiveTab = tab.key)}
-            >
-              <span>{tab.label}</span>
-              {#if tabState?.rcvd === 'Y'}
-                <span class="tab-dot dot-confirmed" aria-label="Confirmed"></span>
-              {:else if tabState?.sent === 'Q'}
-                <span class="tab-dot dot-queued" aria-label="Queued"></span>
-              {:else if tabState?.sent === 'Y' || tabState?.sent === 'R'}
-                <span class="tab-dot dot-sent" aria-label="Sent"></span>
-              {/if}
-            </button>
-          {/each}
-        </div>
+      <div class="px-5 pt-2 bg-subtle border-b border-border-muted">
+        <TabBar
+          tabs={qslTabItems}
+          active={qslActiveTab}
+          compact={true}
+          ariaLabel="QSL services"
+          onSelect={(id) => (qslActiveTab = id)}
+        />
       </div>
 
       <div class="modal-body form-grid">
@@ -963,14 +1110,41 @@
         {/if}
 
         {#each QSL_TABS as tab}
-          {#if qslActiveTab === tab.key}
+          {#if qslActiveTab === `qsl-${tab.key}`}
             {@const current = qslDraft[tab.key]}
             <div
-              id={`qsl-panel-${tab.key}`}
+              id={`panel-qsl-${tab.key}`}
               role="tabpanel"
-              aria-labelledby={`qsl-tab-${tab.key}`}
+              aria-labelledby={`tab-qsl-${tab.key}`}
               class="form-grid"
             >
+              {#if tab.key === 'paper'}
+                <div class="flex flex-wrap items-center gap-2 pb-1">
+                  <span class="text-xs font-medium text-muted">Quick actions:</span>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => applyQuickPaperStatus('received')}
+                  >
+                    Mark received
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => applyQuickPaperStatus('sent')}
+                  >
+                    Mark sent
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => applyQuickPaperStatus('requested')}
+                  >
+                    Mark requested
+                  </button>
+                </div>
+              {/if}
+
               <div class="form-row">
                 <div class="field">
                   <label for={`qsl-sent-${tab.key}`}>Sent status (ADIF)</label>
@@ -1053,20 +1227,20 @@
 
               {#if tab.supportsImage}
                 {@const tabImages = imagesForTab(tab.key)}
-                <div class="qsl-image-box">
-                  <div class="qsl-image-header">
+                <div class="rounded-md border border-border bg-subtle p-4 flex flex-col gap-3">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h3 class="card-title">{tab.label} images</h3>
+                      <h3 class="text-sm font-semibold text-ink">{tab.label} images</h3>
                       <p class="field-hint">
                         {tab.key === 'paper'
                           ? 'Upload JPEG, PNG, GIF, or WebP scans of the front or back of the paper QSL card.'
                           : 'Pull the electronic card image from eQSL.cc or refresh stored images.'}
                       </p>
                     </div>
-                    <div class="qsl-image-actions">
+                    <div class="inline-flex flex-wrap items-center gap-2">
                       {#if tab.key === 'paper'}
                         <select
-                          class="select select-compact"
+                          class="select w-auto min-h-[30px] py-1 px-2 text-xs"
                           aria-label="QSL card side"
                           bind:value={qslImageSide}
                           disabled={qslImageUploading}
@@ -1074,7 +1248,11 @@
                           <option value="front">Front</option>
                           <option value="back">Back</option>
                         </select>
-                        <label class="btn btn-sm file-trigger" class:is-disabled={qslImageUploading}>
+                        <label
+                          class="btn btn-sm relative cursor-pointer {qslImageUploading
+                            ? 'opacity-60 pointer-events-none'
+                            : ''}"
+                        >
                           <span>{qslImageUploading ? 'Uploading...' : 'Upload image'}</span>
                           <input
                             type="file"
@@ -1106,26 +1284,27 @@
                   </div>
 
                   {#if qslImageNotice}
-                    <div class="alert alert-info" role="status">
+                    <div class="alert alert-info py-2 px-3 text-xs" role="status">
                       <p>{qslImageNotice}</p>
                     </div>
                   {/if}
 
                   {#if qslImagesLoading && tabImages.length === 0}
-                    <div class="qsl-image-empty">
-                      <span>Loading QSL images...</span>
+                    <div class="p-4 border border-dashed border-border rounded text-center text-xs text-muted bg-surface">
+                      Loading QSL images...
                     </div>
                   {:else if tabImages.length > 0}
-                    <div class="qsl-image-grid">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {#each tabImages as img (img.id)}
-                        <div class="qsl-image-preview">
+                        <div class="flex flex-col gap-2">
                           <img
                             src={qslImageUrl(img)}
                             alt={`${tab.label} ${img.side || 'front'} image for ${qslTarget.call}`}
                             loading="lazy"
+                            class="max-w-full max-h-[220px] object-contain rounded border border-border bg-surface"
                           />
-                          <div class="qsl-image-meta">
-                            <span class="mono">
+                          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                            <span class="mono truncate">
                               {img.filename || img.id}
                               {#if img.side}
                                 ({img.side})
@@ -1147,12 +1326,10 @@
                       {/each}
                     </div>
                   {:else}
-                    <div class="qsl-image-empty">
-                      <span>
-                        {tab.key === 'paper'
-                          ? 'No paper QSL card images uploaded yet.'
-                          : 'No eQSL card image fetched yet.'}
-                      </span>
+                    <div class="p-4 border border-dashed border-border rounded text-center text-xs text-muted bg-surface">
+                      {tab.key === 'paper'
+                        ? 'No paper QSL card images uploaded yet.'
+                        : 'No eQSL card image fetched yet.'}
                     </div>
                   {/if}
                 </div>
@@ -1174,10 +1351,10 @@
   {/if}
 </dialog>
 
-<!-- Edit QSO modal -->
+<!-- 4-tab Edit QSO modal -->
 <dialog
   bind:this={editDialogEl}
-  class="sb-dialog m-auto"
+  class="sb-dialog m-auto w-[min(680px,calc(100vw-2rem))]"
   aria-labelledby="edit-modal-title"
   onclick={handleEditBackdropClick}
   oncancel={() => {
@@ -1187,14 +1364,14 @@
   }}
 >
   {#if editTarget && editDraft}
-    <form class="dialog-shell" onsubmit={saveEditChanges}>
+    <form class="flex flex-col max-h-[90vh]" onsubmit={saveEditChanges}>
       <div class="card-header">
         <div>
           <h2 id="edit-modal-title" class="card-title">
             Edit contact <span class="callsign">{editTarget.call}</span>
           </h2>
-          <p class="card-subtitle">
-            Logged <span class="mono">{formatUtc(editTarget.qso_start)}</span>
+          <p class="card-subtitle mono text-xs">
+            Logged {formatUtc(editTarget.qso_start)}
           </p>
         </div>
         <button
@@ -1212,6 +1389,16 @@
         </button>
       </div>
 
+      <div class="px-5 pt-2 bg-subtle border-b border-border-muted">
+        <TabBar
+          tabs={EDIT_TABS}
+          active={editActiveTab}
+          compact={true}
+          ariaLabel="Edit QSO sections"
+          onSelect={(id) => (editActiveTab = id)}
+        />
+      </div>
+
       <div class="modal-body form-grid">
         {#if editModalError}
           <div class="alert alert-error" role="alert">
@@ -1219,86 +1406,254 @@
           </div>
         {/if}
 
-        <div class="form-row">
-          <div class="field">
-            <label for="edit-call">Callsign</label>
-            <input
-              id="edit-call"
-              type="text"
-              class="input mono"
-              bind:value={editDraft.call}
-              required
-            />
-          </div>
+        {#if editActiveTab === 'edit-qso'}
+          <div id="panel-edit-qso" role="tabpanel" aria-labelledby="tab-edit-qso" class="form-grid">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="edit-call">Callsign</label>
+                <input
+                  id="edit-call"
+                  type="text"
+                  class="input mono uppercase font-semibold"
+                  bind:value={editDraft.call}
+                  required
+                />
+              </div>
 
-          <div class="field">
-            <label for="edit-band">Band</label>
-            <select id="edit-band" class="select mono" bind:value={editDraft.band}>
-              {#each FILTER_BANDS as b}
-                <option value={b}>{b}</option>
-              {/each}
-            </select>
-          </div>
+              <div class="field">
+                <label for="edit-date">UTC date</label>
+                <input id="edit-date" type="date" class="input mono" bind:value={editDate} />
+              </div>
 
-          <div class="field">
-            <label for="edit-freq">Frequency (MHz)</label>
-            <input
-              id="edit-freq"
-              type="text"
-              inputmode="decimal"
-              class="input mono"
-              bind:value={editFreqMHz}
-            />
-          </div>
-        </div>
+              <div class="field">
+                <label for="edit-time">UTC time</label>
+                <input
+                  id="edit-time"
+                  type="text"
+                  class="input mono"
+                  placeholder="14:30:00"
+                  bind:value={editTime}
+                />
+              </div>
+            </div>
 
-        <div class="form-row">
-          <div class="field">
-            <label for="edit-mode">Mode</label>
-            <select
-              id="edit-mode"
-              class="select mono"
-              value={editDraft.mode}
-              onchange={handleEditModeChange}
-            >
-              {#each FILTER_MODES as m}
-                <option value={m}>{m}</option>
-              {/each}
-            </select>
-          </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="field">
+                <label for="edit-band">Band</label>
+                <select id="edit-band" class="select mono" bind:value={editDraft.band}>
+                  {#each FILTER_BANDS as b}
+                    <option value={b}>{b}</option>
+                  {/each}
+                </select>
+              </div>
 
-          <div class="field">
-            <label for="edit-rst-sent">RST sent</label>
-            <input id="edit-rst-sent" type="text" class="input mono" bind:value={editDraft.rst_sent} />
-          </div>
+              <div class="field">
+                <label for="edit-freq">Freq (MHz)</label>
+                <input
+                  id="edit-freq"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  bind:value={editFreqMHz}
+                />
+              </div>
 
-          <div class="field">
-            <label for="edit-rst-rcvd">RST received</label>
-            <input id="edit-rst-rcvd" type="text" class="input mono" bind:value={editDraft.rst_rcvd} />
-          </div>
-        </div>
+              <div class="field">
+                <label for="edit-mode">Mode</label>
+                <select
+                  id="edit-mode"
+                  class="select mono"
+                  value={editDraft.mode}
+                  onchange={handleEditModeChange}
+                >
+                  {#each FILTER_MODES as m}
+                    <option value={m}>{m}</option>
+                  {/each}
+                </select>
+              </div>
 
-        <div class="form-row">
-          <div class="field">
-            <label for="edit-grid">Grid square</label>
-            <input id="edit-grid" type="text" class="input mono" bind:value={editDraft.grid} />
-          </div>
+              <div class="field">
+                <label for="edit-submode">Submode</label>
+                {#if editAvailableSubmodes.length > 0}
+                  <select id="edit-submode" class="select mono" bind:value={editDraft.submode}>
+                    <option value="">None</option>
+                    {#each editAvailableSubmodes as sub}
+                      <option value={sub}>{sub}</option>
+                    {/each}
+                  </select>
+                {:else}
+                  <input
+                    id="edit-submode"
+                    type="text"
+                    class="input mono"
+                    placeholder="Optional"
+                    bind:value={editDraft.submode}
+                  />
+                {/if}
+              </div>
+            </div>
 
-          <div class="field">
-            <label for="edit-state">State</label>
-            <input id="edit-state" type="text" class="input mono" bind:value={editDraft.state} />
-          </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div class="field">
+                <label for="edit-rst-sent">RST sent</label>
+                <input id="edit-rst-sent" type="text" class="input mono" bind:value={editDraft.rst_sent} />
+              </div>
 
-          <div class="field">
-            <label for="edit-pota">POTA reference</label>
-            <input id="edit-pota" type="text" class="input mono" bind:value={editDraft.pota_ref} />
+              <div class="field">
+                <label for="edit-rst-rcvd">RST received</label>
+                <input id="edit-rst-rcvd" type="text" class="input mono" bind:value={editDraft.rst_rcvd} />
+              </div>
+            </div>
           </div>
-        </div>
+        {:else if editActiveTab === 'edit-awards'}
+          <div id="panel-edit-awards" role="tabpanel" aria-labelledby="tab-edit-awards" class="form-grid">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="edit-name">Operator name</label>
+                <input id="edit-name" type="text" class="input" bind:value={editDraft.name} />
+              </div>
 
-        <div class="field">
-          <label for="edit-comment">Notes</label>
-          <textarea id="edit-comment" class="textarea" bind:value={editDraft.comment}></textarea>
-        </div>
+              <div class="field">
+                <label for="edit-qth">QTH</label>
+                <input id="edit-qth" type="text" class="input" bind:value={editDraft.qth} />
+              </div>
+
+              <div class="field">
+                <label for="edit-grid">Grid square</label>
+                <input id="edit-grid" type="text" class="input mono uppercase" bind:value={editDraft.grid} />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="field">
+                <label for="edit-country">Country</label>
+                <input id="edit-country" type="text" class="input" bind:value={editDraft.country} />
+              </div>
+
+              <div class="field">
+                <label for="edit-dxcc">DXCC</label>
+                <input id="edit-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={editDraft.dxcc} />
+              </div>
+
+              <div class="field">
+                <label for="edit-state">State</label>
+                <input id="edit-state" type="text" class="input mono uppercase" bind:value={editDraft.state} />
+              </div>
+
+              <div class="field">
+                <label for="edit-county">County</label>
+                <input id="edit-county" type="text" class="input" bind:value={editDraft.county} />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="field">
+                <label for="edit-iota">IOTA</label>
+                <input id="edit-iota" type="text" class="input mono uppercase" bind:value={editDraft.iota} />
+              </div>
+
+              <div class="field">
+                <label for="edit-sota">SOTA</label>
+                <input id="edit-sota" type="text" class="input mono uppercase" bind:value={editDraft.sota_ref} />
+              </div>
+
+              <div class="field">
+                <label for="edit-pota">POTA</label>
+                <input id="edit-pota" type="text" class="input mono uppercase" bind:value={editDraft.pota_ref} />
+              </div>
+
+              <div class="field">
+                <label for="edit-wwff">WWFF</label>
+                <input id="edit-wwff" type="text" class="input mono uppercase" bind:value={editDraft.wwff_ref} />
+              </div>
+            </div>
+          </div>
+        {:else if editActiveTab === 'edit-satellite'}
+          <div id="panel-edit-satellite" role="tabpanel" aria-labelledby="tab-edit-satellite" class="form-grid">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="edit-prop-mode">Propagation mode</label>
+                <select id="edit-prop-mode" class="select" bind:value={editDraft.prop_mode}>
+                  {#each PROP_MODES as pm}
+                    <option value={pm.value}>{pm.label}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="edit-sat-name">Satellite name</label>
+                <input
+                  id="edit-sat-name"
+                  type="text"
+                  list="edit-sat-options"
+                  class="input mono uppercase"
+                  placeholder="AO-91"
+                  bind:value={editDraft.sat_name}
+                />
+                <datalist id="edit-sat-options">
+                  {#each SATELLITES as sat}
+                    <option value={sat}></option>
+                  {/each}
+                </datalist>
+              </div>
+
+              <div class="field">
+                <label for="edit-sat-mode">Satellite mode</label>
+                <select id="edit-sat-mode" class="select mono" bind:value={editDraft.sat_mode}>
+                  {#each SAT_MODES as sm}
+                    <option value={sm}>{sm || 'None'}</option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div class="field">
+                <label for="edit-rx-band">RX band</label>
+                <select id="edit-rx-band" class="select mono" bind:value={editDraft.rx_band}>
+                  <option value="">Same as TX</option>
+                  {#each FILTER_BANDS as b}
+                    <option value={b}>{b}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="edit-rx-freq">RX frequency (MHz)</label>
+                <input
+                  id="edit-rx-freq"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="145.960"
+                  bind:value={editRxFreqMHz}
+                />
+              </div>
+            </div>
+          </div>
+        {:else}
+          <div id="panel-edit-notes" role="tabpanel" aria-labelledby="tab-edit-notes" class="form-grid">
+            <div class="field">
+              <label for="edit-comment">Comment (exported to ADIF)</label>
+              <textarea
+                id="edit-comment"
+                class="textarea"
+                placeholder="Rig, antenna, power, or public QSO remarks"
+                bind:value={editDraft.comment}
+              ></textarea>
+            </div>
+
+            <div class="field">
+              <label for="edit-notes">Private notes</label>
+              <textarea
+                id="edit-notes"
+                class="textarea"
+                placeholder="Private logbook notes"
+                bind:value={editDraft.notes}
+              ></textarea>
+            </div>
+          </div>
+        {/if}
       </div>
 
       <div class="card-footer">
@@ -1312,239 +1667,3 @@
     </form>
   {/if}
 </dialog>
-
-<style>
-  .logbook-stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .filter-bar {
-    display: grid;
-    grid-template-columns: minmax(220px, 1.8fr) repeat(3, minmax(130px, 1fr)) auto;
-    gap: var(--space-3);
-    align-items: end;
-  }
-
-  .filter-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3);
-    min-height: 36px;
-  }
-
-  .table-flush {
-    border: none;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-  }
-
-  .load-more-footer {
-    justify-content: center;
-  }
-
-  .utc-col {
-    white-space: nowrap;
-  }
-
-  .call-cell {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .club-tag {
-    display: inline-block;
-    width: fit-content;
-    padding: 0.0625rem 0.375rem;
-    border-radius: var(--radius-sm);
-    background-color: var(--status-queued-bg);
-    color: var(--status-queued);
-    border: 1px solid color-mix(in srgb, var(--status-queued) 30%, transparent);
-    font-size: 0.6875rem;
-    font-weight: 600;
-  }
-
-  .country-cell {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    white-space: nowrap;
-  }
-
-  .activity-pair {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-  }
-
-  .row-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    white-space: nowrap;
-  }
-
-  .delete-trigger {
-    color: var(--status-alert);
-  }
-
-  .sb-dialog {
-    padding: 0;
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-lg);
-    background-color: var(--bg-surface);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-lg);
-    width: min(640px, calc(100vw - 2rem));
-    max-height: 90vh;
-    overflow: hidden;
-  }
-
-  .qsl-dialog {
-    width: min(720px, calc(100vw - 2rem));
-  }
-
-  .sb-dialog::backdrop {
-    background-color: var(--overlay-backdrop);
-  }
-
-  .dialog-shell {
-    display: flex;
-    flex-direction: column;
-    max-height: 90vh;
-  }
-
-  .qsl-tabs-bar {
-    padding: 0 var(--space-5);
-    background-color: var(--bg-subtle);
-    border-bottom: 1px solid var(--border-default);
-  }
-
-  .qsl-tabs-bar .tabs {
-    border-bottom: none;
-  }
-
-  .tab-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    display: inline-block;
-  }
-
-  .dot-confirmed {
-    background-color: var(--status-confirmed);
-  }
-
-  .dot-queued {
-    background-color: var(--status-queued);
-  }
-
-  .dot-sent {
-    background-color: var(--status-worked);
-  }
-
-  .qsl-image-box {
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    padding: var(--space-4);
-    background-color: var(--bg-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .qsl-image-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
-  .file-trigger {
-    position: relative;
-    cursor: pointer;
-  }
-
-  .file-trigger.is-disabled {
-    opacity: 0.6;
-    pointer-events: none;
-  }
-
-  .qsl-image-actions {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .select-compact {
-    width: auto;
-    min-height: 30px;
-    padding: 0.25rem 0.5rem;
-    font-size: 0.8125rem;
-  }
-
-  .qsl-image-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: var(--space-3);
-  }
-
-  .qsl-image-preview {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .qsl-image-preview img {
-    max-width: 100%;
-    max-height: 220px;
-    object-fit: contain;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-default);
-    background-color: var(--bg-surface);
-  }
-
-  .qsl-image-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .qsl-image-empty {
-    padding: var(--space-4);
-    border: 1px dashed var(--border-default);
-    border-radius: var(--radius-sm);
-    text-align: center;
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-    background-color: var(--bg-surface);
-  }
-
-  @media (max-width: 1080px) {
-    .filter-bar {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .filter-search {
-      grid-column: 1 / -1;
-    }
-
-    .filter-actions {
-      grid-column: 1 / -1;
-    }
-  }
-
-  @media (max-width: 560px) {
-    .filter-bar {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>
