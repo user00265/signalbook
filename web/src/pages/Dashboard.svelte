@@ -41,7 +41,7 @@
     status = 'loading';
     errorMessage = '';
     try {
-      const data = await api.get('/demo/dashboard', {
+      const data = await api.get('/dashboard', {
         query: logbookId ? { logbook_id: logbookId } : undefined,
         signal
       });
@@ -97,16 +97,26 @@
   }
 
   function qsoQslSummary(qso) {
-    const qsl = qso?.qsl || {};
-    const services = [
-      ['Paper', qsl.paper],
-      ['LoTW', qsl.lotw],
-      ['eQSL', qsl.eqsl],
-      ['QRZ', qsl.qrz],
-      ['ClubLog', qsl.clublog],
-      ['HRDlog', qsl.hrdlog],
-      ['DCL', qsl.dcl]
-    ];
+    const qsl = qso?.qsl;
+    const services = qsl
+      ? [
+          ['Paper', qsl.paper],
+          ['LoTW', qsl.lotw],
+          ['eQSL', qsl.eqsl],
+          ['QRZ', qsl.qrz],
+          ['ClubLog', qsl.clublog],
+          ['HRDlog', qsl.hrdlog],
+          ['DCL', qsl.dcl]
+        ]
+      : [
+          ['Paper', { sent: qso?.qsl_sent, rcvd: qso?.qsl_rcvd }],
+          ['LoTW', { sent: qso?.lotw_qsl_sent, rcvd: qso?.lotw_qsl_rcvd }],
+          ['eQSL', { sent: qso?.eqsl_qsl_sent, rcvd: qso?.eqsl_qsl_rcvd }],
+          ['QRZ', { sent: qso?.qrz_qsl_sent, rcvd: qso?.qrz_qsl_rcvd }],
+          ['ClubLog', { sent: qso?.club_log_qsl_sent, rcvd: qso?.club_log_qsl_rcvd }],
+          ['HRDlog', { sent: qso?.hrdlog_qsl_sent, rcvd: '' }],
+          ['DCL', { sent: qso?.dcl_qsl_sent, rcvd: qso?.dcl_qsl_rcvd }]
+        ];
     const confirmed = services.filter(([, s]) => s?.rcvd === 'Y').map(([name]) => name);
     if (confirmed.length > 0) {
       return {
@@ -432,19 +442,37 @@
                 <li class="entity-row">
                   <div class="entity-main">
                     <div class="entity-title">
-                      <FlagIcon code={dxp.country_code} name={dxp.entity} />
-                      <span class="callsign">{dxp.call}</span>
-                      <span>{dxp.entity}</span>
+                      {#if dxp.country_code}
+                        <FlagIcon code={dxp.country_code} name={dxp.entity || dxp.title} />
+                      {/if}
+                      {#if dxp.call}
+                        <span class="callsign">{dxp.call}</span>
+                        <span>{dxp.entity}</span>
+                      {:else if dxp.link}
+                        <a href={dxp.link} target="_blank" rel="noopener noreferrer">{dxp.title}</a>
+                      {:else}
+                        <span>{dxp.title}</span>
+                      {/if}
                     </div>
                     <div class="entity-meta">
-                      <span class="mono">{dxp.start_date} to {dxp.end_date}</span>
-                      <span class="muted">Modes: {dxp.modes}</span>
+                      {#if dxp.start_date || dxp.end_date}
+                        <span class="mono">{dxp.start_date} to {dxp.end_date}</span>
+                      {:else if dxp.pub_date}
+                        <span class="mono">{dxp.pub_date}</span>
+                      {/if}
+                      {#if dxp.modes}
+                        <span class="muted">Modes: {dxp.modes}</span>
+                      {/if}
                       {#if dxp.qsl_via}
                         <span class="muted">QSL via <span class="mono">{dxp.qsl_via}</span></span>
+                      {:else if dxp.description}
+                        <span class="muted">{dxp.description}</span>
                       {/if}
                     </div>
                   </div>
-                  <StatusBadge variant={badge.variant} label={badge.label} />
+                  {#if dxp.call}
+                    <StatusBadge variant={badge.variant} label={badge.label} />
+                  {/if}
                 </li>
               {/each}
             </ul>
@@ -470,19 +498,27 @@
           {:else}
             <ul class="entity-list">
               {#each contests as contest}
+                {@const contestName = contest.name || contest.title}
+                {@const contestUrl = contest.url || contest.link}
                 <li class="entity-row">
                   <div class="entity-main">
                     <div class="entity-title">
-                      {#if contest.url}
-                        <a href={contest.url} target="_blank" rel="noopener noreferrer">
-                          {contest.name}
+                      {#if contestUrl}
+                        <a href={contestUrl} target="_blank" rel="noopener noreferrer">
+                          {contestName}
                         </a>
                       {:else}
-                        <span>{contest.name}</span>
+                        <span>{contestName}</span>
                       {/if}
                     </div>
                     <div class="entity-meta">
-                      <span class="mono">{formatContestWindow(contest.start_utc, contest.end_utc)}</span>
+                      {#if contest.start_utc}
+                        <span class="mono">{formatContestWindow(contest.start_utc, contest.end_utc)}</span>
+                      {:else if contest.description}
+                        <span class="muted">{contest.description}</span>
+                      {:else if contest.pub_date}
+                        <span class="mono">{contest.pub_date}</span>
+                      {/if}
                       {#if contest.mode}
                         <span class="mode-tag mono">{contest.mode}</span>
                       {/if}

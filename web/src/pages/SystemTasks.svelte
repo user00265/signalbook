@@ -59,6 +59,19 @@
     return { variant: 'unworked', label: status || 'Unknown' };
   }
 
+  function jobFields(job) {
+    return {
+      id: job.ID || job.id || '',
+      taskType: job.TaskType || job.task_type || '',
+      status: job.Status || job.status || '',
+      attempts: job.Attempts ?? job.attempts ?? 0,
+      maxAttempts: job.MaxAttempts ?? job.max_attempts ?? 1,
+      createdAt: job.CreatedAt || job.created_at || '',
+      completedAt: job.CompletedAt || job.completed_at || '',
+      summary: job.summary || job.LastError || job.last_error || ''
+    };
+  }
+
   function shortId(value) {
     const str = String(value || '');
     return str.length > 16 ? `${str.slice(0, 8)}...${str.slice(-6)}` : str;
@@ -68,7 +81,7 @@
     loading = true;
     error = '';
     try {
-      const data = await api.get('/demo/system', { signal });
+      const data = await api.get('/system/tasks', { signal });
       instances = Array.isArray(data?.instances) ? data.instances : [];
       tasks = Array.isArray(data?.tasks) ? data.tasks : [];
       jobs = Array.isArray(data?.jobs) ? data.jobs : [];
@@ -94,14 +107,14 @@
     runError = '';
     runningTask = task.name;
     try {
-      const res = await api.post(`/demo/tasks/${encodeURIComponent(task.name)}/run`, {});
+      const res = await api.post(`/system/tasks/${encodeURIComponent(task.name)}/run`, {});
       const jobId = res?.job_id || '';
       runNotice = `${task.label} queued (job ${jobId}).`;
 
       jobs = [
         {
           id: jobId || `job-${Date.now()}`,
-          task_type: `ref.${task.name}`,
+          task_type: task.name,
           status: res?.status || 'queued',
           attempts: 0,
           max_attempts: 3,
@@ -314,22 +327,23 @@
                 </tr>
               </thead>
               <tbody>
-                {#each jobs as job}
+                {#each jobs as rawJob}
+                  {@const job = jobFields(rawJob)}
                   {@const status = jobStatusMeta(job.status)}
                   <tr>
                     <td class="mono nowrap" title={job.id}>{shortId(job.id)}</td>
-                    <td class="mono nowrap">{job.task_type}</td>
+                    <td class="mono nowrap">{job.taskType}</td>
                     <td>
                       <StatusBadge variant={status.variant} label={status.label} />
                     </td>
                     <td class="num">
-                      {job.attempts ?? 0}/{job.max_attempts ?? 1}
+                      {job.attempts}/{job.maxAttempts}
                     </td>
-                    <td class="mono nowrap">{formatUtc(job.created_at)}</td>
+                    <td class="mono nowrap">{formatUtc(job.createdAt)}</td>
                     <td class="mono nowrap">
-                      {job.completed_at ? formatUtc(job.completed_at) : 'In progress'}
+                      {job.completedAt ? formatUtc(job.completedAt) : 'In progress'}
                     </td>
-                    <td>{job.summary || ''}</td>
+                    <td>{job.summary}</td>
                   </tr>
                 {/each}
               </tbody>

@@ -263,6 +263,7 @@
   let submitError = $state('');
   let submitSuccess = $state('');
   let sessionLogged = $state([]);
+  let liveActivity = $state(null);
 
   let availableSubmodes = $derived.by(() => {
     const entry = MODES.find((m) => m.mode === mode);
@@ -316,6 +317,51 @@
   );
 
   let callbookPreview = $derived(lookupDemoCallbook(call));
+
+  let activityForCall = $derived.by(() => {
+    const clean = call.trim().toUpperCase();
+    if (liveActivity && liveActivity.callsign === clean) {
+      return liveActivity;
+    }
+    return {
+      lotw_last_upload: callbookPreview?.lotw_last_upload || '',
+      eqsl_last_upload: callbookPreview?.eqsl_last_upload || '',
+      eqsl_ag: false
+    };
+  });
+
+  $effect(() => {
+    const clean = call.trim().toUpperCase();
+    if (clean.length < 3) {
+      liveActivity = null;
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api.get(`/activity/${encodeURIComponent(clean)}`, {
+          signal: controller.signal
+        });
+        if (!controller.signal.aborted) {
+          liveActivity = {
+            callsign: clean,
+            lotw_last_upload: data?.lotw_last_upload || '',
+            eqsl_last_upload: data?.eqsl_last_upload || '',
+            eqsl_ag: Boolean(data?.eqsl_ag)
+          };
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        liveActivity = null;
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  });
 
   $effect(() => {
     if (!liveUtc) return;
@@ -1037,12 +1083,12 @@
             <div class="activity-row">
               <ActivityIndicator
                 service="LoTW"
-                lastSeen={callbookPreview.lotw_last_upload}
+                lastSeen={activityForCall.lotw_last_upload}
                 showDate={true}
               />
               <ActivityIndicator
                 service="eQSL"
-                lastSeen={callbookPreview.eqsl_last_upload}
+                lastSeen={activityForCall.eqsl_last_upload}
                 showDate={true}
               />
             </div>
