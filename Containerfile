@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 RUN mkdir -p /data/uploads /data/exports && chown -R 65532:65532 /data
 
-FROM gcr.io/distroless/static-debian12:nonroot AS base
+FROM gcr.io/distroless/static-debian12:nonroot
 
 WORKDIR /app
 
@@ -33,13 +33,8 @@ COPY --from=builder /out/signalbook /app/signalbook
 COPY --from=builder --chown=65532:65532 /data /data
 
 VOLUME ["/data"]
+EXPOSE 8080
 USER nonroot:nonroot
 
-FROM base AS frontend
-
-EXPOSE 8080
-ENTRYPOINT ["/app/signalbook", "serve"]
-
-FROM base AS worker
-
-ENTRYPOINT ["/app/signalbook", "worker"]
+ENTRYPOINT ["/app/signalbook"]
+CMD ["serve"]

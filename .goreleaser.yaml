@@ -53,12 +53,10 @@ checksum:
   name_template: checksums.txt
 
 dockers_v2:
-  - id: signalbook-frontend
+  - id: signalbook
     ids:
       - signalbook
     dockerfile: Containerfile.goreleaser
-    flags:
-      - --target=frontend
     images:
       - ghcr.io/user00265/signalbook
     tags:
@@ -80,34 +78,6 @@ dockers_v2:
       'org.opencontainers.image.licenses': '{{ .Metadata.License }}'
       'org.opencontainers.image.title': 'Signal Book'
       'org.opencontainers.image.description': '{{ .Metadata.Description }}'
-
-  - id: signalbook-worker
-    ids:
-      - signalbook
-    dockerfile: Containerfile.goreleaser
-    flags:
-      - --target=worker
-    images:
-      - ghcr.io/user00265/signalbook-worker
-    tags:
-      - 'v{{ .Version }}'
-      - '{{ if not .IsSnapshot }}v{{ .Major }}.{{ .Minor }}{{ end }}'
-      - '{{ if not .IsSnapshot }}v{{ .Major }}{{ end }}'
-      - '{{ if not .IsSnapshot }}latest{{ end }}'
-    platforms:
-      - linux/amd64
-      - linux/arm64
-    labels:
-      'org.opencontainers.image.authors': 'Elisamuel Resto'
-      'org.opencontainers.image.url': '{{ .Metadata.Homepage }}'
-      'org.opencontainers.image.documentation': 'https://github.com/user00265/signalbook/blob/master/README.md'
-      'org.opencontainers.image.source': '{{ .Metadata.Homepage }}'
-      'org.opencontainers.image.version': 'v{{ .Version }}'
-      'org.opencontainers.image.revision': '{{ .FullCommit }}'
-      'org.opencontainers.image.created': '{{ .Date }}'
-      'org.opencontainers.image.licenses': '{{ .Metadata.License }}'
-      'org.opencontainers.image.title': 'Signal Book Worker'
-      'org.opencontainers.image.description': 'Background worker for Signal Book.'
 
 snapshot:
   version_template: '{{ incpatch .Version }}-next'
