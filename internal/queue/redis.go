@@ -1,0 +1,222 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/hibiken/asynq"
+
+	"github.com/user00265/signalbook/internal/id"
+)
+
+const (
+	defaultRedisQueue     = "default"
+	defaultCompletedRetain = 24 * time.Hour
+)
+
+var _ Queue = (*RedisQueue)(nil)
+
+// RedisQueue implements Queue using asynq backed by Redis/Valkey.
+type RedisQueue struct {
+	redisOpt    asynq.RedisClientOpt
+	concurrency int
+	logger      *slog.Logger
+	client      *asynq.Client
+	inspector   *asynq.Inspector
+}
+
+// NewRedis constructs a Redis/Valkey-backed Queue adapter using asynq.
+func NewRedis(redisOpt asynq.RedisClientOpt, concurrency int, logger *slog.Logger) *RedisQueue {
+	if concurrency <= 0 {
+		concurrency = defaultConcurrency
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	return &RedisQueue{
+		redisOpt:    redisOpt,
+		concurrency: concurrency,
+		logger:      logger,
+		client:      asynq.NewClient(redisOpt),
+		inspector:   asynq.NewInspector(redisOpt),
+	}
+}
+
+// Enqueue submits a new task to asynq with a UUIDv7 task ID.
+func (q *RedisQueue) Enqueue(ctx context.Context, taskType string, payload []byte, opts EnqueueOptions) (string, error) {
+	if taskType == "" {
+		return "", errors.New("queue: task type is required")
+	}
+
+	jobID, err := id.New()
+	if err != nil {
+		return "", fmt.Errorf("queue: generate job id: %w", err)
+	}
+
+	maxAttempts := opts.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMaxAttempts
+	}
+
+	taskOpts := []asynq.Option{
+		asynq.TaskID(jobID),
+		asynq.MaxRetry(maxAttempts),
+		asynq.Queue(defaultRedisQueue),
+		asynq.Retention(defaultCompletedRetain),
+	}
+	if !opts.RunAt.IsZero() && opts.RunAt.UTC().After(time.Now().UTC()) {
+		taskOpts = append(taskOpts, asynq.ProcessAt(opts.RunAt.UTC()))
+	}
+
+	task := asynq.NewTask(taskType, payload)
+	info, err := q.client.EnqueueContext(ctx, task, taskOpts...)
+	if err != nil {
+		return "", fmt.Errorf("queue: enqueue asynq task: %w", err)
+	}
+
+	return info.ID, nil
+}
+
+// Consume starts an asynq server forwarding all tasks to handler until ctx is cancelled,
+// then stops pulling new tasks and shuts down gracefully.
+func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
+	if handler == nil {
+		return errors.New("queue: handler is required")
+	}
+
+	srv := asynq.NewServer(q.redisOpt, asynq.Config{
+		Concurrency: q.concurrency,
+	})
+
+	h := asynq.HandlerFunc(func(taskCtx context.Context, task *asynq.Task) error {
+		taskID, _ := asynq.GetTaskID(taskCtx)
+		retried, _ := asynq.GetRetryCount(taskCtx)
+		maxRetry, _ := asynq.GetMaxRetry(taskCtx)
+
+		job := Job{
+			ID:          taskID,
+			TaskType:    task.Type(),
+			Payload:     task.Payload(),
+			Status:      StatusRunning,
+			Attempts:    retried + 1,
+			MaxAttempts: maxRetry,
+		}
+		return handler(taskCtx, job)
+	})
+
+	if err := srv.Start(h); err != nil {
+		return fmt.Errorf("queue: start asynq server: %w", err)
+	}
+
+	<-ctx.Done()
+	q.logger.InfoContext(ctx, "stopping asynq consumer")
+	srv.Stop()
+	srv.Shutdown()
+	return nil
+}
+
+// Get retrieves a single task from the default asynq queue by ID.
+func (q *RedisQueue) Get(ctx context.Context, jobID string) (Job, error) {
+	if err := ctx.Err(); err != nil {
+		return Job{}, err
+	}
+
+	info, err := q.inspector.GetTaskInfo(defaultRedisQueue, jobID)
+	if err != nil {
+		if errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound) {
+			return Job{}, ErrNotFound
+		}
+		return Job{}, fmt.Errorf("queue: get asynq task: %w", err)
+	}
+
+	return jobFromTaskInfo(info), nil
+}
+
+// List collects tasks across asynq states from the default queue up to limit.
+func (q *RedisQueue) List(ctx context.Context, limit int) ([]Job, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = defaultListLimit
+	}
+
+	listFns := []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){
+		q.inspector.ListActiveTasks,
+		q.inspector.ListPendingTasks,
+		q.inspector.ListScheduledTasks,
+		q.inspector.ListRetryTasks,
+		q.inspector.ListArchivedTasks,
+		q.inspector.ListCompletedTasks,
+	}
+
+	jobs := make([]Job, 0, limit)
+	for _, fn := range listFns {
+		remaining := limit - len(jobs)
+		if remaining <= 0 {
+			break
+		}
+
+		infos, err := fn(defaultRedisQueue, asynq.PageSize(remaining), asynq.Page(1))
+		if err != nil {
+			if errors.Is(err, asynq.ErrQueueNotFound) {
+				return []Job{}, nil
+			}
+			return nil, fmt.Errorf("queue: list asynq tasks: %w", err)
+		}
+
+		for _, info := range infos {
+			jobs = append(jobs, jobFromTaskInfo(info))
+			if len(jobs) >= limit {
+				break
+			}
+		}
+	}
+
+	return jobs, nil
+}
+
+// Close releases the underlying asynq client and inspector connections.
+func (q *RedisQueue) Close() error {
+	return errors.Join(q.client.Close(), q.inspector.Close())
+}
+
+func jobFromTaskInfo(info *asynq.TaskInfo) Job {
+	var completedAt *time.Time
+	if !info.CompletedAt.IsZero() {
+		t := info.CompletedAt.UTC()
+		completedAt = &t
+	}
+
+	return Job{
+		ID:          info.ID,
+		TaskType:    info.Type,
+		Payload:     info.Payload,
+		Status:      mapTaskState(info.State),
+		Attempts:    info.Retried,
+		MaxAttempts: info.MaxRetry,
+		LastError:   info.LastErr,
+		RunAt:       info.NextProcessAt.UTC(),
+		UpdatedAt:   info.LastFailedAt.UTC(),
+		CompletedAt: completedAt,
+	}
+}
+
+func mapTaskState(state asynq.TaskState) string {
+	switch state {
+	case asynq.TaskStateActive:
+		return StatusRunning
+	case asynq.TaskStateCompleted:
+		return StatusCompleted
+	case asynq.TaskStateArchived:
+		return StatusFailed
+	case asynq.TaskStatePending, asynq.TaskStateScheduled, asynq.TaskStateRetry, asynq.TaskStateAggregating:
+		return StatusPending
+	default:
+		return StatusPending
+	}
+}
