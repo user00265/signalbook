@@ -13,11 +13,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -50,6 +52,10 @@ func (s *server) requireQSOService(w http.ResponseWriter) bool {
 
 func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		s.handleDemoLogbookListQSOs(w, r, logbookID)
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
 		return
 	}
@@ -119,6 +125,10 @@ func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		s.handleDemoLogbookCreateQSO(w, r, logbookID)
+		return
+	}
 	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionLogQSO)
 	if !ok {
 		return
@@ -179,6 +189,21 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleGetQSO(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		qsoID := strings.TrimSpace(chi.URLParam(r, "qsoId"))
+		if qsoID == "" {
+			writeError(w, http.StatusBadRequest, "QSO ID is required")
+			return
+		}
+		for _, item := range demoQSOFixtures() {
+			if item.ID == qsoID && (logbookID == "" || item.LogbookID == logbookID) {
+				writeJSON(w, http.StatusOK, map[string]any{"qso": item})
+				return
+			}
+		}
+		writeError(w, http.StatusNotFound, "QSO not found")
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
 		return
 	}
@@ -210,6 +235,10 @@ func (s *server) handleGetQSO(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		s.handleDemoLogbookUpdateQSO(w, r, logbookID)
+		return
+	}
 	userID, role, ok := s.requireLogbookMember(w, r, logbookID)
 	if !ok {
 		return
@@ -278,6 +307,18 @@ func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleDeleteQSO(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		qsoID := strings.TrimSpace(chi.URLParam(r, "qsoId"))
+		if qsoID == "" {
+			writeError(w, http.StatusBadRequest, "QSO ID is required")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":      qsoID,
+			"deleted": true,
+		})
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionDeleteQSO); !ok {
 		return
 	}
@@ -309,6 +350,10 @@ func (s *server) handleDeleteQSO(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		s.handleDemoImport(w, r)
+		return
+	}
 	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionImportADIF)
 	if !ok {
 		return
@@ -433,6 +478,10 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		s.handleDemoLogbookExportADIF(w, r, logbookID)
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
 		return
 	}
@@ -501,4 +550,260 @@ func parseQueryTimeUTC(raw string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, errors.New("unsupported timestamp format")
+}
+
+func (s *server) handleDemoLogbookListQSOs(w http.ResponseWriter, r *http.Request, logbookID string) {
+	q := r.URL.Query()
+	search := strings.ToUpper(strings.TrimSpace(q.Get("search")))
+	if search == "" {
+		search = strings.ToUpper(strings.TrimSpace(q.Get("q")))
+	}
+	band := strings.ToLower(strings.TrimSpace(q.Get("band")))
+	mode := strings.ToUpper(strings.TrimSpace(q.Get("mode")))
+
+	var confirmedOnly bool
+	if rawConfirmed := strings.TrimSpace(q.Get("qsl_confirmed")); rawConfirmed != "" {
+		b, err := strconv.ParseBool(rawConfirmed)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid qsl_confirmed value")
+			return
+		}
+		confirmedOnly = b
+	}
+
+	all := demoQSOFixtures()
+	filtered := make([]demoQSO, 0, len(all))
+	for _, item := range all {
+		if logbookID != "" && item.LogbookID != logbookID {
+			continue
+		}
+		if search != "" &&
+			!strings.Contains(strings.ToUpper(item.Call), search) &&
+			!strings.Contains(strings.ToUpper(item.Country), search) &&
+			!strings.Contains(strings.ToUpper(item.Grid), search) &&
+			!strings.Contains(strings.ToUpper(item.Comment), search) {
+			continue
+		}
+		if band != "" && strings.ToLower(item.Band) != band {
+			continue
+		}
+		if mode != "" && strings.ToUpper(item.Mode) != mode && strings.ToUpper(item.Submode) != mode {
+			continue
+		}
+		if confirmedOnly && !demoQSOConfirmed(item.QSL) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":            filtered,
+		"has_more":         false,
+		"next_cursor_time": "",
+		"next_cursor_id":   "",
+	})
+}
+
+func demoQSOConfirmed(qsl demoQSLSet) bool {
+	return strings.EqualFold(qsl.LoTW.Rcvd, "Y") ||
+		strings.EqualFold(qsl.Paper.Rcvd, "Y") ||
+		strings.EqualFold(qsl.EQSL.Rcvd, "Y") ||
+		strings.EqualFold(qsl.QRZ.Rcvd, "Y") ||
+		strings.EqualFold(qsl.ClubLog.Rcvd, "Y") ||
+		strings.EqualFold(qsl.HRDlog.Rcvd, "Y") ||
+		strings.EqualFold(qsl.DCL.Rcvd, "Y")
+}
+
+func (s *server) handleDemoLogbookCreateQSO(w http.ResponseWriter, r *http.Request, logbookID string) {
+	var payload map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid QSO payload")
+		return
+	}
+
+	call := strings.ToUpper(strings.TrimSpace(stringField(payload, "call")))
+	band := strings.ToLower(strings.TrimSpace(stringField(payload, "band")))
+	mode := strings.ToUpper(strings.TrimSpace(stringField(payload, "mode")))
+	if call == "" {
+		writeError(w, http.StatusBadRequest, "call is required")
+		return
+	}
+	if band == "" {
+		writeError(w, http.StatusBadRequest, "band is required")
+		return
+	}
+	if mode == "" {
+		writeError(w, http.StatusBadRequest, "mode is required")
+		return
+	}
+
+	payload["call"] = call
+	payload["band"] = band
+	payload["mode"] = mode
+	if logbookID != "" {
+		payload["logbook_id"] = logbookID
+	} else if strings.TrimSpace(stringField(payload, "logbook_id")) == "" {
+		payload["logbook_id"] = demoActiveLogbookID
+	}
+	if strings.TrimSpace(stringField(payload, "id")) == "" {
+		newID, err := id.New()
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to generate demo QSO ID", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to allocate QSO ID")
+			return
+		}
+		payload["id"] = newID
+	}
+	if strings.TrimSpace(stringField(payload, "qso_start")) == "" {
+		payload["qso_start"] = time.Now().UTC().Format(time.RFC3339)
+	}
+	if strings.TrimSpace(stringField(payload, "station_callsign")) == "" {
+		payload["station_callsign"] = "KF0ACN"
+	}
+	if strings.TrimSpace(stringField(payload, "operator")) == "" {
+		payload["operator"] = "KF0ACN"
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"qso":    payload,
+		"action": qso.ActionAdded,
+	})
+}
+
+func (s *server) handleDemoLogbookUpdateQSO(w http.ResponseWriter, r *http.Request, logbookID string) {
+	qsoID := strings.TrimSpace(chi.URLParam(r, "qsoId"))
+	if qsoID == "" {
+		writeError(w, http.StatusBadRequest, "QSO ID is required")
+		return
+	}
+
+	var payload map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid QSO payload")
+		return
+	}
+
+	if call := strings.ToUpper(strings.TrimSpace(stringField(payload, "call"))); call != "" {
+		payload["call"] = call
+	}
+	if band := strings.ToLower(strings.TrimSpace(stringField(payload, "band"))); band != "" {
+		payload["band"] = band
+	}
+	if mode := strings.ToUpper(strings.TrimSpace(stringField(payload, "mode"))); mode != "" {
+		payload["mode"] = mode
+	}
+	payload["id"] = qsoID
+	if logbookID != "" {
+		payload["logbook_id"] = logbookID
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"qso": payload,
+	})
+}
+
+func (s *server) handleDemoLogbookExportADIF(w http.ResponseWriter, r *http.Request, logbookID string) {
+	var startPtr, endPtr *time.Time
+	if rawStart := strings.TrimSpace(r.URL.Query().Get("start")); rawStart != "" {
+		t, err := parseQueryTimeUTC(rawStart)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid start time format")
+			return
+		}
+		startPtr = &t
+	}
+	if rawEnd := strings.TrimSpace(r.URL.Query().Get("end")); rawEnd != "" {
+		t, err := parseQueryTimeUTC(rawEnd)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid end time format")
+			return
+		}
+		endPtr = &t
+	}
+
+	all := demoQSOFixtures()
+	records := make([]demoQSO, 0, len(all))
+	for _, item := range all {
+		if logbookID != "" && item.LogbookID != logbookID {
+			continue
+		}
+		records = append(records, item)
+	}
+	if len(records) == 0 {
+		records = all
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="signalbook-demo.adi"`)
+	w.WriteHeader(http.StatusOK)
+
+	writer := adif.NewWriter(w)
+	if err := writer.WriteHeader("SignalBook", s.deps.Version); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to write demo ADIF header", "logbook_id", logbookID, "error", err)
+		return
+	}
+
+	for _, item := range records {
+		qsoTime, err := time.Parse(time.RFC3339, item.QSOStart)
+		if err != nil {
+			qsoTime = time.Now().UTC()
+		}
+		if startPtr != nil && qsoTime.Before(*startPtr) {
+			continue
+		}
+		if endPtr != nil && !qsoTime.Before(*endPtr) {
+			continue
+		}
+		qsoDate, timeOn := adif.FormatDateTime(qsoTime)
+		fields := map[string]string{
+			"CALL":             item.Call,
+			"QSO_DATE":         qsoDate,
+			"TIME_ON":          timeOn,
+			"BAND":             item.Band,
+			"MODE":             item.Mode,
+			"SUBMODE":          item.Submode,
+			"RST_SENT":         item.RSTSent,
+			"RST_RCVD":         item.RSTRcvd,
+			"GRIDSQUARE":       item.Grid,
+			"COUNTRY":          item.Country,
+			"STATE":            item.State,
+			"IOTA":             item.IOTA,
+			"SOTA_REF":         item.SOTARef,
+			"POTA_REF":         item.POTARef,
+			"PROP_MODE":        item.PropMode,
+			"SAT_NAME":         item.SatName,
+			"STATION_CALLSIGN": item.StationCallsign,
+			"OPERATOR":         item.Operator,
+			"MY_GRIDSQUARE":    item.MyGridsquare,
+			"MY_POTA_REF":      item.MyPOTARef,
+			"COMMENT":          item.Comment,
+			"QSL_SENT":         item.QSL.Paper.Sent,
+			"QSL_RCVD":         item.QSL.Paper.Rcvd,
+			"LOTW_QSL_SENT":    item.QSL.LoTW.Sent,
+			"LOTW_QSL_RCVD":    item.QSL.LoTW.Rcvd,
+			"EQSL_QSL_SENT":    item.QSL.EQSL.Sent,
+			"EQSL_QSL_RCVD":    item.QSL.EQSL.Rcvd,
+		}
+		if item.FreqHz > 0 {
+			fields["FREQ"] = radio.FormatHzToMHz(item.FreqHz)
+		}
+		if item.DXCC > 0 {
+			fields["DXCC"] = strconv.Itoa(item.DXCC)
+		}
+		if item.CQZone > 0 {
+			fields["CQZ"] = strconv.Itoa(item.CQZone)
+		}
+		if item.ITUZone > 0 {
+			fields["ITUZ"] = strconv.Itoa(item.ITUZone)
+		}
+		if err := writer.WriteRecord(fields); err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to write demo ADIF record", "logbook_id", logbookID, "call", item.Call, "error", err)
+			return
+		}
+	}
+}
+
+func stringField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
 }

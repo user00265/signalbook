@@ -73,7 +73,10 @@ func toUserProfile(u model.User) userProfileResponse {
 
 func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.DB == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"needs_setup": false})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"needs_setup": false,
+			"demo_mode":   true,
+		})
 		return
 	}
 

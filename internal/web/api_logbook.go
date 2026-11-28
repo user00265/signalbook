@@ -215,7 +215,20 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 }
 
 func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDB(w) {
+	if s.deps.DB == nil {
+		warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"demo_mode":               true,
+			"version":                 s.deps.Version,
+			"user":                    demoOperatorProfile("demo", "KF0ACN", "kf0acn@example.org", "UTC"),
+			"callsigns":               demoCallsigns(),
+			"logbooks":                demoLogbooksWithLocations(),
+			"station_locations":       demoStationLocations(),
+			"active_logbook_id":       demoActiveLogbookID,
+			"active_location_id":      demoStationLocationID,
+			"untrusted_proxy_warning": warning,
+			"docs_url":                reverseProxyDocsPath,
+		})
 		return
 	}
 	userID, ok := userIDFromContext(r.Context())
@@ -266,7 +279,29 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDB(w) {
+	if s.deps.DB == nil {
+		var req updateMeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		callsign := "KF0ACN"
+		if req.ActiveCallsign != nil {
+			if c := radio.ParseCallsign(*req.ActiveCallsign).Normalized; c != "" {
+				callsign = c
+			}
+		}
+		email := "kf0acn@example.org"
+		if req.Email != nil && strings.TrimSpace(*req.Email) != "" {
+			email = strings.TrimSpace(*req.Email)
+		}
+		tz := "UTC"
+		if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
+			tz = strings.TrimSpace(*req.Timezone)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user": demoOperatorProfile("demo", callsign, email, tz),
+		})
 		return
 	}
 	userID, ok := userIDFromContext(r.Context())
@@ -519,7 +554,10 @@ func activateUserCallsignTx(tx *gorm.DB, userID, callsign string, startDate, end
 }
 
 func (s *server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDB(w) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"api_keys": make([]apiKeyResponse, 0),
+		})
 		return
 	}
 	userID, ok := userIDFromContext(r.Context())
@@ -651,7 +689,10 @@ func (s *server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleListLogbooks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDB(w) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"logbooks": demoLogbooksWithLocations(),
+		})
 		return
 	}
 	userID, ok := userIDFromContext(r.Context())
@@ -1029,6 +1070,19 @@ func (s *server) handleDeleteLogbookMember(w http.ResponseWriter, r *http.Reques
 
 func (s *server) handleListLocations(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		all := demoStationLocations()
+		locs := make([]demoStationLocation, 0)
+		for _, loc := range all {
+			if logbookID == "" || loc.LogbookID == logbookID {
+				locs = append(locs, loc)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"locations": locs,
+		})
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
 		return
 	}

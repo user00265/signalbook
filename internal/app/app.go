@@ -220,15 +220,59 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	return a, nil
 }
 
+// NewDemo constructs a lightweight frontend-only App backed by in-memory
+// sessions and realistic demo data, requiring no database, Redis, or encryption key.
+func NewDemo(_ context.Context, configPath, listenAddr string) (*App, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("app: load config: %w", err)
+	}
+	if addr := strings.TrimSpace(listenAddr); addr != "" {
+		cfg.Server.ListenAddr = addr
+	} else if strings.TrimSpace(cfg.Server.ListenAddr) == "" {
+		cfg.Server.ListenAddr = ":8080"
+	}
+
+	logger := newLogger(cfg.Log)
+
+	instanceID, err := id.New()
+	if err != nil {
+		return nil, fmt.Errorf("app: generate instance id: %w", err)
+	}
+
+	sessions := session.NewMemory()
+	router, err := web.NewRouter(web.Deps{
+		Config:     cfg,
+		DB:         nil,
+		Sessions:   sessions,
+		Version:    Version,
+		InstanceID: instanceID,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("app: initialize demo http router: %w", err)
+	}
+
+	return &App{
+		Config:     cfg,
+		Logger:     logger,
+		InstanceID: instanceID,
+		Sessions:   sessions,
+		Router:     router,
+	}, nil
+}
+
 // RunServe starts the frontend heartbeat loop and HTTP server, shutting down gracefully when ctx is cancelled.
 func (a *App) RunServe(ctx context.Context) error {
 	hbCtx, cancelHB := context.WithCancel(ctx)
 	var hbWG sync.WaitGroup
-	hbWG.Add(1)
-	go func() {
-		defer hbWG.Done()
-		a.runFrontendHeartbeat(hbCtx)
-	}()
+	if a.Leases != nil {
+		hbWG.Add(1)
+		go func() {
+			defer hbWG.Done()
+			a.runFrontendHeartbeat(hbCtx)
+		}()
+	}
 
 	srv := &http.Server{
 		Addr:         a.Config.Server.ListenAddr,

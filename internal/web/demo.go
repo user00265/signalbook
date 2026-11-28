@@ -25,23 +25,26 @@ type demoUser struct {
 	Username       string   `json:"username"`
 	DisplayName    string   `json:"display_name"`
 	Callsign       string   `json:"callsign"`
+	ActiveCallsign string   `json:"active_callsign"`
 	PriorCallsigns []string `json:"prior_callsigns"`
 	Email          string   `json:"email"`
 	Timezone       string   `json:"timezone"`
 	Role           string   `json:"role"`
+	IsAdmin        bool     `json:"is_admin"`
 	Grid           string   `json:"grid"`
 }
 
 type demoLogbook struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	StationCallsign string   `json:"station_callsign"`
-	Kind            string   `json:"kind"`
-	Role            string   `json:"role"`
-	MemberCount     int      `json:"member_count"`
-	Roles           []string `json:"roles,omitempty"`
-	QSOCount        int      `json:"qso_count"`
-	DefaultLocation string   `json:"default_location_id"`
+	ID              string                `json:"id"`
+	Name            string                `json:"name"`
+	StationCallsign string                `json:"station_callsign"`
+	Kind            string                `json:"kind"`
+	Role            string                `json:"role"`
+	MemberCount     int                   `json:"member_count"`
+	Roles           []string              `json:"roles,omitempty"`
+	QSOCount        int                   `json:"qso_count"`
+	DefaultLocation string                `json:"default_location_id"`
+	Locations       []demoStationLocation `json:"locations,omitempty"`
 }
 
 type demoStationLocation struct {
@@ -60,6 +63,7 @@ type demoStationLocation struct {
 	SOTARef         string  `json:"my_sota_ref"`
 	POTARef         string  `json:"my_pota_ref"`
 	WWFFRef         string  `json:"my_wwff_ref"`
+	IsDefault       bool    `json:"is_default"`
 	Lat             float64 `json:"lat"`
 	Lon             float64 `json:"lon"`
 }
@@ -845,12 +849,50 @@ func demoOperatorProfile(username, callsign, email, timezone string) demoUser {
 		Username:       username,
 		DisplayName:    "Alex Morgan",
 		Callsign:       callsign,
+		ActiveCallsign: callsign,
 		PriorCallsigns: []string{"N0QKG"},
 		Email:          email,
 		Timezone:       timezone,
 		Role:           "admin",
+		IsAdmin:        true,
 		Grid:           "EN34",
 	}
+}
+
+func demoCallsigns() []model.UserCallsign {
+	created := time.Date(2024, 1, 15, 0, 0, 0, 0, time.UTC)
+	return []model.UserCallsign{
+		{
+			ID:        "01950000-0000-7000-8000-000000000011",
+			UserID:    demoUserID,
+			Callsign:  "KF0ACN",
+			IsActive:  true,
+			CreatedAt: created,
+		},
+		{
+			ID:        "01950000-0000-7000-8000-000000000012",
+			UserID:    demoUserID,
+			Callsign:  "N0QKG",
+			IsActive:  false,
+			CreatedAt: created.AddDate(-2, 0, 0),
+		},
+	}
+}
+
+func demoLogbooksWithLocations() []demoLogbook {
+	lbs := demoLogbooks()
+	locs := demoStationLocations()
+	byLogbook := make(map[string][]demoStationLocation, len(lbs))
+	for _, loc := range locs {
+		byLogbook[loc.LogbookID] = append(byLogbook[loc.LogbookID], loc)
+	}
+	for i := range lbs {
+		lbs[i].Locations = byLogbook[lbs[i].ID]
+		if lbs[i].Locations == nil {
+			lbs[i].Locations = make([]demoStationLocation, 0)
+		}
+	}
+	return lbs
 }
 
 func demoLogbooks() []demoLogbook {
@@ -923,6 +965,7 @@ func demoStationLocations() []demoStationLocation {
 			County:          "Hennepin",
 			CQZone:          4,
 			ITUZone:         7,
+			IsDefault:       true,
 			Lat:             44.9778,
 			Lon:             -93.2650,
 		},
@@ -940,6 +983,7 @@ func demoStationLocations() []demoStationLocation {
 			ITUZone:         7,
 			POTARef:         "US-2485",
 			WWFFRef:         "KFF-2485",
+			IsDefault:       true,
 			Lat:             44.8872,
 			Lon:             -93.1806,
 		},
@@ -955,6 +999,7 @@ func demoStationLocations() []demoStationLocation {
 			County:          "Hartford",
 			CQZone:          5,
 			ITUZone:         8,
+			IsDefault:       true,
 			Lat:             41.9293,
 			Lon:             -72.6273,
 		},
@@ -970,6 +1015,7 @@ func demoStationLocations() []demoStationLocation {
 			CQZone:          8,
 			ITUZone:         11,
 			IOTA:            "NA-099",
+			IsDefault:       true,
 			Lat:             18.4655,
 			Lon:             -66.1057,
 		},
@@ -985,6 +1031,7 @@ func demoStationLocations() []demoStationLocation {
 			County:          "Winona",
 			CQZone:          4,
 			ITUZone:         7,
+			IsDefault:       true,
 			Lat:             44.0499,
 			Lon:             -91.6393,
 		},

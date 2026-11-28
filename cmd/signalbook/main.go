@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -73,15 +74,40 @@ func run(ctx context.Context, args []string) error {
 
 func runServe(ctx context.Context, configPath string, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	var (
+		demo       bool
+		demoAny    bool
+		listenAddr string
+	)
+	fs.BoolVar(&demo, "demo", false, "run with in-memory demo data on 127.0.0.1:8080")
+	fs.BoolVar(&demoAny, "demo-any", false, "run with in-memory demo data on 0.0.0.0:8080")
+	fs.StringVar(&listenAddr, "listen", "", "HTTP listen address override (default :8080)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	application, err := app.New(ctx, app.Options{
-		ConfigPath:        configPath,
-		Role:              "frontend",
-		RequireEncryption: true,
-	})
+	isDemo := demo || demoAny
+	if isDemo && strings.TrimSpace(listenAddr) == "" {
+		if demoAny {
+			listenAddr = "0.0.0.0:8080"
+		} else {
+			listenAddr = "127.0.0.1:8080"
+		}
+	}
+
+	var (
+		application *app.App
+		err         error
+	)
+	if isDemo {
+		application, err = app.NewDemo(ctx, configPath, listenAddr)
+	} else {
+		application, err = app.New(ctx, app.Options{
+			ConfigPath:        configPath,
+			Role:              "frontend",
+			RequireEncryption: true,
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -89,7 +115,33 @@ func runServe(ctx context.Context, configPath string, args []string) error {
 		_ = application.Close()
 	}()
 
+	if !isDemo {
+		if addr := strings.TrimSpace(listenAddr); addr != "" {
+			application.Config.Server.ListenAddr = addr
+		}
+	} else {
+		application.Logger.InfoContext(
+			ctx,
+			"demo mode enabled",
+			"listen", application.Config.Server.ListenAddr,
+			"url", demoListenURL(application.Config.Server.ListenAddr),
+			"username", "demo",
+			"password", "demo",
+		)
+	}
+
 	return application.RunServe(ctx)
+}
+
+func demoListenURL(listenAddr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(listenAddr))
+	if err != nil {
+		return "http://127.0.0.1:8080"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 func runWorker(ctx context.Context, configPath string, args []string) error {
@@ -284,7 +336,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `Usage: signalbook [--config PATH] <command> [args]
 
 Commands:
-  serve                                        Run the HTTP frontend server
+  serve [--demo|--demo-any] [--listen ADDR]    Run the HTTP frontend server
   worker                                       Run the background worker runtime
   migrate <up|down|clear|status>               Run database schema migrations
   keyring <init|rotate-dek|rewrap-kek|status>  Manage envelope encryption keys
