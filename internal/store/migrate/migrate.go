@@ -43,6 +43,7 @@ func NewRunner(gormDB *gorm.DB, driver string) (*Runner, error) {
 		v0003RefDataMigration(gormDB),
 		v0004ProvidersMigration(gormDB),
 		v0005SyncQSLMigration(gormDB),
+		v0006OperationsMigration(gormDB),
 	}
 
 	provider, err := goose.NewProvider(dialect, sqlDB, nil, goose.WithGoMigrations(migrations...))
