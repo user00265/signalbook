@@ -1,0 +1,1201 @@
+<script>
+  import { api } from '../lib/api.js';
+  import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
+  import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
+  import FlagIcon from '../lib/components/FlagIcon.svelte';
+  import StateBox from '../lib/components/StateBox.svelte';
+  import StatusBadge from '../lib/components/StatusBadge.svelte';
+
+  const FILTER_BANDS = ['160m', '80m', '60m', '40m', '30m', '20m', '17m', '15m', '12m', '10m', '6m', '2m', '70cm', '13cm'];
+  const FILTER_MODES = ['FT8', 'FT4', 'CW', 'SSB', 'FM', 'MSK144', 'RTTY', 'PSK31', 'AM', 'MFSK'];
+
+  const QSL_TABS = [
+    { key: 'paper', label: 'QSL Card', supportsImage: true },
+    { key: 'lotw', label: 'LoTW', supportsImage: false },
+    { key: 'eqsl', label: 'eQSL', supportsImage: true },
+    { key: 'qrz', label: 'QRZ.com', supportsImage: false },
+    { key: 'clublog', label: 'ClubLog', supportsImage: false },
+    { key: 'hrdlog', label: 'HRDlog', supportsImage: false },
+    { key: 'dcl', label: 'DCL', supportsImage: false }
+  ];
+
+  const ADIF_SENT_OPTIONS = [
+    { value: 'N', label: 'N — No' },
+    { value: 'Y', label: 'Y — Yes' },
+    { value: 'R', label: 'R — Requested' },
+    { value: 'Q', label: 'Q — Queued' },
+    { value: 'I', label: 'I — Invalid (Ignore)' }
+  ];
+
+  const ADIF_RCVD_OPTIONS = [
+    { value: 'N', label: 'N — No' },
+    { value: 'Y', label: 'Y — Yes' },
+    { value: 'R', label: 'R — Requested' },
+    { value: 'I', label: 'I — Invalid (Ignore)' }
+  ];
+
+  let {
+    activeLogbook = null
+  } = $props();
+
+  let status = $state('loading'); // 'loading' | 'ready' | 'error'
+  let errorMessage = $state('');
+  let qsos = $state([]);
+  let actionNotice = $state('');
+  let actionError = $state('');
+
+  // Search & filter state
+  let searchQuery = $state('');
+  let bandFilter = $state('');
+  let modeFilter = $state('');
+  let qslFilter = $state('all'); // 'all' | 'confirmed' | 'unconfirmed' | 'queued'
+  let scopeToLogbook = $state(false);
+
+  // Delete confirmation state
+  let pendingDeleteId = $state('');
+  let deletingId = $state('');
+
+  // QSL Modal state
+  let qslDialogEl = $state(null);
+  let qslTarget = $state(null);
+  let qslDraft = $state(null);
+  let qslActiveTab = $state('paper');
+  let qslSaving = $state(false);
+  let qslModalError = $state('');
+  let qslCardPreviews = $state({}); // { paper: { url, name }, eqsl: { url, name } }
+
+  // Edit Modal state
+  let editDialogEl = $state(null);
+  let editTarget = $state(null);
+  let editDraft = $state(null);
+  let editFreqMHz = $state('');
+  let editSaving = $state(false);
+  let editModalError = $state('');
+
+  let filteredQsos = $derived.by(() => {
+    return qsos.filter((qso) => {
+      if (qslFilter === 'all') return true;
+      const summary = summarizeQsl(qso);
+      if (qslFilter === 'confirmed') return summary.variant === 'confirmed';
+      if (qslFilter === 'queued') return summary.variant === 'queued';
+      if (qslFilter === 'unconfirmed') return summary.variant !== 'confirmed';
+      return true;
+    });
+  });
+
+  let hasActiveFilters = $derived(
+    Boolean(searchQuery.trim() || bandFilter || modeFilter || qslFilter !== 'all' || scopeToLogbook)
+  );
+
+  $effect(() => {
+    const q = searchQuery.trim();
+    const b = bandFilter;
+    const m = modeFilter;
+    const lbId = scopeToLogbook && activeLogbook?.id ? activeLogbook.id : '';
+    const controller = new AbortController();
+    loadQsos({ q, band: b, mode: m, logbook_id: lbId }, controller.signal);
+    return () => controller.abort();
+  });
+
+  $effect(() => {
+    return () => {
+      for (const entry of Object.values(qslCardPreviews)) {
+        if (entry?.url) URL.revokeObjectURL(entry.url);
+      }
+    };
+  });
+
+  async function loadQsos(params = {}, signal = undefined) {
+    status = 'loading';
+    errorMessage = '';
+    try {
+      const data = await api.get('/demo/qsos', { query: params, signal });
+      qsos = Array.isArray(data?.qsos) ? data.qsos : [];
+      status = 'ready';
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      errorMessage = err instanceof Error
+        ? err.message
+        : 'Unable to load contacts from the server. Try again.';
+      status = 'error';
+    }
+  }
+
+  function clearFilters() {
+    searchQuery = '';
+    bandFilter = '';
+    modeFilter = '';
+    qslFilter = 'all';
+    scopeToLogbook = false;
+  }
+
+  function formatUtc(iso) {
+    if (!iso) return '--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
+  }
+
+  function normalizeQslSet(qsl = {}) {
+    const empty = () => ({
+      sent: 'N',
+      rcvd: 'N',
+      sent_date: '',
+      rcvd_date: '',
+      msg_sent: '',
+      msg_rcvd: ''
+    });
+    const out = {};
+    for (const tab of QSL_TABS) {
+      const src = qsl?.[tab.key] || {};
+      out[tab.key] = {
+        ...empty(),
+        sent: src.sent || 'N',
+        rcvd: src.rcvd || 'N',
+        sent_date: src.sent_date || '',
+        rcvd_date: src.rcvd_date || '',
+        msg_sent: src.msg_sent || '',
+        msg_rcvd: src.msg_rcvd || ''
+      };
+    }
+    return out;
+  }
+
+  function summarizeQsl(qso) {
+    const qsl = normalizeQslSet(qso?.qsl);
+    const confirmed = QSL_TABS.filter((t) => qsl[t.key].rcvd === 'Y').map((t) => t.label);
+    if (confirmed.length > 0) {
+      return {
+        variant: 'confirmed',
+        label: confirmed.length === 1 ? confirmed[0] : `${confirmed.length} confirmed`,
+        title: `Confirmed via ${confirmed.join(', ')}`
+      };
+    }
+    const queued = QSL_TABS.filter((t) => qsl[t.key].sent === 'Q').map((t) => t.label);
+    if (queued.length > 0) {
+      return {
+        variant: 'queued',
+        label: 'Queued',
+        title: `Queued for ${queued.join(', ')}`
+      };
+    }
+    const sent = QSL_TABS.filter((t) => qsl[t.key].sent === 'Y' || qsl[t.key].sent === 'R').map((t) => t.label);
+    if (sent.length > 0) {
+      return {
+        variant: 'worked',
+        label: 'Sent',
+        title: `Sent to ${sent.join(', ')}, awaiting confirmation`
+      };
+    }
+    return {
+      variant: 'unworked',
+      label: 'Unconfirmed',
+      title: 'No QSL sent or confirmed'
+    };
+  }
+
+  function isClubQso(qso) {
+    return (
+      Boolean(qso?.station_callsign) &&
+      Boolean(qso?.operator) &&
+      qso.station_callsign.toUpperCase() !== qso.operator.toUpperCase()
+    );
+  }
+
+  function openQslModal(qso) {
+    qslTarget = qso;
+    qslDraft = normalizeQslSet(qso.qsl);
+    qslActiveTab = 'paper';
+    qslModalError = '';
+    if (qslDialogEl && !qslDialogEl.open) {
+      qslDialogEl.showModal();
+    }
+  }
+
+  function closeQslModal() {
+    if (qslDialogEl?.open) {
+      qslDialogEl.close();
+    }
+    qslTarget = null;
+    qslDraft = null;
+    qslModalError = '';
+  }
+
+  function handleQslBackdropClick(event) {
+    if (event.target === qslDialogEl) {
+      closeQslModal();
+    }
+  }
+
+  function handleCardImageSelect(tabKey, event) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    if (qslCardPreviews[tabKey]?.url) {
+      URL.revokeObjectURL(qslCardPreviews[tabKey].url);
+    }
+    const url = URL.createObjectURL(file);
+    qslCardPreviews = {
+      ...qslCardPreviews,
+      [tabKey]: { url, name: file.name, sizeKb: Math.max(1, Math.round(file.size / 1024)) }
+    };
+  }
+
+  function removeCardImage(tabKey) {
+    if (qslCardPreviews[tabKey]?.url) {
+      URL.revokeObjectURL(qslCardPreviews[tabKey].url);
+    }
+    const next = { ...qslCardPreviews };
+    delete next[tabKey];
+    qslCardPreviews = next;
+  }
+
+  async function saveQslChanges(event) {
+    event.preventDefault();
+    if (!qslTarget || !qslDraft) return;
+
+    qslSaving = true;
+    qslModalError = '';
+    actionNotice = '';
+    actionError = '';
+
+    const updatedPayload = {
+      ...qslTarget,
+      qsl: qslDraft
+    };
+
+    try {
+      const res = await api.put(`/demo/qsos/${encodeURIComponent(qslTarget.id)}`, updatedPayload);
+      const saved = res?.qso || updatedPayload;
+      qsos = qsos.map((item) => (item.id === qslTarget.id ? { ...item, ...saved } : item));
+      actionNotice = `Saved QSL status for ${qslTarget.call}.`;
+      closeQslModal();
+    } catch (err) {
+      qslModalError = err instanceof Error
+        ? err.message
+        : 'Could not save QSL status. Try again.';
+    } finally {
+      qslSaving = false;
+    }
+  }
+
+  function openEditModal(qso) {
+    editTarget = qso;
+    editDraft = {
+      ...qso,
+      call: qso.call || '',
+      band: qso.band || '20m',
+      mode: qso.mode || 'FT8',
+      submode: qso.submode || '',
+      rst_sent: qso.rst_sent || '',
+      rst_rcvd: qso.rst_rcvd || '',
+      grid: qso.grid || '',
+      state: qso.state || '',
+      sota_ref: qso.sota_ref || '',
+      pota_ref: qso.pota_ref || '',
+      iota: qso.iota || '',
+      comment: qso.comment || ''
+    };
+    editFreqMHz = qso.freq_hz ? formatHzToMHz(qso.freq_hz) : '';
+    editModalError = '';
+    if (editDialogEl && !editDialogEl.open) {
+      editDialogEl.showModal();
+    }
+  }
+
+  function closeEditModal() {
+    if (editDialogEl?.open) {
+      editDialogEl.close();
+    }
+    editTarget = null;
+    editDraft = null;
+    editModalError = '';
+  }
+
+  function handleEditBackdropClick(event) {
+    if (event.target === editDialogEl) {
+      closeEditModal();
+    }
+  }
+
+  function handleEditModeChange(event) {
+    if (!editDraft) return;
+    const nextMode = event.currentTarget.value;
+    editDraft.mode = nextMode;
+    const nextRst = defaultRst(nextMode, editDraft.submode, editDraft.prop_mode);
+    editDraft.rst_sent = nextRst;
+    editDraft.rst_rcvd = nextRst;
+  }
+
+  async function saveEditChanges(event) {
+    event.preventDefault();
+    if (!editTarget || !editDraft) return;
+
+    const cleanCall = editDraft.call.trim().toUpperCase();
+    if (!cleanCall) {
+      editModalError = 'Callsign is required.';
+      return;
+    }
+    const parsedHz = editFreqMHz.trim() ? parseMHzToHz(editFreqMHz) : editTarget.freq_hz || 0;
+    if (editFreqMHz.trim() && (parsedHz === null || parsedHz <= 0)) {
+      editModalError = 'Enter a valid frequency in MHz, such as 14.074.';
+      return;
+    }
+
+    editSaving = true;
+    editModalError = '';
+    actionNotice = '';
+    actionError = '';
+
+    const payload = {
+      ...editDraft,
+      call: cleanCall,
+      freq_hz: parsedHz,
+      grid: editDraft.grid.trim().toUpperCase(),
+      state: editDraft.state.trim().toUpperCase(),
+      sota_ref: editDraft.sota_ref.trim().toUpperCase(),
+      pota_ref: editDraft.pota_ref.trim().toUpperCase(),
+      iota: editDraft.iota.trim().toUpperCase(),
+      comment: editDraft.comment.trim()
+    };
+
+    try {
+      const res = await api.put(`/demo/qsos/${encodeURIComponent(editTarget.id)}`, payload);
+      const saved = res?.qso || payload;
+      qsos = qsos.map((item) => (item.id === editTarget.id ? { ...item, ...saved } : item));
+      actionNotice = `Updated contact ${saved.call}.`;
+      closeEditModal();
+    } catch (err) {
+      editModalError = err instanceof Error
+        ? err.message
+        : 'Could not update the contact. Try again.';
+    } finally {
+      editSaving = false;
+    }
+  }
+
+  async function confirmDelete(qso) {
+    deletingId = qso.id;
+    actionNotice = '';
+    actionError = '';
+    try {
+      await api.delete(`/demo/qsos/${encodeURIComponent(qso.id)}`);
+      qsos = qsos.filter((item) => item.id !== qso.id);
+      pendingDeleteId = '';
+      actionNotice = `Deleted contact ${qso.call} (${formatUtc(qso.qso_start)}).`;
+    } catch (err) {
+      actionError = err instanceof Error
+        ? err.message
+        : `Could not delete ${qso.call}. Try again.`;
+    } finally {
+      deletingId = '';
+    }
+  }
+</script>
+
+<div class="logbook-stack">
+  <section class="card" aria-label="Search and filter contacts">
+    <div class="card-body filter-bar">
+      <div class="field filter-search">
+        <label for="logbook-search">Search callsign, entity, or grid</label>
+        <input
+          id="logbook-search"
+          type="search"
+          class="input mono"
+          placeholder="VK2BKM, Japan, JO62"
+          bind:value={searchQuery}
+        />
+      </div>
+
+      <div class="field">
+        <label for="logbook-band">Band</label>
+        <select id="logbook-band" class="select mono" bind:value={bandFilter}>
+          <option value="">All bands</option>
+          {#each FILTER_BANDS as b}
+            <option value={b}>{b}</option>
+          {/each}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="logbook-mode">Mode</label>
+        <select id="logbook-mode" class="select mono" bind:value={modeFilter}>
+          <option value="">All modes</option>
+          {#each FILTER_MODES as m}
+            <option value={m}>{m}</option>
+          {/each}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="logbook-qsl">QSL status</label>
+        <select id="logbook-qsl" class="select" bind:value={qslFilter}>
+          <option value="all">All contacts</option>
+          <option value="confirmed">Confirmed</option>
+          <option value="unconfirmed">Unconfirmed</option>
+          <option value="queued">Queued</option>
+        </select>
+      </div>
+
+      <div class="filter-actions">
+        {#if activeLogbook?.id}
+          <label class="scope-check">
+            <input type="checkbox" bind:checked={scopeToLogbook} />
+            <span>Only <span class="mono">{activeLogbook.station_callsign || activeLogbook.name}</span></span>
+          </label>
+        {/if}
+
+        {#if hasActiveFilters}
+          <button type="button" class="btn btn-sm" onclick={clearFilters}>
+            Clear filters
+          </button>
+        {/if}
+      </div>
+    </div>
+  </section>
+
+  {#if actionNotice}
+    <div class="alert alert-info" role="status">
+      <p>{actionNotice}</p>
+    </div>
+  {/if}
+
+  {#if actionError}
+    <div class="alert alert-error" role="alert">
+      <p>{actionError}</p>
+    </div>
+  {/if}
+
+  {#if status === 'loading'}
+    <StateBox
+      state="loading"
+      title="Loading logbook"
+      message="Fetching matching contacts and QSL confirmation states."
+    />
+  {:else if status === 'error'}
+    <StateBox
+      state="error"
+      title="Could not load logbook"
+      message={errorMessage}
+      onRetry={() => loadQsos({
+        q: searchQuery.trim(),
+        band: bandFilter,
+        mode: modeFilter,
+        logbook_id: scopeToLogbook && activeLogbook?.id ? activeLogbook.id : ''
+      })}
+    />
+  {:else if filteredQsos.length === 0}
+    <StateBox
+      state="empty"
+      title="No matching contacts"
+      message={hasActiveFilters
+        ? 'No QSOs match the active search or filter criteria.'
+        : 'No contacts have been logged in this logbook yet.'}
+      retryLabel="Clear filters"
+      onRetry={hasActiveFilters ? clearFilters : null}
+    />
+  {:else}
+    <section class="card" aria-labelledby="logbook-table-heading">
+      <div class="card-header">
+        <div>
+          <h2 id="logbook-table-heading" class="card-title">Logged contacts</h2>
+          <p class="card-subtitle">
+            Showing <span class="mono">{filteredQsos.length}</span>
+            {filteredQsos.length === 1 ? 'contact' : 'contacts'}
+          </p>
+        </div>
+      </div>
+
+      <div class="table-wrap table-flush">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">UTC</th>
+              <th scope="col">Callsign</th>
+              <th scope="col">Entity</th>
+              <th scope="col">Frequency</th>
+              <th scope="col">Mode</th>
+              <th scope="col">RST S/R</th>
+              <th scope="col">Grid</th>
+              <th scope="col">Activity</th>
+              <th scope="col">QSL</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each filteredQsos as qso (qso.id)}
+              {@const qslSummary = summarizeQsl(qso)}
+              {@const club = isClubQso(qso)}
+              <tr>
+                <td class="mono utc-col">{formatUtc(qso.qso_start)}</td>
+                <td>
+                  <div class="call-cell">
+                    <span class="callsign">{qso.call}</span>
+                    {#if club}
+                      <span
+                        class="club-tag mono"
+                        title={`Station ${qso.station_callsign} operated by ${qso.operator}`}
+                      >
+                        Stn {qso.station_callsign} / Op {qso.operator}
+                      </span>
+                    {/if}
+                  </div>
+                </td>
+                <td>
+                  <span class="country-cell">
+                    <FlagIcon code={qso.country_code} name={qso.country} />
+                    <span>{qso.country || '--'}</span>
+                  </span>
+                </td>
+                <td class="mono">
+                  <div>{qso.freq_hz ? `${formatHzToMHz(qso.freq_hz)} MHz` : '--'}</div>
+                  <div class="muted">{qso.band}</div>
+                </td>
+                <td class="mono">
+                  <div>{qso.submode || qso.mode}</div>
+                  {#if qso.prop_mode === 'SAT' && qso.sat_name}
+                    <div class="muted">SAT {qso.sat_name}</div>
+                  {:else if qso.prop_mode}
+                    <div class="muted">{qso.prop_mode}</div>
+                  {/if}
+                </td>
+                <td class="mono">{qso.rst_sent || '--'} / {qso.rst_rcvd || '--'}</td>
+                <td class="mono">
+                  <div>{qso.grid || '--'}</div>
+                  {#if qso.distance_km}
+                    <div class="muted">{qso.distance_km.toLocaleString('en-US')} km</div>
+                  {/if}
+                </td>
+                <td>
+                  <div class="activity-pair">
+                    <ActivityIndicator service="LoTW" lastSeen={qso.activity?.lotw_last_upload} />
+                    <ActivityIndicator service="eQSL" lastSeen={qso.activity?.eqsl_last_upload} />
+                  </div>
+                </td>
+                <td>
+                  <StatusBadge
+                    variant={qslSummary.variant}
+                    label={qslSummary.label}
+                    title={qslSummary.title}
+                  />
+                </td>
+                <td>
+                  {#if pendingDeleteId === qso.id}
+                    <div class="row-actions">
+                      <button
+                        type="button"
+                        class="btn btn-danger btn-sm"
+                        disabled={deletingId === qso.id}
+                        onclick={() => confirmDelete(qso)}
+                      >
+                        {deletingId === qso.id ? 'Deleting...' : 'Confirm'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={deletingId === qso.id}
+                        onclick={() => (pendingDeleteId = '')}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  {:else}
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-sm" onclick={() => openQslModal(qso)}>
+                        QSL
+                      </button>
+                      <button type="button" class="btn btn-sm" onclick={() => openEditModal(qso)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm delete-trigger"
+                        onclick={() => (pendingDeleteId = qso.id)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
+</div>
+
+<!-- Wavelog-style QSL management modal -->
+<dialog
+  bind:this={qslDialogEl}
+  class="sb-dialog qsl-dialog"
+  aria-labelledby="qsl-modal-title"
+  onclick={handleQslBackdropClick}
+  oncancel={() => {
+    qslTarget = null;
+    qslDraft = null;
+    qslModalError = '';
+  }}
+>
+  {#if qslTarget && qslDraft}
+    <form class="dialog-shell" onsubmit={saveQslChanges}>
+      <div class="card-header">
+        <div>
+          <h2 id="qsl-modal-title" class="card-title">
+            QSL status for <span class="callsign">{qslTarget.call}</span>
+          </h2>
+          <p class="card-subtitle">
+            <span class="mono">{formatUtc(qslTarget.qso_start)}</span>
+            <span class="mono">{qslTarget.band}</span>
+            <span class="mono">{qslTarget.submode || qslTarget.mode}</span>
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon"
+          aria-label="Close QSL dialog"
+          onclick={closeQslModal}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+            <path
+              fill="currentColor"
+              d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
+            />
+          </svg>
+        </button>
+      </div>
+
+      <div class="qsl-tabs-bar">
+        <div class="tabs" role="tablist" aria-label="QSL services">
+          {#each QSL_TABS as tab}
+            {@const tabState = qslDraft[tab.key]}
+            <button
+              type="button"
+              role="tab"
+              id={`qsl-tab-${tab.key}`}
+              class="tab-btn"
+              aria-selected={qslActiveTab === tab.key}
+              aria-controls={`qsl-panel-${tab.key}`}
+              onclick={() => (qslActiveTab = tab.key)}
+            >
+              <span>{tab.label}</span>
+              {#if tabState?.rcvd === 'Y'}
+                <span class="tab-dot dot-confirmed" aria-label="Confirmed"></span>
+              {:else if tabState?.sent === 'Q'}
+                <span class="tab-dot dot-queued" aria-label="Queued"></span>
+              {:else if tabState?.sent === 'Y' || tabState?.sent === 'R'}
+                <span class="tab-dot dot-sent" aria-label="Sent"></span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="modal-body form-grid">
+        {#if qslModalError}
+          <div class="alert alert-error" role="alert">
+            <p>{qslModalError}</p>
+          </div>
+        {/if}
+
+        {#each QSL_TABS as tab}
+          {#if qslActiveTab === tab.key}
+            {@const current = qslDraft[tab.key]}
+            <div
+              id={`qsl-panel-${tab.key}`}
+              role="tabpanel"
+              aria-labelledby={`qsl-tab-${tab.key}`}
+              class="form-grid"
+            >
+              <div class="form-row">
+                <div class="field">
+                  <label for={`qsl-sent-${tab.key}`}>Sent status (ADIF)</label>
+                  <select
+                    id={`qsl-sent-${tab.key}`}
+                    class="select"
+                    bind:value={current.sent}
+                  >
+                    {#each ADIF_SENT_OPTIONS as opt}
+                      <option value={opt.value}>{opt.label}</option>
+                    {/each}
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for={`qsl-rcvd-${tab.key}`}>Received status (ADIF)</label>
+                  <select
+                    id={`qsl-rcvd-${tab.key}`}
+                    class="select"
+                    bind:value={current.rcvd}
+                  >
+                    {#each ADIF_RCVD_OPTIONS as opt}
+                      <option value={opt.value}>{opt.label}</option>
+                    {/each}
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="field">
+                  <label for={`qsl-sent-date-${tab.key}`}>Sent date (UTC)</label>
+                  <input
+                    id={`qsl-sent-date-${tab.key}`}
+                    type="date"
+                    class="input mono"
+                    bind:value={current.sent_date}
+                  />
+                </div>
+
+                <div class="field">
+                  <label for={`qsl-rcvd-date-${tab.key}`}>Received date (UTC)</label>
+                  <input
+                    id={`qsl-rcvd-date-${tab.key}`}
+                    type="date"
+                    class="input mono"
+                    bind:value={current.rcvd_date}
+                  />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="field">
+                  <label for={`qsl-msg-sent-${tab.key}`}>Message sent</label>
+                  <input
+                    id={`qsl-msg-sent-${tab.key}`}
+                    type="text"
+                    class="input"
+                    placeholder="TNX QSO 73"
+                    bind:value={current.msg_sent}
+                  />
+                </div>
+
+                <div class="field">
+                  <label for={`qsl-msg-rcvd-${tab.key}`}>Message received</label>
+                  <input
+                    id={`qsl-msg-rcvd-${tab.key}`}
+                    type="text"
+                    class="input"
+                    placeholder="Confirmed via bureau"
+                    bind:value={current.msg_rcvd}
+                  />
+                </div>
+              </div>
+
+              {#if tab.supportsImage}
+                <div class="qsl-image-box">
+                  <div class="qsl-image-header">
+                    <div>
+                      <h3 class="card-title">{tab.label} image</h3>
+                      <p class="field-hint">
+                        {tab.key === 'paper'
+                          ? 'Upload a scan of the front or back of the paper QSL card.'
+                          : 'Attach or preview the electronic card image from eQSL.cc.'}
+                      </p>
+                    </div>
+                    <label class="btn btn-sm file-trigger">
+                      <span>Choose image</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        class="sr-only"
+                        onchange={(e) => handleCardImageSelect(tab.key, e)}
+                      />
+                    </label>
+                  </div>
+
+                  {#if qslCardPreviews[tab.key]}
+                    <div class="qsl-image-preview">
+                      <img
+                        src={qslCardPreviews[tab.key].url}
+                        alt={`${tab.label} image for ${qslTarget.call}`}
+                      />
+                      <div class="qsl-image-meta">
+                        <span class="mono">{qslCardPreviews[tab.key].name} ({qslCardPreviews[tab.key].sizeKb} KB)</span>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onclick={() => removeCardImage(tab.key)}
+                        >
+                          Remove image
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="qsl-image-empty">
+                      <span>No card image attached yet.</span>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {/each}
+      </div>
+
+      <div class="card-footer">
+        <button type="button" class="btn" onclick={closeQslModal} disabled={qslSaving}>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn-primary" disabled={qslSaving}>
+          {qslSaving ? 'Saving...' : 'Save QSL changes'}
+        </button>
+      </div>
+    </form>
+  {/if}
+</dialog>
+
+<!-- Edit QSO modal -->
+<dialog
+  bind:this={editDialogEl}
+  class="sb-dialog"
+  aria-labelledby="edit-modal-title"
+  onclick={handleEditBackdropClick}
+  oncancel={() => {
+    editTarget = null;
+    editDraft = null;
+    editModalError = '';
+  }}
+>
+  {#if editTarget && editDraft}
+    <form class="dialog-shell" onsubmit={saveEditChanges}>
+      <div class="card-header">
+        <div>
+          <h2 id="edit-modal-title" class="card-title">
+            Edit contact <span class="callsign">{editTarget.call}</span>
+          </h2>
+          <p class="card-subtitle">
+            Logged <span class="mono">{formatUtc(editTarget.qso_start)}</span>
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon"
+          aria-label="Close edit dialog"
+          onclick={closeEditModal}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+            <path
+              fill="currentColor"
+              d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
+            />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body form-grid">
+        {#if editModalError}
+          <div class="alert alert-error" role="alert">
+            <p>{editModalError}</p>
+          </div>
+        {/if}
+
+        <div class="form-row">
+          <div class="field">
+            <label for="edit-call">Callsign</label>
+            <input
+              id="edit-call"
+              type="text"
+              class="input mono"
+              bind:value={editDraft.call}
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="edit-band">Band</label>
+            <select id="edit-band" class="select mono" bind:value={editDraft.band}>
+              {#each FILTER_BANDS as b}
+                <option value={b}>{b}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="edit-freq">Frequency (MHz)</label>
+            <input
+              id="edit-freq"
+              type="text"
+              inputmode="decimal"
+              class="input mono"
+              bind:value={editFreqMHz}
+            />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
+            <label for="edit-mode">Mode</label>
+            <select
+              id="edit-mode"
+              class="select mono"
+              value={editDraft.mode}
+              onchange={handleEditModeChange}
+            >
+              {#each FILTER_MODES as m}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="edit-rst-sent">RST sent</label>
+            <input id="edit-rst-sent" type="text" class="input mono" bind:value={editDraft.rst_sent} />
+          </div>
+
+          <div class="field">
+            <label for="edit-rst-rcvd">RST received</label>
+            <input id="edit-rst-rcvd" type="text" class="input mono" bind:value={editDraft.rst_rcvd} />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
+            <label for="edit-grid">Grid square</label>
+            <input id="edit-grid" type="text" class="input mono" bind:value={editDraft.grid} />
+          </div>
+
+          <div class="field">
+            <label for="edit-state">State</label>
+            <input id="edit-state" type="text" class="input mono" bind:value={editDraft.state} />
+          </div>
+
+          <div class="field">
+            <label for="edit-pota">POTA reference</label>
+            <input id="edit-pota" type="text" class="input mono" bind:value={editDraft.pota_ref} />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="edit-comment">Notes</label>
+          <textarea id="edit-comment" class="textarea" bind:value={editDraft.comment}></textarea>
+        </div>
+      </div>
+
+      <div class="card-footer">
+        <button type="button" class="btn" onclick={closeEditModal} disabled={editSaving}>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn-primary" disabled={editSaving}>
+          {editSaving ? 'Saving...' : 'Save changes'}
+        </button>
+      </div>
+    </form>
+  {/if}
+</dialog>
+
+<style>
+  .logbook-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .filter-bar {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.8fr) repeat(3, minmax(130px, 1fr)) auto;
+    gap: var(--space-3);
+    align-items: end;
+  }
+
+  .filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 36px;
+  }
+
+  .scope-check {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .table-flush {
+    border: none;
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
+
+  .utc-col {
+    white-space: nowrap;
+  }
+
+  .call-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .club-tag {
+    display: inline-block;
+    width: fit-content;
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--status-queued-bg);
+    color: var(--status-queued);
+    border: 1px solid color-mix(in srgb, var(--status-queued) 30%, transparent);
+    font-size: 0.6875rem;
+    font-weight: 600;
+  }
+
+  .country-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    white-space: nowrap;
+  }
+
+  .activity-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    white-space: nowrap;
+  }
+
+  .delete-trigger {
+    color: var(--status-alert);
+  }
+
+  .sb-dialog {
+    padding: 0;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-lg);
+    width: min(640px, calc(100vw - 2rem));
+    max-height: 90vh;
+    overflow: hidden;
+  }
+
+  .qsl-dialog {
+    width: min(720px, calc(100vw - 2rem));
+  }
+
+  .sb-dialog::backdrop {
+    background-color: var(--overlay-backdrop);
+  }
+
+  .dialog-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: 90vh;
+  }
+
+  .qsl-tabs-bar {
+    padding: 0 var(--space-5);
+    background-color: var(--bg-subtle);
+    border-bottom: 1px solid var(--border-default);
+  }
+
+  .qsl-tabs-bar .tabs {
+    border-bottom: none;
+  }
+
+  .tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .dot-confirmed {
+    background-color: var(--status-confirmed);
+  }
+
+  .dot-queued {
+    background-color: var(--status-queued);
+  }
+
+  .dot-sent {
+    background-color: var(--status-worked);
+  }
+
+  .qsl-image-box {
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    padding: var(--space-4);
+    background-color: var(--bg-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .qsl-image-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .file-trigger {
+    position: relative;
+    cursor: pointer;
+  }
+
+  .qsl-image-preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .qsl-image-preview img {
+    max-width: 100%;
+    max-height: 220px;
+    object-fit: contain;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-default);
+    background-color: var(--bg-surface);
+  }
+
+  .qsl-image-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .qsl-image-empty {
+    padding: var(--space-4);
+    border: 1px dashed var(--border-default);
+    border-radius: var(--radius-sm);
+    text-align: center;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+    background-color: var(--bg-surface);
+  }
+
+  @media (max-width: 1080px) {
+    .filter-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .filter-search {
+      grid-column: 1 / -1;
+    }
+
+    .filter-actions {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .filter-bar {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
