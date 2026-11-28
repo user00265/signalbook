@@ -150,6 +150,27 @@
   let syncingLoTWAction = $state(''); // 'upload' | 'download' | 'link' | ''
   let syncingProviderAction = $state(''); // '{provider}:{upload|download}' | ''
 
+  // Scheduled Exports & Sync state
+  const SCHEDULE_PROVIDERS = [
+    { value: 'lotw', label: 'ARRL LoTW' },
+    { value: 'qrz', label: 'QRZ.com Logbook' },
+    { value: 'clublog', label: 'ClubLog' },
+    { value: 'eqsl', label: 'eQSL.cc' },
+    { value: 'hrdlog', label: 'HRDlog' },
+    { value: 'hamqth', label: 'HamQTH' },
+    { value: 'dxqso', label: 'DxQSO' },
+    { value: 'potacat', label: 'POTACAT' },
+    { value: 'dcl', label: 'DARC DCL' },
+    { value: 'webadif', label: 'WebADIF / QO-100' }
+  ];
+
+  let syncSchedules = $state([]);
+  let syncSchedulesLoading = $state(false);
+  let schedProvider = $state('lotw');
+  let schedEnabled = $state(true);
+  let schedDirection = $state('upload');
+  let schedIntervalMinutes = $state(60);
+
   // LoTW Certificate Lifecycle (Callsign-scoped) state
   let lotwCerts = $state([]);
   let lotwRenewalWarning = $state('');
@@ -269,6 +290,14 @@
   $effect(() => {
     if (activeTab === 'providers' && !providersLoaded && !providersLoading) {
       loadProvidersAndCerts();
+    }
+  });
+
+  $effect(() => {
+    if (activeTab === 'providers' && selectedSyncLogbook?.id) {
+      loadSyncSchedules(selectedSyncLogbook.id);
+    } else if (!selectedSyncLogbook?.id) {
+      syncSchedules = [];
     }
   });
 
@@ -773,6 +802,88 @@
     } finally {
       syncingProviderAction = '';
     }
+  }
+
+  async function loadSyncSchedules(lbId) {
+    if (!lbId) return;
+    syncSchedulesLoading = true;
+    try {
+      const res = await api.get(`/logbooks/${encodeURIComponent(lbId)}/schedules`);
+      if (String(selectedSyncLogbook?.id) === String(lbId)) {
+        syncSchedules = Array.isArray(res?.schedules) ? res.schedules : [];
+      }
+    } catch (err) {
+      if (String(selectedSyncLogbook?.id) === String(lbId)) {
+        sectionError =
+          err instanceof ApiError
+            ? err.message
+            : 'Could not load scheduled sync rules. Try again.';
+      }
+    } finally {
+      syncSchedulesLoading = false;
+    }
+  }
+
+  function populateScheduleForm(sched) {
+    schedProvider = sched.provider || 'lotw';
+    schedEnabled = Boolean(sched.enabled);
+    schedDirection = sched.direction || 'upload';
+    schedIntervalMinutes = Number(sched.interval_minutes) || 60;
+    clearFeedback();
+  }
+
+  async function handleSaveSyncSchedule(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lbId = selectedSyncLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook before saving a sync schedule.';
+      return;
+    }
+
+    const interval = Number(schedIntervalMinutes);
+    if (!Number.isFinite(interval) || interval < 5 || interval > 10080) {
+      sectionError = 'Interval must be between 5 and 10080 minutes.';
+      return;
+    }
+
+    savingSection = 'sync-schedules';
+    try {
+      const res = await api.put(`/logbooks/${encodeURIComponent(lbId)}/schedules`, {
+        provider: schedProvider,
+        enabled: schedEnabled,
+        direction: schedDirection,
+        interval_minutes: Math.round(interval)
+      });
+      if (res?.schedule) {
+        syncSchedules = [
+          ...syncSchedules.filter((s) => s.provider !== res.schedule.provider),
+          res.schedule
+        ].sort((a, b) => a.provider.localeCompare(b.provider));
+      } else {
+        await loadSyncSchedules(lbId);
+      }
+      sectionMessage = `Saved ${providerLabel(schedProvider)} schedule for "${selectedSyncLogbook.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not save sync schedule. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  function formatIntervalMinutes(minutes) {
+    const m = Number(minutes) || 0;
+    if (m < 60) return `${m} min`;
+    if (m % 1440 === 0) {
+      const days = m / 1440;
+      return `${days} ${days === 1 ? 'day' : 'days'}`;
+    }
+    if (m % 60 === 0) {
+      const hours = m / 60;
+      return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+    }
+    return `${m} min`;
   }
 
   function providerLabel(code) {
@@ -2217,6 +2328,128 @@
                 </tbody>
               </table>
             </div>
+          {/if}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Scheduled exports & sync</h2>
+            <p class="card-subtitle">
+              Configure periodic background uploads and confirmation downloads for the selected logbook.
+            </p>
+          </div>
+          {#if selectedSyncLogbook}
+            <span class="callsign">{selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}</span>
+          {/if}
+        </div>
+
+        <div class="card-body form-grid">
+          {#if logbooksList.length === 0}
+            <p class="muted">Create a logbook before configuring scheduled sync jobs.</p>
+          {:else}
+            {#if syncSchedulesLoading}
+              <p class="muted">Loading sync schedules...</p>
+            {:else if syncSchedules.length === 0}
+              <p class="muted">No scheduled sync rules configured for this logbook yet.</p>
+            {:else}
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Provider</th>
+                      <th>Status</th>
+                      <th>Direction</th>
+                      <th>Interval</th>
+                      <th>Last run (UTC)</th>
+                      <th>Last result</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each syncSchedules as sched (sched.id || sched.provider)}
+                      <tr>
+                        <td>
+                          <strong>{providerLabel(sched.provider)}</strong>
+                          <span class="muted mono"> ({sched.provider})</span>
+                        </td>
+                        <td>
+                          <StatusBadge
+                            variant={sched.enabled ? 'confirmed' : 'unworked'}
+                            label={sched.enabled ? 'Enabled' : 'Paused'}
+                          />
+                        </td>
+                        <td class="mono">{sched.direction || 'upload'}</td>
+                        <td class="mono">{formatIntervalMinutes(sched.interval_minutes)}</td>
+                        <td class="mono">{formatIsoDate(sched.last_run_at)}</td>
+                        <td class="muted">{sched.last_result || '-'}</td>
+                        <td>
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onclick={() => populateScheduleForm(sched)}
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+
+            <form class="provider-block form-grid" onsubmit={handleSaveSyncSchedule} novalidate>
+              <h3>Save sync schedule</h3>
+              <div class="form-row">
+                <div class="field">
+                  <label for="sched-provider">Provider</label>
+                  <select id="sched-provider" class="select" bind:value={schedProvider}>
+                    {#each SCHEDULE_PROVIDERS as opt}
+                      <option value={opt.value}>{opt.label}</option>
+                    {/each}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sched-direction">Direction</label>
+                  <select id="sched-direction" class="select" bind:value={schedDirection}>
+                    <option value="upload">Upload QSOs</option>
+                    <option value="download">Download confirmations</option>
+                    <option value="both">Upload and download</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sched-interval">Interval (minutes)</label>
+                  <input
+                    id="sched-interval"
+                    type="number"
+                    min="5"
+                    max="10080"
+                    step="5"
+                    class="input mono"
+                    bind:value={schedIntervalMinutes}
+                    required
+                  />
+                  <span class="field-hint">5 to 10080 minutes (7 days).</span>
+                </div>
+              </div>
+
+              <label class="checkbox-row">
+                <input type="checkbox" bind:checked={schedEnabled} />
+                <span>Enable automatic background sync for this provider</span>
+              </label>
+
+              <div class="form-actions">
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  disabled={savingSection === 'sync-schedules'}
+                >
+                  {savingSection === 'sync-schedules' ? 'Saving...' : 'Save schedule'}
+                </button>
+              </div>
+            </form>
           {/if}
         </div>
       </section>

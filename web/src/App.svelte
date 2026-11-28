@@ -79,6 +79,8 @@
 
   let authStatus = $state('checking'); // 'checking' | 'unauthenticated' | 'authenticated'
   let needsSetup = $state(false);
+  let oidcEnabled = $state(false);
+  let oidcDisplayName = $state('Single sign-on');
   let currentUser = $state(null);
   let bootstrap = $state(null);
   let logbooks = $state([]);
@@ -306,11 +308,20 @@
       appVersion = healthResult.value.version;
     }
 
-    if (setupResult.status === 'fulfilled' && setupResult.value?.needs_setup === true) {
-      needsSetup = true;
-      authTab = 'setup';
+    if (setupResult.status === 'fulfilled') {
+      if (setupResult.value?.needs_setup === true) {
+        needsSetup = true;
+        authTab = 'setup';
+      } else {
+        needsSetup = false;
+      }
+      oidcEnabled = setupResult.value?.oidc_enabled === true;
+      if (typeof setupResult.value?.oidc_display_name === 'string' && setupResult.value.oidc_display_name.trim()) {
+        oidcDisplayName = setupResult.value.oidc_display_name.trim();
+      }
     } else {
       needsSetup = false;
+      oidcEnabled = false;
     }
 
     const ok = await loadSessionContext();
@@ -581,6 +592,15 @@
                   {authSubmitting ? 'Signing in...' : 'Sign in'}
                 </button>
               </form>
+
+              {#if oidcEnabled}
+                <div class="oidc-divider" role="separator">
+                  <span>or</span>
+                </div>
+                <a href="/api/auth/oidc/login" class="btn oidc-login-btn">
+                  Sign in with {oidcDisplayName}
+                </a>
+              {/if}
             </div>
           {:else}
             <div id="panel-setup" role="tabpanel" aria-labelledby="tab-setup">
@@ -847,3 +867,28 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .oidc-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin: var(--space-4) 0;
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+  }
+
+  .oidc-divider::before,
+  .oidc-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background-color: var(--border-muted);
+  }
+
+  .oidc-login-btn {
+    width: 100%;
+    justify-content: center;
+    text-decoration: none;
+  }
+</style>

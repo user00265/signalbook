@@ -55,6 +55,10 @@
   let exportFormat = $state('adif');
   let csvVariant = $state('spreadsheet'); // 'spreadsheet' | 'sota'
   let qslOutputFormat = $state('pdf'); // 'pdf' | 'csv'
+  let cabrilloContest = $state('');
+  let cabrilloCategoryBand = $state('ALL');
+  let cabrilloCategoryPower = $state('LOW');
+  let cabrilloCategoryMode = $state('MIXED');
   let exportScope = $state('active'); // 'active' | 'all_personal'
   let exportStartUtc = $state('');
   let exportEndUtc = $state('');
@@ -237,68 +241,70 @@
 
     exportSubmitting = true;
     try {
-      if (exportFormat !== 'cabrillo') {
-        if (!activeLogbook?.id) {
-          exportError = 'Select a logbook before exporting.';
-          return;
-        }
-        const params = new URLSearchParams();
-        if (exportStartUtc) params.set('start', toUtcIso(exportStartUtc));
-        if (exportEndUtc) params.set('end', toUtcIso(exportEndUtc));
-
-        const base = `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/export`;
-        const callPrefix = activeCallsign || 'signalbook';
-
-        if (exportFormat === 'adif') {
-          const qs = params.toString();
-          await downloadExportFile(
-            `${base}/adif${qs ? `?${qs}` : ''}`,
-            `${callPrefix}.adi`,
-            'ADIF export downloaded.'
-          );
-          return;
-        }
-        if (exportFormat === 'csv') {
-          const variant = csvVariant === 'sota' ? 'sota' : 'standard';
-          params.set('variant', variant);
-          await downloadExportFile(
-            `${base}/csv?${params.toString()}`,
-            variant === 'sota' ? `${callPrefix}-sota.csv` : `${callPrefix}.csv`,
-            variant === 'sota' ? 'SOTA CSV export downloaded.' : 'CSV export downloaded.'
-          );
-          return;
-        }
-        if (exportFormat === 'kml') {
-          const qs = params.toString();
-          await downloadExportFile(
-            `${base}/kml${qs ? `?${qs}` : ''}`,
-            `${callPrefix}.kml`,
-            'KML export downloaded.'
-          );
-          return;
-        }
-        if (exportFormat === 'qsl_labels') {
-          const fmt = qslOutputFormat === 'csv' ? 'csv' : 'pdf';
-          params.set('format', fmt);
-          await downloadExportFile(
-            `${base}/qsl-labels?${params.toString()}`,
-            `signalbook-qsl-labels.${fmt}`,
-            fmt === 'csv'
-              ? 'QSL labels CSV export downloaded.'
-              : 'QSL labels PDF export downloaded.'
-          );
-          return;
-        }
+      if (!activeLogbook?.id) {
+        exportError = 'Select a logbook before exporting.';
+        return;
       }
+      const params = new URLSearchParams();
+      if (exportStartUtc) params.set('start', toUtcIso(exportStartUtc));
+      if (exportEndUtc) params.set('end', toUtcIso(exportEndUtc));
 
-      const data = await api.post('/demo/export', {
-        format: exportFormat,
-        logbook_scope: exportScope,
-        logbook_id: exportScope === 'active' ? activeLogbook?.id || '' : '',
-        start_utc: toUtcIso(exportStartUtc),
-        end_utc: toUtcIso(exportEndUtc)
-      });
-      exportResult = data;
+      const base = `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/export`;
+      const callPrefix = activeCallsign || 'signalbook';
+
+      if (exportFormat === 'adif') {
+        const qs = params.toString();
+        await downloadExportFile(
+          `${base}/adif${qs ? `?${qs}` : ''}`,
+          `${callPrefix}.adi`,
+          'ADIF export downloaded.'
+        );
+        return;
+      }
+      if (exportFormat === 'csv') {
+        const variant = csvVariant === 'sota' ? 'sota' : 'standard';
+        params.set('variant', variant);
+        await downloadExportFile(
+          `${base}/csv?${params.toString()}`,
+          variant === 'sota' ? `${callPrefix}-sota.csv` : `${callPrefix}.csv`,
+          variant === 'sota' ? 'SOTA CSV export downloaded.' : 'CSV export downloaded.'
+        );
+        return;
+      }
+      if (exportFormat === 'kml') {
+        const qs = params.toString();
+        await downloadExportFile(
+          `${base}/kml${qs ? `?${qs}` : ''}`,
+          `${callPrefix}.kml`,
+          'KML export downloaded.'
+        );
+        return;
+      }
+      if (exportFormat === 'qsl_labels') {
+        const fmt = qslOutputFormat === 'csv' ? 'csv' : 'pdf';
+        params.set('format', fmt);
+        await downloadExportFile(
+          `${base}/qsl-labels?${params.toString()}`,
+          `signalbook-qsl-labels.${fmt}`,
+          fmt === 'csv'
+            ? 'QSL labels CSV export downloaded.'
+            : 'QSL labels PDF export downloaded.'
+        );
+        return;
+      }
+      if (exportFormat === 'cabrillo') {
+        if (cabrilloContest.trim()) params.set('contest', cabrilloContest.trim().toUpperCase());
+        if (cabrilloCategoryBand) params.set('category_band', cabrilloCategoryBand);
+        if (cabrilloCategoryPower) params.set('category_power', cabrilloCategoryPower);
+        if (cabrilloCategoryMode) params.set('category_mode', cabrilloCategoryMode);
+        const qs = params.toString();
+        await downloadExportFile(
+          `${base}/cabrillo${qs ? `?${qs}` : ''}`,
+          `${callPrefix}.cbr`,
+          'Cabrillo 3.0 log downloaded.'
+        );
+        return;
+      }
     } catch (err) {
       exportError =
         err instanceof ApiError
@@ -550,6 +556,54 @@
             <option value="pdf">PDF printable label sheet</option>
             <option value="csv">CSV mail-merge export</option>
           </select>
+        </div>
+      {:else if exportFormat === 'cabrillo'}
+        <div class="form-row">
+          <div class="field">
+            <label for="cabrillo-contest">Contest identifier</label>
+            <input
+              id="cabrillo-contest"
+              type="text"
+              class="input mono"
+              bind:value={cabrilloContest}
+              placeholder="CQ-WW-CW"
+            />
+          </div>
+          <div class="field">
+            <label for="cabrillo-band">Category band</label>
+            <select id="cabrillo-band" class="select mono" bind:value={cabrilloCategoryBand}>
+              <option value="ALL">ALL</option>
+              <option value="160M">160M</option>
+              <option value="80M">80M</option>
+              <option value="40M">40M</option>
+              <option value="20M">20M</option>
+              <option value="15M">15M</option>
+              <option value="10M">10M</option>
+              <option value="6M">6M</option>
+              <option value="2M">2M</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label for="cabrillo-power">Category power</label>
+            <select id="cabrillo-power" class="select mono" bind:value={cabrilloCategoryPower}>
+              <option value="HIGH">HIGH</option>
+              <option value="LOW">LOW</option>
+              <option value="QRP">QRP</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cabrillo-mode">Category mode</label>
+            <select id="cabrillo-mode" class="select mono" bind:value={cabrilloCategoryMode}>
+              <option value="MIXED">MIXED</option>
+              <option value="CW">CW</option>
+              <option value="SSB">SSB</option>
+              <option value="RTTY">RTTY</option>
+              <option value="DIGI">DIGI</option>
+              <option value="FM">FM</option>
+            </select>
+          </div>
         </div>
       {/if}
 
