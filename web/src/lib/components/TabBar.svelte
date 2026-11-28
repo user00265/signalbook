@@ -38,7 +38,7 @@
 </script>
 
 <div
-  class="flex items-center gap-1 overflow-x-auto border-b border-border"
+  class="flex flex-wrap items-center gap-x-1 gap-y-0.5 border-b border-border"
   role="tablist"
   aria-label={ariaLabel}
 >
@@ -52,7 +52,7 @@
       aria-selected={isActive}
       aria-controls={`panel-${tab.id}`}
       title={tab.title || undefined}
-      class="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 -mb-px border-0 border-b-2 bg-transparent cursor-pointer transition-colors {compact
+      class="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-0 border-b-2 bg-transparent cursor-pointer transition-colors {compact
         ? 'px-2.5 py-1.5 text-xs'
         : 'px-3 py-2 text-sm'} {isActive
         ? 'border-accent text-ink font-semibold'

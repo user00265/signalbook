@@ -1,12 +1,25 @@
 <script>
-  const TIER_CLASSES = {
-    recent:
-      'text-[var(--activity-recent)] bg-[var(--activity-recent-bg)] border-[color-mix(in_srgb,var(--activity-recent)_30%,transparent)]',
-    moderate:
-      'text-[var(--activity-moderate)] bg-[var(--activity-moderate-bg)] border-[color-mix(in_srgb,var(--activity-moderate)_30%,transparent)]',
-    stale:
-      'text-[var(--activity-stale)] bg-[var(--activity-stale-bg)] border-[color-mix(in_srgb,var(--activity-stale)_30%,transparent)]',
-    never: 'text-[var(--activity-never)] bg-[var(--activity-never-bg)] border-border'
+  const TIER_STYLES = {
+    fresh: {
+      bg: 'bg-[#0969DA] text-white border-[#0969DA]',
+      label: 'active within 7 days'
+    },
+    recent: {
+      bg: 'bg-gradient-to-b from-[#0969DA] to-[#D29922] text-white border-[#0969DA]/60',
+      label: 'active within 30 days'
+    },
+    aging: {
+      bg: 'bg-gradient-to-b from-[#0969DA] to-[#BC4C00] text-white border-[#BC4C00]/60',
+      label: 'active within 1 year'
+    },
+    stale: {
+      bg: 'bg-gradient-to-b from-[#0969DA] to-[#CF222E] text-white border-[#CF222E]/60',
+      label: 'over 1 year ago'
+    },
+    never: {
+      bg: 'bg-subtle text-muted border-border opacity-60',
+      label: 'never seen'
+    }
   };
 
   let {
@@ -15,63 +28,68 @@
     showDate = false
   } = $props();
 
+  let letter = $derived.by(() => {
+    const s = String(service || '').toLowerCase();
+    if (s.includes('eqsl')) return 'e';
+    if (s.includes('lotw')) return 'L';
+    return (service || '?').slice(0, 1).toUpperCase();
+  });
+
   let parsed = $derived.by(() => {
     if (!lastSeen) {
-      return { tier: 'never', isoDate: '', ageDays: null, summary: `${service}: never seen` };
+      return {
+        tier: 'never',
+        isoDate: '',
+        ageDays: null,
+        summary: `${service}: never seen`
+      };
     }
     const date = lastSeen instanceof Date ? lastSeen : new Date(lastSeen);
     if (Number.isNaN(date.getTime())) {
-      return { tier: 'never', isoDate: '', ageDays: null, summary: `${service}: never seen` };
+      return {
+        tier: 'never',
+        isoDate: '',
+        ageDays: null,
+        summary: `${service}: never seen`
+      };
     }
     const isoDate = date.toISOString().slice(0, 10);
     const diffMs = Date.now() - date.getTime();
     const ageDays = Math.max(0, Math.floor(diffMs / 86400000));
 
     let tier = 'stale';
-    let recencyLabel = 'over 180 days ago';
-    if (ageDays < 30) {
+    if (ageDays <= 7) {
+      tier = 'fresh';
+    } else if (ageDays <= 30) {
       tier = 'recent';
-      recencyLabel = 'active within 30 days';
-    } else if (ageDays <= 180) {
-      tier = 'moderate';
-      recencyLabel = 'active within 180 days';
+    } else if (ageDays <= 365) {
+      tier = 'aging';
     }
 
+    const daysText = ageDays === 1 ? '1 day ago' : `${ageDays} days ago`;
     return {
       tier,
       isoDate,
       ageDays,
-      summary: `${service} last upload ${isoDate} (${recencyLabel})`
+      summary: `${service} last upload ${isoDate} (${daysText}, ${TIER_STYLES[tier].label})`
     };
   });
 </script>
 
 <span
-  class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border text-xs font-semibold leading-tight whitespace-nowrap {TIER_CLASSES[parsed.tier]}"
+  class="inline-flex items-center gap-1.5 whitespace-nowrap"
   title={parsed.summary}
   aria-label={parsed.summary}
 >
-  {#if parsed.tier === 'recent'}
-    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-      <circle cx="6" cy="6" r="4.5" fill="currentColor" />
-    </svg>
-  {:else if parsed.tier === 'moderate'}
-    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-      <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="currentColor" />
-    </svg>
-  {:else if parsed.tier === 'stale'}
-    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-      <polygon points="6,1.5 10.8,10 1.2,10" fill="currentColor" />
-    </svg>
-  {:else}
-    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-      <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
-    </svg>
-  {/if}
-  <span>{service}</span>
-  {#if showDate && parsed.isoDate}
-    <span class="font-normal font-mono tabular-nums">{parsed.isoDate}</span>
-  {:else if showDate}
-    <span class="font-normal">Never</span>
+  <span
+    class="inline-flex items-center justify-center w-5 h-5 rounded-[4px] border text-[11px] font-bold font-mono leading-none select-none shadow-2xs {TIER_STYLES[parsed.tier].bg}"
+    aria-hidden="true"
+  >
+    {letter}
+  </span>
+  {#if showDate}
+    <span class="text-xs font-mono tabular-nums text-muted">
+      {parsed.isoDate || 'Never'}
+    </span>
   {/if}
 </span>
