@@ -30,6 +30,7 @@ import (
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/db"
 	"github.com/user00265/signalbook/internal/store/migrate"
@@ -66,6 +67,7 @@ type App struct {
 	Keyring    *crypto.Keyring
 	Blobs      blobstore.Store
 	QSOs       *qso.Service
+	RefData    *refdata.Service
 	Leases     lease.Store
 	Sessions   session.Store
 	Queue      queue.Queue
@@ -184,6 +186,12 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		UserAgent: "signalbook/" + Version,
 	}, logger)
 
+	refDataSvc := refdata.NewService(gormDB, a.HTTPClient, a.Leases, refdata.Config{
+		ClubLogAPIKey: cfg.ClubLogAPIKey,
+		InstanceID:    instanceID,
+	}, logger)
+	a.RefData = refDataSvc
+
 	hostname, _ := os.Hostname()
 	rt, err := worker.NewRuntime(a.Queue, a.Leases, worker.Options{
 		InstanceID:        instanceID,
@@ -196,6 +204,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: initialize worker runtime: %w", err)
 	}
 	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
+	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	a.Worker = rt
 
 	router, err := web.NewRouter(web.Deps{
@@ -204,6 +213,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		Keyring:    a.Keyring,
 		Blobs:      a.Blobs,
 		QSOs:       qsoSvc,
+		RefData:    refDataSvc,
 		Sessions:   a.Sessions,
 		Leases:     a.Leases,
 		Queue:      a.Queue,

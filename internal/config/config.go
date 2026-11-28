@@ -19,14 +19,15 @@ const (
 
 // Config holds the runtime configuration for both frontend and worker roles.
 type Config struct {
-	Server     ServerConfig     `yaml:"server"`
-	Database   DatabaseConfig   `yaml:"database"`
-	Redis      RedisConfig      `yaml:"redis"`
-	Encryption EncryptionConfig `yaml:"encryption"`
-	Storage    StorageConfig    `yaml:"storage"`
-	Proxy      ProxyConfig      `yaml:"proxy"`
-	Worker     WorkerConfig     `yaml:"worker"`
-	Log        LogConfig        `yaml:"log"`
+	Server        ServerConfig     `yaml:"server"`
+	Database      DatabaseConfig   `yaml:"database"`
+	Redis         RedisConfig      `yaml:"redis"`
+	Encryption    EncryptionConfig `yaml:"encryption"`
+	Storage       StorageConfig    `yaml:"storage"`
+	Proxy         ProxyConfig      `yaml:"proxy"`
+	Worker        WorkerConfig     `yaml:"worker"`
+	Log           LogConfig        `yaml:"log"`
+	ClubLogAPIKey string           `yaml:"clublog_api_key"`
 }
 
 // ServerConfig configures the HTTP server for the frontend role.
@@ -319,6 +320,8 @@ func applyEnv(cfg *Config) error {
 
 	envString("SIGNALBOOK_LOG_LEVEL", &cfg.Log.Level)
 	envString("SIGNALBOOK_LOG_FORMAT", &cfg.Log.Format)
+
+	envString("SIGNALBOOK_CLUBLOG_API_KEY", &cfg.ClubLogAPIKey)
 
 	return nil
 }
