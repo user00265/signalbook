@@ -27,6 +27,7 @@ import (
 	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/lotw"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/radio"
@@ -68,6 +69,7 @@ type App struct {
 	Blobs      blobstore.Store
 	QSOs       *qso.Service
 	RefData    *refdata.Service
+	LoTW       *lotw.Service
 	Leases     lease.Store
 	Sessions   session.Store
 	Queue      queue.Queue
@@ -192,6 +194,9 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}, logger)
 	a.RefData = refDataSvc
 
+	lotwSvc := lotw.NewService(gormDB, a.HTTPClient, refDataSvc, qsoSvc, Version, logger)
+	a.LoTW = lotwSvc
+
 	hostname, _ := os.Hostname()
 	rt, err := worker.NewRuntime(a.Queue, a.Leases, worker.Options{
 		InstanceID:        instanceID,
@@ -205,6 +210,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}
 	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
+	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
 	a.Worker = rt
 
 	router, err := web.NewRouter(web.Deps{
@@ -214,6 +220,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		Blobs:      a.Blobs,
 		QSOs:       qsoSvc,
 		RefData:    refDataSvc,
+		LoTW:       lotwSvc,
 		Sessions:   a.Sessions,
 		Leases:     a.Leases,
 		Queue:      a.Queue,
