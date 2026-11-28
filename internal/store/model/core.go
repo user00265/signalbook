@@ -71,12 +71,12 @@ func (Lease) TableName() string {
 
 // InstanceHeartbeat records liveness metadata for a frontend or worker replica.
 type InstanceHeartbeat struct {
-	InstanceID string    `gorm:"type:varchar(64);primaryKey"`
-	Role       string    `gorm:"type:varchar(32);not null;index"`
-	Version    string    `gorm:"type:varchar(64);not null"`
-	Hostname   string    `gorm:"type:varchar(255)"`
-	LastSeenAt time.Time `gorm:"not null;index"`
-	ExpiresAt  time.Time `gorm:"not null;index"`
+	InstanceID string    `gorm:"type:varchar(64);primaryKey" json:"instance_id"`
+	Role       string    `gorm:"type:varchar(32);not null;index" json:"role"`
+	Version    string    `gorm:"type:varchar(64);not null" json:"version"`
+	Hostname   string    `gorm:"type:varchar(255)" json:"hostname"`
+	LastSeenAt time.Time `gorm:"not null;index" json:"last_seen_at"`
+	ExpiresAt  time.Time `gorm:"not null;index" json:"expires_at"`
 }
 
 // TableName returns the database table name for InstanceHeartbeat.

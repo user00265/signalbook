@@ -160,28 +160,28 @@ type v0002QSO struct {
 	QSLRcvdDate         *time.Time `gorm:""`
 	QSLMsgSent          string     `gorm:"type:text"`
 	QSLMsgRcvd          string     `gorm:"type:text"`
-	LoTWQSLSent         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	LoTWQSLRcvd         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	LoTWQSLSentDate     *time.Time `gorm:""`
-	LoTWQSLRcvdDate     *time.Time `gorm:""`
-	EQSLQSLSent         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	EQSLQSLRcvd         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	EQSLQSLSentDate     *time.Time `gorm:""`
-	EQSLQSLRcvdDate     *time.Time `gorm:""`
-	QRZUploadStatus     string     `gorm:"type:varchar(4);not null;default:'N'"`
-	QRZUploadDate       *time.Time `gorm:""`
-	QRZQSLRcvd          string     `gorm:"type:varchar(4);not null;default:'N'"`
-	QRZQSLRcvdDate      *time.Time `gorm:""`
-	ClubLogUploadStatus string     `gorm:"type:varchar(4);not null;default:'N'"`
-	ClubLogUploadDate   *time.Time `gorm:""`
-	ClubLogQSLRcvd      string     `gorm:"type:varchar(4);not null;default:'N'"`
-	ClubLogQSLRcvdDate  *time.Time `gorm:""`
-	HRDLogUploadStatus  string     `gorm:"type:varchar(4);not null;default:'N'"`
-	HRDLogUploadDate    *time.Time `gorm:""`
-	DCLQSLSent          string     `gorm:"type:varchar(4);not null;default:'N'"`
-	DCLQSLRcvd          string     `gorm:"type:varchar(4);not null;default:'N'"`
-	DCLQSLSentDate      *time.Time `gorm:""`
-	DCLQSLRcvdDate      *time.Time `gorm:""`
+	LoTWQSLSent         string     `gorm:"column:lotw_qsl_sent;type:varchar(4);not null;default:'N'"`
+	LoTWQSLRcvd         string     `gorm:"column:lotw_qsl_rcvd;type:varchar(4);not null;default:'N'"`
+	LoTWQSLSentDate     *time.Time `gorm:"column:lotw_qsl_sent_date"`
+	LoTWQSLRcvdDate     *time.Time `gorm:"column:lotw_qsl_rcvd_date"`
+	EQSLQSLSent         string     `gorm:"column:eqsl_qsl_sent;type:varchar(4);not null;default:'N'"`
+	EQSLQSLRcvd         string     `gorm:"column:eqsl_qsl_rcvd;type:varchar(4);not null;default:'N'"`
+	EQSLQSLSentDate     *time.Time `gorm:"column:eqsl_qsl_sent_date"`
+	EQSLQSLRcvdDate     *time.Time `gorm:"column:eqsl_qsl_rcvd_date"`
+	QRZUploadStatus     string     `gorm:"column:qrz_upload_status;type:varchar(4);not null;default:'N'"`
+	QRZUploadDate       *time.Time `gorm:"column:qrz_upload_date"`
+	QRZQSLRcvd          string     `gorm:"column:qrz_qsl_rcvd;type:varchar(4);not null;default:'N'"`
+	QRZQSLRcvdDate      *time.Time `gorm:"column:qrz_qsl_rcvd_date"`
+	ClubLogUploadStatus string     `gorm:"column:clublog_upload_status;type:varchar(4);not null;default:'N'"`
+	ClubLogUploadDate   *time.Time `gorm:"column:clublog_upload_date"`
+	ClubLogQSLRcvd      string     `gorm:"column:clublog_qsl_rcvd;type:varchar(4);not null;default:'N'"`
+	ClubLogQSLRcvdDate  *time.Time `gorm:"column:clublog_qsl_rcvd_date"`
+	HRDLogUploadStatus  string     `gorm:"column:hrdlog_upload_status;type:varchar(4);not null;default:'N'"`
+	HRDLogUploadDate    *time.Time `gorm:"column:hrdlog_upload_date"`
+	DCLQSLSent          string     `gorm:"column:dcl_qsl_sent;type:varchar(4);not null;default:'N'"`
+	DCLQSLRcvd          string     `gorm:"column:dcl_qsl_rcvd;type:varchar(4);not null;default:'N'"`
+	DCLQSLSentDate      *time.Time `gorm:"column:dcl_qsl_sent_date"`
+	DCLQSLRcvdDate      *time.Time `gorm:"column:dcl_qsl_rcvd_date"`
 	ExtraADIF           string     `gorm:"type:text"`
 	CreatedAt           time.Time  `gorm:"not null"`
 	UpdatedAt           time.Time  `gorm:"not null"`

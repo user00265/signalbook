@@ -435,9 +435,10 @@ func (s *Service) applyConfirmation(
 	windowEnd := qsoTime.Add(dedupeWindow)
 
 	q := s.db.WithContext(ctx).
+		Where(map[string]any{"call": call}).
 		Where(
-			"logbook_id = ? AND call = ? AND band = ? AND main_mode = ? AND qso_start >= ? AND qso_start <= ?",
-			logbookID, call, band, mainMode, windowStart, windowEnd,
+			"logbook_id = ? AND band = ? AND main_mode = ? AND qso_start >= ? AND qso_start <= ?",
+			logbookID, band, mainMode, windowStart, windowEnd,
 		)
 	if stationCall != "" {
 		q = q.Where("station_callsign = ?", stationCall)

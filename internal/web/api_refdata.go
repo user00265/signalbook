@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	qsoConfirmedSQL        = "(qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR club_log_qsl_rcvd = 'Y' OR dcl_qsl_rcvd = 'Y')"
+	qsoConfirmedSQL        = "(qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR clublog_qsl_rcvd = 'Y' OR dcl_qsl_rcvd = 'Y')"
 	dashboardRecentQSOLim  = 10
 	feedKeyDXpeditions     = "dxpeditions"
 	feedKeyContestCalendar = "contest_calendar"

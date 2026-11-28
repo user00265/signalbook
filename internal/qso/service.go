@@ -213,7 +213,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + strings.ToUpper(search) + "%"
 		query = query.Where(
-			"UPPER(call) LIKE ? OR UPPER(name) LIKE ? OR UPPER(qth) LIKE ? OR UPPER(grid) LIKE ? OR UPPER(comment) LIKE ?",
+			"UPPER(qsos.call) LIKE ? OR UPPER(name) LIKE ? OR UPPER(qth) LIKE ? OR UPPER(grid) LIKE ? OR UPPER(comment) LIKE ?",
 			pattern, pattern, pattern, pattern, pattern,
 		)
 	}
@@ -225,7 +225,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 	}
 	if filter.QSLConfirmed {
 		query = query.Where(
-			"qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR club_log_qsl_rcvd = 'Y' OR dcl_qsl_rcvd = 'Y'",
+			"qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR clublog_qsl_rcvd = 'Y' OR dcl_qsl_rcvd = 'Y'",
 		)
 	}
 	if filter.CursorTime != nil && filter.CursorID != "" {
@@ -300,9 +300,10 @@ func (s *Service) findDuplicate(ctx context.Context, q model.QSO) (model.QSO, bo
 	windowEnd := q.QSOStart.Add(dedupeWindow)
 
 	query := s.db.WithContext(ctx).
+		Where(map[string]any{"call": q.Call}).
 		Where(
-			"logbook_id = ? AND call = ? AND station_callsign = ? AND band = ? AND main_mode = ? AND qso_start >= ? AND qso_start <= ?",
-			q.LogbookID, q.Call, q.StationCallsign, q.Band, q.MainMode, windowStart, windowEnd,
+			"logbook_id = ? AND station_callsign = ? AND band = ? AND main_mode = ? AND qso_start >= ? AND qso_start <= ?",
+			q.LogbookID, q.StationCallsign, q.Band, q.MainMode, windowStart, windowEnd,
 		)
 	if q.PropMode == "SAT" {
 		query = query.Where("prop_mode = ? AND sat_name = ?", q.PropMode, q.SatName)
