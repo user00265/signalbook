@@ -22,6 +22,7 @@ import (
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/callbook"
 	"github.com/user00265/signalbook/internal/config"
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/httpx"
@@ -36,6 +37,7 @@ import (
 	"github.com/user00265/signalbook/internal/store/db"
 	"github.com/user00265/signalbook/internal/store/migrate"
 	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/syncer"
 	"github.com/user00265/signalbook/internal/web"
 	"github.com/user00265/signalbook/internal/worker"
 )
@@ -70,6 +72,8 @@ type App struct {
 	QSOs       *qso.Service
 	RefData    *refdata.Service
 	LoTW       *lotw.Service
+	Callbook   *callbook.Service
+	Syncer     *syncer.Service
 	Leases     lease.Store
 	Sessions   session.Store
 	Queue      queue.Queue
@@ -186,6 +190,22 @@ func New(ctx context.Context, opts Options) (*App, error) {
 
 	a.HTTPClient = httpx.NewClient(httpx.Options{
 		UserAgent: "signalbook/" + Version,
+		HostLimits: map[string]httpx.HostLimit{
+			"clublog.org":      {RequestsPerSecond: 0.5, Burst: 2},
+			"cdn.clublog.org":  {RequestsPerSecond: 0.5, Burst: 2},
+			"logbook.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
+			"xmldata.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
+			"api.qrz.ru":       {RequestsPerSecond: 1, Burst: 3},
+			"www.eqsl.cc":      {RequestsPerSecond: 1, Burst: 3},
+			"robot.hrdlog.net": {RequestsPerSecond: 1, Burst: 3},
+			"www.hamqth.com":   {RequestsPerSecond: 1, Burst: 3},
+			"lotw.arrl.org":    {RequestsPerSecond: 1, Burst: 3},
+			"callook.info":     {RequestsPerSecond: 2, Burst: 5},
+			"dxqso.org":        {RequestsPerSecond: 1, Burst: 3},
+			"api.potacat.com":  {RequestsPerSecond: 1, Burst: 3},
+			"dcl.darc.de":      {RequestsPerSecond: 1, Burst: 3},
+			"qo100dx.club":     {RequestsPerSecond: 1, Burst: 3},
+		},
 	}, logger)
 
 	refDataSvc := refdata.NewService(gormDB, a.HTTPClient, a.Leases, refdata.Config{
@@ -196,6 +216,12 @@ func New(ctx context.Context, opts Options) (*App, error) {
 
 	lotwSvc := lotw.NewService(gormDB, a.HTTPClient, refDataSvc, qsoSvc, Version, logger)
 	a.LoTW = lotwSvc
+
+	callbookSvc := callbook.NewService(gormDB, a.HTTPClient, logger)
+	a.Callbook = callbookSvc
+
+	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, cfg.ClubLogAPIKey, Version, logger)
+	a.Syncer = syncerSvc
 
 	hostname, _ := os.Hostname()
 	rt, err := worker.NewRuntime(a.Queue, a.Leases, worker.Options{
@@ -211,6 +237,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
+	worker.RegisterSyncTasks(rt, syncerSvc, logger)
 	a.Worker = rt
 
 	router, err := web.NewRouter(web.Deps{
@@ -221,6 +248,8 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		QSOs:       qsoSvc,
 		RefData:    refDataSvc,
 		LoTW:       lotwSvc,
+		Callbook:   callbookSvc,
+		Syncer:     syncerSvc,
 		Sessions:   a.Sessions,
 		Leases:     a.Leases,
 		Queue:      a.Queue,
