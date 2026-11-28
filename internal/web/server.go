@@ -57,6 +57,7 @@ type Deps struct {
 	Callbook   *callbook.Service
 	Syncer     *syncer.Service
 	Analysis   *analysis.Service
+	OIDC       *auth.OIDCClient
 	Sessions   session.Store
 	Leases     lease.Store
 	Queue      queue.Queue
@@ -129,7 +130,8 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
 		api.Post("/auth/register", s.handleRegister)
-		api.Get("/auth/callback", s.handleNotImplemented)
+		api.Get("/auth/oidc/login", s.handleOIDCLogin)
+		api.Get("/auth/callback", s.handleOIDCCallback)
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
@@ -181,6 +183,9 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/logbooks/{id}/export/csv", s.handleExportCSV)
 			authed.Get("/logbooks/{id}/export/kml", s.handleExportKML)
 			authed.Get("/logbooks/{id}/export/qsl-labels", s.handleExportQSLLabels)
+			authed.Get("/logbooks/{id}/export/cabrillo", s.handleExportCabrillo)
+			authed.Get("/logbooks/{id}/schedules", s.handleListSyncSchedules)
+			authed.Put("/logbooks/{id}/schedules", s.handleUpsertSyncSchedule)
 
 			authed.Get("/map", s.handleMap)
 			authed.Get("/stats", s.handleStats)
@@ -224,10 +229,6 @@ func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":  "ok",
 		"version": s.deps.Version,
 	})
-}
-
-func (s *server) handleNotImplemented(w http.ResponseWriter, _ *http.Request) {
-	writeError(w, http.StatusNotImplemented, "not implemented yet")
 }
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {

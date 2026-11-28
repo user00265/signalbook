@@ -72,10 +72,21 @@ func toUserProfile(u model.User) userProfileResponse {
 }
 
 func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	oidcEnabled := s.deps.Config != nil && s.deps.Config.OIDC.Enabled && s.deps.OIDC != nil
+	oidcDisplayName := ""
+	if oidcEnabled {
+		oidcDisplayName = strings.TrimSpace(s.deps.Config.OIDC.DisplayName)
+		if oidcDisplayName == "" {
+			oidcDisplayName = "Single sign-on"
+		}
+	}
+
 	if s.deps.DB == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"needs_setup": false,
-			"demo_mode":   true,
+			"needs_setup":       false,
+			"demo_mode":         true,
+			"oidc_enabled":      oidcEnabled,
+			"oidc_display_name": oidcDisplayName,
 		})
 		return
 	}
@@ -87,7 +98,11 @@ func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"needs_setup": count == 0})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"needs_setup":       count == 0,
+		"oidc_enabled":      oidcEnabled,
+		"oidc_display_name": oidcDisplayName,
+	})
 }
 
 func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {

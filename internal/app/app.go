@@ -76,6 +76,7 @@ type App struct {
 	Callbook   *callbook.Service
 	Syncer     *syncer.Service
 	Analysis   *analysis.Service
+	OIDC       *auth.OIDCClient
 	Leases     lease.Store
 	Sessions   session.Store
 	Queue      queue.Queue
@@ -138,6 +139,26 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		a.Keyring = kr
 	}
 
+	a.HTTPClient = httpx.NewClient(httpx.Options{
+		UserAgent: "signalbook/" + Version,
+		HostLimits: map[string]httpx.HostLimit{
+			"clublog.org":      {RequestsPerSecond: 0.5, Burst: 2},
+			"cdn.clublog.org":  {RequestsPerSecond: 0.5, Burst: 2},
+			"logbook.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
+			"xmldata.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
+			"api.qrz.ru":       {RequestsPerSecond: 1, Burst: 3},
+			"www.eqsl.cc":      {RequestsPerSecond: 1, Burst: 3},
+			"robot.hrdlog.net": {RequestsPerSecond: 1, Burst: 3},
+			"www.hamqth.com":   {RequestsPerSecond: 1, Burst: 3},
+			"lotw.arrl.org":    {RequestsPerSecond: 1, Burst: 3},
+			"callook.info":     {RequestsPerSecond: 2, Burst: 5},
+			"dxqso.org":        {RequestsPerSecond: 1, Burst: 3},
+			"api.potacat.com":  {RequestsPerSecond: 1, Burst: 3},
+			"dcl.darc.de":      {RequestsPerSecond: 1, Burst: 3},
+			"qo100dx.club":     {RequestsPerSecond: 1, Burst: 3},
+		},
+	}, logger)
+
 	switch cfg.Storage.Backend {
 	case "fs":
 		fsStore, err := blobstore.NewFS(cfg.Storage.UploadsDir, cfg.Storage.ExportsDir)
@@ -147,6 +168,20 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		a.Blobs = fsStore
 	case "db":
 		a.Blobs = blobstore.NewDB(gormDB)
+	case "s3":
+		s3Store, err := blobstore.NewS3(blobstore.S3Config{
+			Endpoint:        cfg.Storage.S3.Endpoint,
+			Region:          cfg.Storage.S3.Region,
+			Bucket:          cfg.Storage.S3.Bucket,
+			AccessKeyID:     cfg.Storage.S3.AccessKeyID,
+			SecretAccessKey: cfg.Storage.S3.SecretAccessKey,
+			Prefix:          cfg.Storage.S3.Prefix,
+			ForcePathStyle:  cfg.Storage.S3.ForcePathStyle,
+		}, a.HTTPClient)
+		if err != nil {
+			return nil, fmt.Errorf("app: initialize s3 blobstore: %w", err)
+		}
+		a.Blobs = s3Store
 	default:
 		return nil, fmt.Errorf("app: unsupported storage backend %q", cfg.Storage.Backend)
 	}
@@ -190,25 +225,15 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	qsoSvc := qso.NewService(gormDB)
 	a.QSOs = qsoSvc
 
-	a.HTTPClient = httpx.NewClient(httpx.Options{
-		UserAgent: "signalbook/" + Version,
-		HostLimits: map[string]httpx.HostLimit{
-			"clublog.org":      {RequestsPerSecond: 0.5, Burst: 2},
-			"cdn.clublog.org":  {RequestsPerSecond: 0.5, Burst: 2},
-			"logbook.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
-			"xmldata.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
-			"api.qrz.ru":       {RequestsPerSecond: 1, Burst: 3},
-			"www.eqsl.cc":      {RequestsPerSecond: 1, Burst: 3},
-			"robot.hrdlog.net": {RequestsPerSecond: 1, Burst: 3},
-			"www.hamqth.com":   {RequestsPerSecond: 1, Burst: 3},
-			"lotw.arrl.org":    {RequestsPerSecond: 1, Burst: 3},
-			"callook.info":     {RequestsPerSecond: 2, Burst: 5},
-			"dxqso.org":        {RequestsPerSecond: 1, Burst: 3},
-			"api.potacat.com":  {RequestsPerSecond: 1, Burst: 3},
-			"dcl.darc.de":      {RequestsPerSecond: 1, Burst: 3},
-			"qo100dx.club":     {RequestsPerSecond: 1, Burst: 3},
-		},
-	}, logger)
+	if cfg.OIDC.Enabled {
+		a.OIDC = auth.NewOIDCClient(auth.OIDCOptions{
+			IssuerURL:    cfg.OIDC.IssuerURL,
+			ClientID:     cfg.OIDC.ClientID,
+			ClientSecret: cfg.OIDC.ClientSecret,
+			RedirectURL:  cfg.OIDC.RedirectURL,
+			Scopes:       cfg.OIDC.Scopes,
+		}, a.HTTPClient)
+	}
 
 	refDataSvc := refdata.NewService(gormDB, a.HTTPClient, a.Leases, refdata.Config{
 		ClubLogAPIKey: cfg.ClubLogAPIKey,
@@ -243,6 +268,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
 	worker.RegisterSyncTasks(rt, syncerSvc, logger)
+	worker.RegisterScheduledSyncTask(rt, gormDB, a.Queue, logger)
 	a.Worker = rt
 
 	router, err := web.NewRouter(web.Deps{
@@ -256,6 +282,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		Callbook:   callbookSvc,
 		Syncer:     syncerSvc,
 		Analysis:   analysisSvc,
+		OIDC:       a.OIDC,
 		Sessions:   a.Sessions,
 		Leases:     a.Leases,
 		Queue:      a.Queue,
