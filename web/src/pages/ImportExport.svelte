@@ -4,7 +4,9 @@
 
   let {
     activeLogbook = null,
-    stationLocations = []
+    stationLocations = [],
+    initialTab = 'adif',
+    navigationNonce = 0
   } = $props();
 
   const EXPORT_FORMATS = [
@@ -37,6 +39,13 @@
 
   let importTab = $state('adif'); // 'adif' | 'simplefle'
   let selectedLocationId = $state('');
+
+  $effect(() => {
+    const _n = navigationNonce;
+    if (initialTab === 'adif' || initialTab === 'simplefle') {
+      importTab = initialTab;
+    }
+  });
 
   // ADIF import state
   let adifFile = $state(null);

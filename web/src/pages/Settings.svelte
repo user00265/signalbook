@@ -5,7 +5,9 @@
   let {
     bootstrap = null,
     activeLogbook = null,
-    onRefresh = null
+    onRefresh = null,
+    initialTab = 'profile',
+    navigationNonce = 0
   } = $props();
 
   const TIMEZONES = [
@@ -30,6 +32,13 @@
   };
 
   let activeTab = $state('profile'); // 'profile' | 'api-keys' | 'logbooks' | 'locations' | 'providers'
+
+  $effect(() => {
+    const _n = navigationNonce;
+    if (['profile', 'api-keys', 'logbooks', 'locations', 'providers'].includes(initialTab)) {
+      activeTab = initialTab;
+    }
+  });
 
   // Section feedback
   let savingSection = $state('');

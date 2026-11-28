@@ -6,7 +6,9 @@
 
   let {
     activeLogbook = null,
-    personalScope = $bindable(false)
+    personalScope = $bindable(false),
+    initialProgram = 'DXCC',
+    navigationNonce = 0
   } = $props();
 
   const AWARD_ORDER = [
@@ -26,6 +28,13 @@
   let activeAwardCode = $state('DXCC');
   let matrixQuery = $state('');
   let matrixFilter = $state('all'); // 'all' | 'confirmed' | 'worked_only'
+
+  $effect(() => {
+    const _n = navigationNonce;
+    if (initialProgram && AWARD_ORDER.includes(initialProgram)) {
+      activeAwardCode = initialProgram;
+    }
+  });
 
   async function loadAwards(signal) {
     loading = true;

@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@source "./";
+
+@theme {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-border: var(--border-default);
+  --color-ink: var(--text-primary);
+  --color-muted: var(--text-secondary);
+  --color-confirmed: var(--status-confirmed);
+  --color-worked: var(--status-worked);
+  --color-queued: var(--status-queued);
+  --color-alert: var(--status-alert);
+  --font-sans: 'Atkinson Hyperlegible Next Variable', 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Atkinson Hyperlegible Mono Variable', 'Atkinson Hyperlegible Mono', ui-monospace, SFMono-Regular, monospace;
+}

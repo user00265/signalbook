@@ -21,6 +21,8 @@ doctor:
         internal/webui/assets/static/app.js
         internal/store/migrate/migrate.go
         web/package.json
+        web/src/tailwind.in.css
+        web/src/styles/tailwind.css
         local/compose.yaml
     )
     if ignored=$(git check-ignore -- "${paths[@]}" 2>&1); then
@@ -50,4 +52,5 @@ dev:
 
 # Build frontend assets
 web:
+    tailwindcss -i web/src/tailwind.in.css -o web/src/styles/tailwind.css --minify
     pnpm --dir web build

@@ -1,80 +1,30 @@
 <script>
   import { api } from '../lib/api.js';
+  import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
 
-  let { activeLogbook = null } = $props();
+  const DEFAULT_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const DEFAULT_ATTRIBUTION = '© OpenStreetMap contributors';
 
-  const MAP_WIDTH = 1000;
-  const MAP_HEIGHT = 500;
-
-  // Simplified equirectangular continent outlines (lon, lat pairs) for clear geographic orientation.
-  const LANDMASSES = [
-    // North America
-    [
-      [-168, 66], [-162, 70], [-140, 70], [-125, 71], [-95, 72], [-80, 64],
-      [-64, 60], [-55, 52], [-66, 44], [-75, 36], [-81, 25], [-88, 21],
-      [-83, 10], [-78, 8], [-85, 11], [-92, 15], [-105, 20], [-115, 32],
-      [-124, 42], [-130, 54], [-148, 60], [-162, 58], [-168, 66]
-    ],
-    // Greenland
-    [
-      [-52, 60], [-42, 60], [-20, 70], [-18, 81], [-45, 83], [-60, 76], [-52, 60]
-    ],
-    // South America
-    [
-      [-78, 9], [-62, 10], [-50, 1], [-35, -6], [-39, -18], [-48, -28],
-      [-58, -38], [-66, -54], [-74, -52], [-72, -36], [-70, -18], [-81, -5], [-78, 9]
-    ],
-    // Europe
-    [
-      [-9, 37], [0, 38], [5, 43], [16, 40], [26, 40], [30, 46], [42, 46],
-      [48, 56], [42, 66], [28, 70], [10, 68], [5, 60], [8, 54], [2, 51],
-      [-5, 48], [-9, 43], [-9, 37]
-    ],
-    // Great Britain & Ireland
-    [
-      [-6, 50], [2, 51], [1, 55], [-4, 58], [-7, 55], [-6, 50]
-    ],
-    // Africa
-    [
-      [-17, 15], [-10, 35], [10, 37], [32, 31], [43, 12], [51, 12],
-      [41, -2], [35, -24], [20, -35], [14, -22], [10, -4], [8, 4],
-      [-8, 5], [-17, 15]
-    ],
-    // Asia
-    [
-      [28, 41], [42, 42], [52, 46], [62, 68], [104, 74], [142, 72],
-      [172, 66], [162, 56], [142, 52], [130, 42], [122, 32], [110, 20],
-      [102, 10], [96, 16], [88, 22], [77, 8], [68, 24], [56, 26],
-      [44, 13], [35, 31], [28, 41]
-    ],
-    // Japan
-    [
-      [130, 32], [136, 35], [141, 38], [145, 44], [140, 42], [134, 36], [130, 32]
-    ],
-    // Australia
-    [
-      [114, -22], [130, -12], [142, -11], [153, -26], [150, -37],
-      [138, -36], [115, -34], [114, -22]
-    ],
-    // New Zealand
-    [
-      [167, -46], [174, -41], [178, -37], [173, -35], [171, -42], [167, -46]
-    ]
-  ];
-
-  const REGION_VIEWS = [
-    { id: 'world', label: 'World', viewBox: '0 0 1000 500' },
-    { id: 'na', label: 'North America', viewBox: '85 45 310 195' },
-    { id: 'eu', label: 'Europe', viewBox: '455 45 190 140' },
-    { id: 'apac', label: 'Asia & Pacific', viewBox: '695 100 295 275' }
-  ];
+  let {
+    activeLogbook = null,
+    tileUrl: configTileUrl = '',
+    attribution: configAttribution = '',
+    initialMode = 'qso',
+    navigationNonce = 0
+  } = $props();
 
   let viewMode = $state('qso'); // 'qso' | 'grid'
+
+  $effect(() => {
+    const _n = navigationNonce;
+    if (initialMode === 'qso' || initialMode === 'grid') {
+      viewMode = initialMode;
+    }
+  });
   let bandFilter = $state('all');
   let statusFilter = $state('all');
-  let regionId = $state('world');
 
   let loading = $state(true);
   let error = $state('');
@@ -82,22 +32,6 @@
 
   let selectedPathCall = $state('');
   let selectedGridCode = $state('');
-
-  function project(lat, lon) {
-    return {
-      x: ((lon + 180) / 360) * MAP_WIDTH,
-      y: ((90 - lat) / 180) * MAP_HEIGHT
-    };
-  }
-
-  function polygonPoints(coords) {
-    return coords
-      .map(([lon, lat]) => {
-        const pt = project(lat, lon);
-        return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
-      })
-      .join(' ');
-  }
 
   function toRad(deg) {
     return (deg * Math.PI) / 180;
@@ -128,103 +62,21 @@
     return Math.round((toDeg(Math.atan2(y, x)) + 360) % 360);
   }
 
-  // Computes great-circle segments split cleanly across the +/-180 deg antimeridian.
-  function greatCircleSegments(lat1, lon1, lat2, lon2, steps = 48) {
-    const p1 = toRad(lat1);
-    const l1 = toRad(lon1);
-    const p2 = toRad(lat2);
-    const l2 = toRad(lon2);
-
-    const x1 = Math.cos(p1) * Math.cos(l1);
-    const y1 = Math.cos(p1) * Math.sin(l1);
-    const z1 = Math.sin(p1);
-
-    const x2 = Math.cos(p2) * Math.cos(l2);
-    const y2 = Math.cos(p2) * Math.sin(l2);
-    const z2 = Math.sin(p2);
-
-    const dot = Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2));
-    const omega = Math.acos(dot);
-
-    const raw = [];
-    for (let i = 0; i <= steps; i += 1) {
-      const f = i / steps;
-      let x;
-      let y;
-      let z;
-      if (omega < 1e-6) {
-        x = x1;
-        y = y1;
-        z = z1;
-      } else {
-        const sinO = Math.sin(omega);
-        const a = Math.sin((1 - f) * omega) / sinO;
-        const b = Math.sin(f * omega) / sinO;
-        x = a * x1 + b * x2;
-        y = a * y1 + b * y2;
-        z = a * z1 + b * z2;
-      }
-      const lat = toDeg(Math.atan2(z, Math.sqrt(x * x + y * y)));
-      const lon = toDeg(Math.atan2(y, x));
-      raw.push({ lat, lon, ...project(lat, lon) });
-    }
-
-    const segments = [];
-    let current = [];
-    for (let i = 0; i < raw.length; i += 1) {
-      const pt = raw[i];
-      if (i > 0 && Math.abs(pt.lon - raw[i - 1].lon) > 180) {
-        if (current.length > 1) {
-          segments.push(current);
-        }
-        current = [pt];
-      } else {
-        current.push(pt);
-      }
-    }
-    if (current.length > 1) {
-      segments.push(current);
-    }
-
-    return segments.map((seg) =>
-      seg
-        .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
-        .join(' ')
-    );
-  }
-
-  // Decode 4-character Maidenhead locator (e.g. EN34) to bounding box in SVG coordinates.
-  function gridToRect(grid) {
+  function gridCenter(grid) {
     const clean = String(grid || '').trim().toUpperCase();
-    if (!/^[A-R]{2}[0-9]{2}/.test(clean)) {
-      return null;
-    }
+    if (!/^[A-R]{2}[0-9]{2}/.test(clean)) return null;
     const fieldLon = clean.charCodeAt(0) - 65;
     const fieldLat = clean.charCodeAt(1) - 65;
     const sqLon = Number(clean[2]);
     const sqLat = Number(clean[3]);
-
-    const lonWest = fieldLon * 20 + sqLon * 2 - 180;
-    const latSouth = fieldLat * 10 + sqLat * 1 - 90;
-    const lonEast = lonWest + 2;
-    const latNorth = latSouth + 1;
-
-    const topLeft = project(latNorth, lonWest);
-    const bottomRight = project(latSouth, lonEast);
-
     return {
-      x: topLeft.x,
-      y: topLeft.y,
-      width: Math.max(2, bottomRight.x - topLeft.x),
-      height: Math.max(2, bottomRight.y - topLeft.y),
-      cx: (topLeft.x + bottomRight.x) / 2,
-      cy: (topLeft.y + bottomRight.y) / 2,
-      latCenter: latSouth + 0.5,
-      lonCenter: lonWest + 1
+      lat: fieldLat * 10 + sqLat * 1 - 90 + 0.5,
+      lon: fieldLon * 20 + sqLon * 2 - 180 + 1
     };
   }
 
   function formatCoord(lat, lon) {
+    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return '--';
     const ns = lat >= 0 ? 'N' : 'S';
     const ew = lon >= 0 ? 'E' : 'W';
     return `${Math.abs(lat).toFixed(2)}°${ns} ${Math.abs(lon).toFixed(2)}°${ew}`;
@@ -260,8 +112,21 @@
     return () => controller.abort();
   });
 
+  let tileUrl = $derived(configTileUrl || mapData?.map_tile_url || mapData?.tile_url || DEFAULT_TILE_URL);
+  let attribution = $derived(configAttribution || mapData?.map_attribution || DEFAULT_ATTRIBUTION);
+
   let station = $derived(mapData?.station || null);
-  let stationPoint = $derived(station ? project(station.lat, station.lon) : null);
+
+  let homeStation = $derived(
+    station
+      ? {
+          lat: station.lat,
+          lon: station.lon,
+          callsign: station.call || station.callsign || '',
+          grid: station.grid || ''
+        }
+      : null
+  );
 
   let availableBands = $derived.by(() => {
     const list = mapData?.paths || [];
@@ -282,21 +147,17 @@
         return true;
       })
       .map((item) => {
-        const pt = project(item.lat, item.lon);
-        const segments = station
-          ? greatCircleSegments(station.lat, station.lon, item.lat, item.lon)
-          : [];
-        const distanceKm = station
-          ? greatCircleDistanceKm(station.lat, station.lon, item.lat, item.lon)
-          : 0;
+        const distanceKm =
+          Number.isFinite(Number(item.distance_km)) && Number(item.distance_km) > 0
+            ? Math.round(Number(item.distance_km))
+            : station
+              ? greatCircleDistanceKm(station.lat, station.lon, item.lat, item.lon)
+              : 0;
         const bearingDeg = station
           ? initialBearingDeg(station.lat, station.lon, item.lat, item.lon)
           : 0;
         return {
           ...item,
-          x: pt.x,
-          y: pt.y,
-          segments,
           distanceKm,
           bearingDeg
         };
@@ -311,16 +172,30 @@
   let filteredGrids = $derived.by(() => {
     const list = mapData?.grids || [];
     return list
-      .filter((item) => {
-        if (statusFilter === 'confirmed' && item.status !== 'confirmed') return false;
-        if (statusFilter === 'worked' && item.status !== 'worked') return false;
-        return true;
+      .map((item) => {
+        const confirmed =
+          typeof item.confirmed === 'boolean' ? item.confirmed : item.status === 'confirmed';
+        const worked =
+          typeof item.worked === 'boolean'
+            ? item.worked
+            : item.status === 'worked' || confirmed;
+        const count = Number(item.count ?? item.qsos ?? 0);
+        const center = gridCenter(item.grid);
+        return {
+          ...item,
+          confirmed,
+          worked,
+          count,
+          status: confirmed ? 'confirmed' : 'worked',
+          center
+        };
       })
-      .map((item) => ({
-        ...item,
-        rect: gridToRect(item.grid)
-      }))
-      .filter((item) => item.rect !== null);
+      .filter((item) => {
+        if (!item.center) return false;
+        if (statusFilter === 'confirmed' && !item.confirmed) return false;
+        if (statusFilter === 'worked' && item.confirmed) return false;
+        return true;
+      });
   });
 
   let selectedGrid = $derived.by(() => {
@@ -328,25 +203,30 @@
     return filteredGrids.find((g) => g.grid === selectedGridCode) || filteredGrids[0];
   });
 
-  let activeRegion = $derived(
-    REGION_VIEWS.find((r) => r.id === regionId) || REGION_VIEWS[0]
-  );
-
   let summaryCounts = $derived.by(() => {
     const paths = mapData?.paths || [];
     const grids = mapData?.grids || [];
     return {
       pathsConfirmed: paths.filter((p) => p.confirmed).length,
       pathsWorked: paths.filter((p) => !p.confirmed).length,
-      gridsConfirmed: grids.filter((g) => g.status === 'confirmed').length,
-      gridsWorked: grids.filter((g) => g.status === 'worked').length
+      gridsConfirmed: grids.filter((g) =>
+        typeof g.confirmed === 'boolean' ? g.confirmed : g.status === 'confirmed'
+      ).length,
+      gridsWorked: grids.filter((g) =>
+        typeof g.confirmed === 'boolean' ? !g.confirmed : g.status !== 'confirmed'
+      ).length
     };
   });
 
-  function handleMarkerKeydown(event, callback) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      callback();
+  function handleSelectPoint(pt) {
+    if (pt?.call) {
+      selectedPathCall = pt.call;
+    }
+  }
+
+  function handleSelectGrid(gridItem) {
+    if (gridItem?.grid) {
+      selectedGridCode = gridItem.grid;
     }
   }
 </script>
@@ -374,7 +254,7 @@
   {:else}
     <section class="card map-toolbar-card" aria-label="Map controls">
       <div class="toolbar-row">
-        <div class="tabs map-tabs" role="tablist" aria-label="Map projection mode">
+        <div class="tabs map-tabs" role="tablist" aria-label="Map mode">
           <button
             type="button"
             role="tab"
@@ -420,20 +300,6 @@
               <option value="worked">Worked only</option>
             </select>
           </div>
-
-          <div class="region-group" role="group" aria-label="Map region focus">
-            {#each REGION_VIEWS as region}
-              <button
-                type="button"
-                class="btn btn-sm"
-                class:btn-primary={regionId === region.id}
-                aria-pressed={regionId === region.id}
-                onclick={() => (regionId = region.id)}
-              >
-                {region.label}
-              </button>
-            {/each}
-          </div>
         </div>
       </div>
 
@@ -442,7 +308,9 @@
           <div class="meta-item">
             <span class="muted">Station QTH</span>
             <span class="callsign">{station.call}</span>
-            <span class="grid-ref">{station.grid}</span>
+            {#if station.grid}
+              <span class="grid-ref">{station.grid}</span>
+            {/if}
             <span class="mono muted">{formatCoord(station.lat, station.lon)}</span>
           </div>
         {/if}
@@ -474,7 +342,7 @@
             <p class="card-subtitle">
               {viewMode === 'qso'
                 ? 'Select any worked station marker to inspect bearing, distance, and confirmation status.'
-                : 'Four-character Maidenhead squares shaded by confirmation state with distinct fill patterns.'}
+                : 'Four-character Maidenhead squares shaded by confirmation state with solid and dashed borders.'}
             </p>
           </div>
 
@@ -482,11 +350,13 @@
             {#if viewMode === 'qso'}
               <span class="legend-item">
                 <span class="legend-line legend-confirmed" aria-hidden="true"></span>
+                <span class="legend-dot dot-confirmed" aria-hidden="true"></span>
                 <span>Confirmed path</span>
               </span>
               <span class="legend-item">
                 <span class="legend-line legend-worked" aria-hidden="true"></span>
-                <span>Worked path</span>
+                <span class="legend-dot dot-worked" aria-hidden="true"></span>
+                <span>Worked path (dashed)</span>
               </span>
               <span class="legend-item">
                 <span class="legend-qth" aria-hidden="true"></span>
@@ -495,231 +365,65 @@
             {:else}
               <span class="legend-item">
                 <span class="legend-swatch swatch-confirmed" aria-hidden="true"></span>
-                <span>Confirmed grid</span>
+                <span>Confirmed grid (solid)</span>
               </span>
               <span class="legend-item">
                 <span class="legend-swatch swatch-worked" aria-hidden="true"></span>
-                <span>Worked grid (hatched)</span>
+                <span>Worked grid (dashed)</span>
               </span>
             {/if}
           </div>
         </div>
 
         <div class="map-canvas-wrap">
-          <svg
-            class="world-svg"
-            viewBox={activeRegion.viewBox}
-            role="img"
-            aria-label={viewMode === 'qso'
-              ? 'Equirectangular world map showing great-circle QSO paths from station QTH'
-              : 'Equirectangular world map showing worked and confirmed Maidenhead grid squares'}
-          >
-            <defs>
-              <pattern
-                id="sb-grid-worked-hatch"
-                width="6"
-                height="6"
-                patternUnits="userSpaceOnUse"
-                patternTransform="rotate(45)"
-              >
-                <rect width="6" height="6" fill="var(--status-worked-bg)" />
-                <line
-                  x1="0"
-                  y1="0"
-                  x2="0"
-                  y2="6"
-                  stroke="var(--status-worked)"
-                  stroke-width="2"
-                />
-              </pattern>
-
-              <pattern
-                id="sb-grid-confirmed-dots"
-                width="5"
-                height="5"
-                patternUnits="userSpaceOnUse"
-              >
-                <rect width="5" height="5" fill="var(--status-confirmed)" fill-opacity="0.78" />
-                <circle cx="2.5" cy="2.5" r="0.7" fill="var(--accent-contrast)" fill-opacity="0.6" />
-              </pattern>
-            </defs>
-
-            <!-- Ocean background -->
-            <rect x="0" y="0" width={MAP_WIDTH} height={MAP_HEIGHT} class="map-ocean" />
-
-            <!-- Latitude / Longitude graticule -->
-            <g class="map-graticule" aria-hidden="true">
-              {#each [-150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150] as lon}
-                {@const x = ((lon + 180) / 360) * MAP_WIDTH}
-                <line
-                  x1={x}
-                  y1="0"
-                  x2={x}
-                  y2={MAP_HEIGHT}
-                  class:graticule-axis={lon === 0}
-                />
-              {/each}
-              {#each [-60, -30, 0, 30, 60] as lat}
-                {@const y = ((90 - lat) / 180) * MAP_HEIGHT}
-                <line
-                  x1="0"
-                  y1={y}
-                  x2={MAP_WIDTH}
-                  y2={y}
-                  class:graticule-axis={lat === 0}
-                />
-              {/each}
-            </g>
-
-            <!-- Maidenhead field lines in grid mode -->
-            {#if viewMode === 'grid'}
-              <g class="maidenhead-fields" aria-hidden="true">
-                {#each Array.from({ length: 18 }, (_, i) => i) as idx}
-                  <line
-                    x1={(idx * MAP_WIDTH) / 18}
-                    y1="0"
-                    x2={(idx * MAP_WIDTH) / 18}
-                    y2={MAP_HEIGHT}
-                  />
-                  <line
-                    x1="0"
-                    y1={(idx * MAP_HEIGHT) / 18}
-                    x2={MAP_WIDTH}
-                    y2={(idx * MAP_HEIGHT) / 18}
-                  />
-                {/each}
-              </g>
-            {/if}
-
-            <!-- Simplified landmasses -->
-            <g class="map-land" aria-hidden="true">
-              {#each LANDMASSES as poly}
-                <polygon points={polygonPoints(poly)} />
-              {/each}
-            </g>
-
-            {#if viewMode === 'qso'}
-              <!-- Great-circle arcs -->
-              <g class="qso-arcs">
-                {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
-                  {@const isSelected = selectedPath?.call === item.call}
-                  {#each item.segments as d}
-                    <path
-                      {d}
-                      class="arc-path"
-                      class:arc-confirmed={item.confirmed}
-                      class:arc-worked={!item.confirmed}
-                      class:arc-selected={isSelected}
-                    />
-                  {/each}
-                {/each}
-              </g>
-
-              <!-- Worked station markers -->
-              <g class="qso-markers">
-                {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
-                  {@const isSelected = selectedPath?.call === item.call}
-                  <g
-                    class="station-marker"
-                    class:marker-selected={isSelected}
-                    role="button"
-                    tabindex="0"
-                    aria-label={`${item.call} in ${item.grid} on ${item.band} ${item.mode}, ${item.confirmed ? 'confirmed' : 'worked'}`}
-                    onclick={() => (selectedPathCall = item.call)}
-                    onmouseenter={() => (selectedPathCall = item.call)}
-                    onkeydown={(e) => handleMarkerKeydown(e, () => (selectedPathCall = item.call))}
-                  >
-                    <circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={isSelected ? 10 : 7}
-                      class="marker-hit"
-                    />
-                    {#if item.confirmed}
-                      <circle
-                        cx={item.x}
-                        cy={item.y}
-                        r={isSelected ? 5.5 : 4.2}
-                        class="marker-dot-confirmed"
-                      />
-                    {:else}
-                      <rect
-                        x={item.x - (isSelected ? 4.5 : 3.5)}
-                        y={item.y - (isSelected ? 4.5 : 3.5)}
-                        width={isSelected ? 9 : 7}
-                        height={isSelected ? 9 : 7}
-                        class="marker-dot-worked"
-                      />
-                    {/if}
-                    <text x={item.x + 7} y={item.y - 6} class="map-label mono">
-                      {item.call}
-                    </text>
-                  </g>
-                {/each}
-              </g>
-
-              <!-- Station QTH beacon -->
-              {#if station && stationPoint}
-                <g class="qth-beacon" aria-label={`Home station ${station.call} in ${station.grid}`}>
-                  <circle cx={stationPoint.x} cy={stationPoint.y} r="9" class="qth-halo" />
-                  <polygon
-                    points={`${stationPoint.x},${stationPoint.y - 6} ${stationPoint.x + 6},${stationPoint.y} ${stationPoint.x},${stationPoint.y + 6} ${stationPoint.x - 6},${stationPoint.y}`}
-                    class="qth-diamond"
-                  />
-                  <text x={stationPoint.x + 9} y={stationPoint.y + 4} class="qth-label mono">
-                    {station.call}
-                  </text>
-                </g>
-              {/if}
-            {:else}
-              <!-- Maidenhead grid squares -->
-              <g class="grid-squares">
-                {#each filteredGrids as item (item.grid)}
-                  {@const isSelected = selectedGrid?.grid === item.grid}
-                  {@const pad = regionId === 'world' ? 3.5 : 1.5}
-                  <g
-                    class="grid-cell-node"
-                    class:grid-selected={isSelected}
-                    role="button"
-                    tabindex="0"
-                    aria-label={`Grid ${item.grid}: ${item.status}, ${item.qsos} QSOs`}
-                    onclick={() => (selectedGridCode = item.grid)}
-                    onmouseenter={() => (selectedGridCode = item.grid)}
-                    onkeydown={(e) => handleMarkerKeydown(e, () => (selectedGridCode = item.grid))}
-                  >
-                    <rect
-                      x={item.rect.x - pad}
-                      y={item.rect.y - pad}
-                      width={item.rect.width + pad * 2}
-                      height={item.rect.height + pad * 2}
-                      rx="1.5"
-                      fill={item.status === 'confirmed'
-                        ? 'url(#sb-grid-confirmed-dots)'
-                        : 'url(#sb-grid-worked-hatch)'}
-                      class={item.status === 'confirmed'
-                        ? 'grid-rect-confirmed'
-                        : 'grid-rect-worked'}
-                    />
-                    <text
-                      x={item.rect.cx}
-                      y={item.rect.y - pad - 3}
-                      text-anchor="middle"
-                      class="grid-label mono"
-                    >
-                      {item.grid}
-                    </text>
-                  </g>
-                {/each}
-              </g>
-            {/if}
-          </svg>
+          <LeafletMap
+            mode={viewMode}
+            home={homeStation}
+            points={filteredPaths}
+            grids={filteredGrids}
+            {tileUrl}
+            {attribution}
+            height="480px"
+            selectedCall={selectedPath?.call || ''}
+            selectedGrid={selectedGrid?.grid || ''}
+            onSelectPoint={handleSelectPoint}
+            onSelectGrid={handleSelectGrid}
+          />
         </div>
 
+        {#if viewMode === 'qso' && selectedPath}
+          <div class="selected-bar" aria-label="Selected QSO summary">
+            <div class="selected-bar-main">
+              <span class="callsign">{selectedPath.call}</span>
+              <span class="mono">{selectedPath.band} {selectedPath.mode}</span>
+              {#if selectedPath.grid}
+                <span class="grid-ref">{selectedPath.grid}</span>
+              {/if}
+              <span class="mono muted">{selectedPath.distanceKm.toLocaleString('en-US')} km</span>
+              <span class="mono muted">{selectedPath.bearingDeg}°</span>
+            </div>
+            <StatusBadge
+              variant={selectedPath.confirmed ? 'confirmed' : 'worked'}
+              label={selectedPath.confirmed ? 'Confirmed' : 'Worked'}
+            />
+          </div>
+        {:else if viewMode === 'grid' && selectedGrid}
+          <div class="selected-bar" aria-label="Selected grid summary">
+            <div class="selected-bar-main">
+              <span class="grid-ref">{selectedGrid.grid}</span>
+              <span class="mono">{selectedGrid.count.toLocaleString('en-US')} QSOs</span>
+              <span class="mono muted">{formatCoord(selectedGrid.center.lat, selectedGrid.center.lon)}</span>
+            </div>
+            <StatusBadge
+              variant={selectedGrid.confirmed ? 'confirmed' : 'worked'}
+              label={selectedGrid.confirmed ? 'Confirmed' : 'Worked'}
+            />
+          </div>
+        {/if}
+
         <div class="card-footer tile-note-footer">
-          <p class="tile-note">
-            Interactive tile maps use a configurable tile URL in Settings so deployments can point
-            at a self-hosted tile server instead of OpenStreetMap's rate-limited public tiles.
-          </p>
+          <span class="tile-source-label">Tile source</span>
+          <code class="tile-url">{tileUrl}</code>
         </div>
       </div>
 
@@ -741,7 +445,7 @@
                 <dl class="detail-list">
                   <div class="detail-row">
                     <dt>Grid square</dt>
-                    <dd class="mono">{selectedPath.grid}</dd>
+                    <dd class="mono">{selectedPath.grid || '--'}</dd>
                   </div>
                   <div class="detail-row">
                     <dt>Band and mode</dt>
@@ -749,7 +453,7 @@
                   </div>
                   <div class="detail-row">
                     <dt>Great-circle distance</dt>
-                    <dd class="mono">{selectedPath.distanceKm.toLocaleString()} km</dd>
+                    <dd class="mono">{selectedPath.distanceKm.toLocaleString('en-US')} km</dd>
                   </div>
                   <div class="detail-row">
                     <dt>Initial bearing</dt>
@@ -771,30 +475,36 @@
               <h3 class="card-title">Plotted stations</h3>
               <span class="mono muted">{filteredPaths.length}</span>
             </div>
-            <ul class="selector-list">
-              {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
-                <li>
-                  <button
-                    type="button"
-                    class="selector-item"
-                    class:active={selectedPath?.call === item.call}
-                    onclick={() => (selectedPathCall = item.call)}
-                  >
-                    <span class="selector-main">
-                      <span class="callsign">{item.call}</span>
-                      <span class="mono muted">{item.grid}</span>
-                    </span>
-                    <span class="selector-meta">
-                      <span class="mono">{item.band}</span>
-                      <StatusBadge
-                        variant={item.confirmed ? 'confirmed' : 'worked'}
-                        label={item.confirmed ? 'Confirmed' : 'Worked'}
-                      />
-                    </span>
-                  </button>
-                </li>
-              {/each}
-            </ul>
+            {#if filteredPaths.length === 0}
+              <div class="card-body">
+                <p class="muted">Adjust the band or status filter to show worked stations.</p>
+              </div>
+            {:else}
+              <ul class="selector-list">
+                {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
+                  <li>
+                    <button
+                      type="button"
+                      class="selector-item"
+                      class:active={selectedPath?.call === item.call}
+                      onclick={() => (selectedPathCall = item.call)}
+                    >
+                      <span class="selector-main">
+                        <span class="callsign">{item.call}</span>
+                        <span class="mono muted">{item.grid}</span>
+                      </span>
+                      <span class="selector-meta">
+                        <span class="mono">{item.band}</span>
+                        <StatusBadge
+                          variant={item.confirmed ? 'confirmed' : 'worked'}
+                          label={item.confirmed ? 'Confirmed' : 'Worked'}
+                        />
+                      </span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </section>
         {:else}
           <section class="card">
@@ -802,8 +512,8 @@
               <h2 class="card-title">Grid square detail</h2>
               {#if selectedGrid}
                 <StatusBadge
-                  variant={selectedGrid.status === 'confirmed' ? 'confirmed' : 'worked'}
-                  label={selectedGrid.status === 'confirmed' ? 'Confirmed' : 'Worked'}
+                  variant={selectedGrid.confirmed ? 'confirmed' : 'worked'}
+                  label={selectedGrid.confirmed ? 'Confirmed' : 'Worked'}
                 />
               {/if}
             </div>
@@ -813,17 +523,17 @@
                 <dl class="detail-list">
                   <div class="detail-row">
                     <dt>Contacts logged</dt>
-                    <dd class="mono">{selectedGrid.qsos.toLocaleString()}</dd>
+                    <dd class="mono">{selectedGrid.count.toLocaleString('en-US')}</dd>
                   </div>
                   <div class="detail-row">
                     <dt>Square center</dt>
                     <dd class="mono">
-                      {formatCoord(selectedGrid.rect.latCenter, selectedGrid.rect.lonCenter)}
+                      {formatCoord(selectedGrid.center.lat, selectedGrid.center.lon)}
                     </dd>
                   </div>
                   <div class="detail-row">
                     <dt>Confirmation state</dt>
-                    <dd>{selectedGrid.status === 'confirmed' ? 'Confirmed via QSL' : 'Worked, awaiting QSL'}</dd>
+                    <dd>{selectedGrid.confirmed ? 'Confirmed via QSL' : 'Worked, awaiting QSL'}</dd>
                   </div>
                 </dl>
               {:else}
@@ -837,27 +547,33 @@
               <h3 class="card-title">Maidenhead directory</h3>
               <span class="mono muted">{filteredGrids.length}</span>
             </div>
-            <ul class="selector-list">
-              {#each filteredGrids as item (item.grid)}
-                <li>
-                  <button
-                    type="button"
-                    class="selector-item"
-                    class:active={selectedGrid?.grid === item.grid}
-                    onclick={() => (selectedGridCode = item.grid)}
-                  >
-                    <span class="selector-main">
-                      <span class="grid-ref">{item.grid}</span>
-                      <span class="mono muted">{item.qsos} QSOs</span>
-                    </span>
-                    <StatusBadge
-                      variant={item.status === 'confirmed' ? 'confirmed' : 'worked'}
-                      label={item.status === 'confirmed' ? 'Confirmed' : 'Worked'}
-                    />
-                  </button>
-                </li>
-              {/each}
-            </ul>
+            {#if filteredGrids.length === 0}
+              <div class="card-body">
+                <p class="muted">Adjust the status filter to display worked grid squares.</p>
+              </div>
+            {:else}
+              <ul class="selector-list">
+                {#each filteredGrids as item (item.grid)}
+                  <li>
+                    <button
+                      type="button"
+                      class="selector-item"
+                      class:active={selectedGrid?.grid === item.grid}
+                      onclick={() => (selectedGridCode = item.grid)}
+                    >
+                      <span class="selector-main">
+                        <span class="grid-ref">{item.grid}</span>
+                        <span class="mono muted">{item.count} QSOs</span>
+                      </span>
+                      <StatusBadge
+                        variant={item.confirmed ? 'confirmed' : 'worked'}
+                        label={item.confirmed ? 'Confirmed' : 'Worked'}
+                      />
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </section>
         {/if}
       </aside>
@@ -913,12 +629,6 @@
     font-size: 0.8125rem;
   }
 
-  .region-group {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: var(--space-1);
-  }
-
   .map-meta-strip {
     display: flex;
     flex-wrap: wrap;
@@ -964,7 +674,7 @@
   }
 
   .legend-line {
-    width: 18px;
+    width: 16px;
     height: 0;
     border-top-width: 2px;
   }
@@ -979,11 +689,28 @@
     border-top-color: var(--status-worked);
   }
 
+  .legend-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .dot-confirmed {
+    background-color: var(--status-confirmed);
+  }
+
+  .dot-worked {
+    background-color: var(--status-worked);
+  }
+
   .legend-qth {
-    width: 10px;
-    height: 10px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
     background-color: var(--text-primary);
-    transform: rotate(45deg);
+    box-shadow: 0 0 0 3px var(--status-confirmed-bg);
+    border: 2px solid var(--status-confirmed);
     display: inline-block;
   }
 
@@ -995,172 +722,54 @@
   }
 
   .swatch-confirmed {
-    background-color: var(--status-confirmed);
-    border: 1px solid var(--status-confirmed);
+    background-color: color-mix(in srgb, var(--status-confirmed) 36%, transparent);
+    border: 1.5px solid var(--status-confirmed);
   }
 
   .swatch-worked {
-    background: repeating-linear-gradient(
-      45deg,
-      var(--status-worked-bg),
-      var(--status-worked-bg) 3px,
-      var(--status-worked) 3px,
-      var(--status-worked) 5px
-    );
-    border: 1px dashed var(--status-worked);
+    background-color: color-mix(in srgb, var(--status-worked) 28%, transparent);
+    border: 1.5px dashed var(--status-worked);
   }
 
   .map-canvas-wrap {
-    background-color: var(--bg-subtle);
     padding: var(--space-3);
+    background-color: var(--bg-subtle);
   }
 
-  .world-svg {
-    display: block;
-    width: 100%;
-    height: auto;
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-canvas);
+  .selected-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5);
+    border-top: 1px solid var(--border-muted);
+    background-color: var(--bg-surface);
+    font-size: 0.875rem;
   }
 
-  .map-ocean {
-    fill: var(--bg-canvas);
-  }
-
-  .map-graticule line {
-    stroke: var(--border-muted);
-    stroke-width: 0.6;
-  }
-
-  .map-graticule line.graticule-axis {
-    stroke: var(--border-default);
-    stroke-width: 1;
-  }
-
-  .maidenhead-fields line {
-    stroke: var(--border-default);
-    stroke-width: 0.45;
-    stroke-dasharray: 2 3;
-    opacity: 0.7;
-  }
-
-  .map-land polygon {
-    fill: var(--bg-subtle);
-    stroke: var(--border-default);
-    stroke-width: 0.8;
-    stroke-linejoin: round;
-  }
-
-  .arc-path {
-    fill: none;
-    stroke-linecap: round;
-    opacity: 0.75;
-    transition: opacity var(--transition-fast), stroke-width var(--transition-fast);
-  }
-
-  .arc-confirmed {
-    stroke: var(--status-confirmed);
-    stroke-width: 1.6;
-  }
-
-  .arc-worked {
-    stroke: var(--status-worked);
-    stroke-width: 1.6;
-    stroke-dasharray: 5 4;
-  }
-
-  .arc-selected {
-    opacity: 1;
-    stroke-width: 2.8;
-  }
-
-  .station-marker,
-  .grid-cell-node {
-    cursor: pointer;
-  }
-
-  .station-marker:focus-visible,
-  .grid-cell-node:focus-visible {
-    outline: none;
-  }
-
-  .station-marker:focus-visible .marker-dot-confirmed,
-  .station-marker:focus-visible .marker-dot-worked,
-  .grid-cell-node:focus-visible rect {
-    stroke: var(--focus-ring);
-    stroke-width: 2.5;
-  }
-
-  .marker-hit {
-    fill: transparent;
-  }
-
-  .marker-dot-confirmed {
-    fill: var(--status-confirmed);
-    stroke: var(--bg-surface);
-    stroke-width: 1.4;
-  }
-
-  .marker-dot-worked {
-    fill: var(--status-worked);
-    stroke: var(--bg-surface);
-    stroke-width: 1.4;
-  }
-
-  .map-label,
-  .grid-label {
-    font-size: 9.5px;
-    font-weight: 600;
-    fill: var(--text-primary);
-    paint-order: stroke;
-    stroke: var(--bg-canvas);
-    stroke-width: 2.5px;
-    stroke-linejoin: round;
-    pointer-events: none;
-  }
-
-  .qth-halo {
-    fill: color-mix(in srgb, var(--accent) 18%, transparent);
-  }
-
-  .qth-diamond {
-    fill: var(--text-primary);
-    stroke: var(--bg-surface);
-    stroke-width: 1.5;
-  }
-
-  .qth-label {
-    font-size: 10.5px;
-    font-weight: 700;
-    fill: var(--text-primary);
-    paint-order: stroke;
-    stroke: var(--bg-canvas);
-    stroke-width: 3px;
-  }
-
-  .grid-rect-confirmed {
-    stroke: var(--status-confirmed);
-    stroke-width: 1.2;
-  }
-
-  .grid-rect-worked {
-    stroke: var(--status-worked);
-    stroke-width: 1.2;
-    stroke-dasharray: 3 2;
-  }
-
-  .grid-selected rect {
-    stroke-width: 2.4;
+  .selected-bar-main {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
   }
 
   .tile-note-footer {
     justify-content: flex-start;
-  }
-
-  .tile-note {
+    gap: var(--space-2);
     font-size: 0.8125rem;
     color: var(--text-secondary);
+  }
+
+  .tile-source-label {
+    font-weight: 500;
+  }
+
+  .tile-url {
+    font-size: 0.75rem;
+    color: var(--text-primary);
+    word-break: break-all;
   }
 
   .map-inspector {

@@ -35,7 +35,10 @@
   ];
 
   let {
-    activeLogbook = null
+    activeLogbook = null,
+    initialSearch = '',
+    initialQslFilter = 'all',
+    navigationNonce = 0
   } = $props();
 
   let status = $state('loading'); // 'loading' | 'ready' | 'error'
@@ -53,6 +56,12 @@
   let bandFilter = $state('');
   let modeFilter = $state('');
   let qslFilter = $state('all'); // 'all' | 'confirmed' | 'unconfirmed' | 'queued'
+
+  $effect(() => {
+    const _n = navigationNonce;
+    searchQuery = initialSearch;
+    qslFilter = initialQslFilter || 'all';
+  });
 
   // Delete confirmation state
   let pendingDeleteId = $state('');

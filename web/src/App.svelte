@@ -14,35 +14,43 @@
   import Statistics from './pages/Statistics.svelte';
   import SystemTasks from './pages/SystemTasks.svelte';
 
-  const NAV_GROUPS = [
-    {
-      label: 'Station',
-      items: [
-        { id: 'dashboard', path: '/', label: 'Dashboard', description: 'Recent contacts, band summary, and live solar conditions.' },
-        { id: 'log-qso', path: '/log-qso', label: 'Log QSO', description: 'Record a new contact with mode-aware signal reports.' },
-        { id: 'logbook', path: '/logbook', label: 'Logbook', description: 'Search, filter, edit, and manage QSL status for logged contacts.' }
-      ]
-    },
-    {
-      label: 'Analysis',
-      items: [
-        { id: 'maps', path: '/maps', label: 'Maps', description: 'Great-circle QSO paths and worked or confirmed Maidenhead grids.' },
-        { id: 'statistics', path: '/statistics', label: 'Statistics', description: 'Contact totals by band, mode, year, and DXCC entity.' },
-        { id: 'awards', path: '/awards', label: 'Awards', description: 'Progress toward DXCC, WAS, VUCC, IOTA, SOTA, POTA, and other awards.' },
-        { id: 'satellites', path: '/satellites', label: 'Satellites', description: 'Pass predictions, TLE freshness, and AMSAT transponder reports.' }
-      ]
-    },
-    {
-      label: 'Operations',
-      items: [
-        { id: 'import-export', path: '/import-export', label: 'Import & Export', description: 'ADIF and SimpleFLE imports, exports, and QSL card batches.' },
-        { id: 'settings', path: '/settings', label: 'Settings', description: 'Callsigns, station locations, logbook members, and sync providers.' },
-        { id: 'system-tasks', path: '/system-tasks', label: 'System Tasks', description: 'Live frontend and worker instances, schedules, and background jobs.' }
-      ]
-    }
+  const ALL_ROUTES = [
+    { id: 'dashboard', path: '/', label: 'Dashboard', description: 'Recent contacts, band summary, and live solar conditions.' },
+    { id: 'log-qso', path: '/log-qso', label: 'Log QSO', description: 'Record a new contact with mode-aware signal reports.' },
+    { id: 'logbook', path: '/logbook', label: 'Logbook', description: 'Search, filter, edit, and manage QSL status for logged contacts.' },
+    { id: 'maps', path: '/maps', label: 'Maps', description: 'Great-circle QSO paths and worked or confirmed Maidenhead grids.' },
+    { id: 'statistics', path: '/statistics', label: 'Statistics', description: 'Contact totals by band, mode, year, and DXCC entity.' },
+    { id: 'awards', path: '/awards', label: 'Awards', description: 'Progress toward DXCC, WAS, VUCC, IOTA, SOTA, POTA, and other awards.' },
+    { id: 'satellites', path: '/satellites', label: 'Satellites', description: 'Pass predictions, TLE freshness, and AMSAT transponder reports.' },
+    { id: 'import-export', path: '/import-export', label: 'Import & export', description: 'ADIF and SimpleFLE imports, exports, and QSL card batches.' },
+    { id: 'settings', path: '/settings', label: 'Settings', description: 'Callsigns, station locations, logbook members, and sync providers.' },
+    { id: 'system-tasks', path: '/system-tasks', label: 'System tasks', description: 'Live frontend and worker instances, schedules, and background jobs.' }
   ];
 
-  const ALL_ROUTES = NAV_GROUPS.flatMap((group) => group.items);
+  const AWARD_PROGRAMS = [
+    { code: 'DXCC', label: 'DXCC' },
+    { code: 'WAS', label: 'WAS' },
+    { code: 'VUCC', label: 'VUCC' },
+    { code: 'IOTA', label: 'IOTA' },
+    { code: 'SOTA', label: 'SOTA' },
+    { code: 'POTA', label: 'POTA' },
+    { code: 'WAZ', label: 'WAZ' },
+    { code: 'WPX', label: 'WPX' },
+    { code: 'DOK', label: 'DOK' },
+    { code: 'WWFF', label: 'WWFF' },
+    { code: 'CQ', label: 'CQ' },
+    { code: 'RDA', label: 'RDA' },
+    { code: 'AMSAT_ROVER', label: 'AMSAT Rover' }
+  ];
+
+  const OPERATOR_MENU_ITEMS = [
+    { tab: 'profile', label: 'Profile & callsigns' },
+    { tab: 'logbooks', label: 'Logbooks & roles' },
+    { tab: 'locations', label: 'Station locations' },
+    { tab: 'providers', label: 'Sync & LoTW' },
+    { tab: 'api-keys', label: 'API keys' }
+  ];
+
   const THEME_STORAGE_KEY = 'signalbook-theme';
 
   function routeFromPath(pathname) {
@@ -71,8 +79,20 @@
 
   let theme = $state(initialTheme());
   let currentRoute = $state(typeof window !== 'undefined' ? routeFromPath(window.location.pathname) : 'dashboard');
+  let openMenu = $state(''); // '' | 'logbook' | 'qso' | 'analytics' | 'awards' | 'tools' | 'active-logbook' | 'operator'
   let mobileNavOpen = $state(false);
   let utcNow = $state(formatUtcNow(new Date()));
+  let headerEl = $state(null);
+
+  // Navigation handoff state for sub-views and quick search
+  let navNonce = $state(0);
+  let quickSearchInput = $state('');
+  let logbookInitialSearch = $state('');
+  let logbookInitialQslFilter = $state('all');
+  let mapInitialMode = $state('qso');
+  let awardsInitialProgram = $state('DXCC');
+  let importInitialTab = $state('adif');
+  let settingsInitialTab = $state('profile');
 
   let proxyWarning = $state({ detected: false, docsUrl: 'documentation/reverse-proxy.md' });
   let appVersion = $state('');
@@ -129,8 +149,22 @@
       currentUser?.callsign ||
       bootstrap?.user?.active_callsign ||
       bootstrap?.operator?.callsign ||
-      ''
+      currentUser?.username ||
+      'Operator'
   );
+
+  let mapTileUrl = $derived(bootstrap?.map_tile_url || '');
+  let mapAttribution = $derived(bootstrap?.map_attribution || '');
+
+  function isNavGroupActive(groupId) {
+    if (groupId === 'logbook') return currentRoute === 'logbook';
+    if (groupId === 'qso') return currentRoute === 'log-qso' || (currentRoute === 'import-export' && importInitialTab === 'simplefle');
+    if (groupId === 'analytics') return currentRoute === 'statistics' || currentRoute === 'maps';
+    if (groupId === 'awards') return currentRoute === 'awards';
+    if (groupId === 'tools') return currentRoute === 'satellites' || currentRoute === 'import-export' || currentRoute === 'system-tasks';
+    if (groupId === 'operator') return currentRoute === 'settings';
+    return false;
+  }
 
   $effect(() => {
     document.documentElement.dataset.theme = theme;
@@ -158,10 +192,32 @@
   $effect(() => {
     function handlePopState() {
       currentRoute = routeFromPath(window.location.pathname);
+      openMenu = '';
       mobileNavOpen = false;
     }
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
+  });
+
+  $effect(() => {
+    function handleKeydown(event) {
+      if (event.key === 'Escape') {
+        if (openMenu) openMenu = '';
+        if (mobileNavOpen) mobileNavOpen = false;
+      }
+    }
+    function handlePointerDown(event) {
+      if (!openMenu) return;
+      if (headerEl && !headerEl.contains(event.target)) {
+        openMenu = '';
+      }
+    }
+    window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('pointerdown', handlePointerDown);
+    };
   });
 
   $effect(() => {
@@ -212,6 +268,8 @@
       logbooks: normalizedLogbooks,
       locations: allLocations,
       station_locations: allLocations,
+      map_tile_url: typeof data.map_tile_url === 'string' ? data.map_tile_url : '',
+      map_attribution: typeof data.map_attribution === 'string' ? data.map_attribution : '',
       untrusted_proxy_warning: Boolean(data.untrusted_proxy_warning),
       docs_url: data.docs_url || proxyWarning.docsUrl
     };
@@ -328,25 +386,54 @@
     authStatus = ok ? 'authenticated' : 'unauthenticated';
   }
 
-  function navigate(event, route) {
-    if (event) {
-      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-        return;
-      }
-      event.preventDefault();
+  function navigateToRoute(routeId, options = {}) {
+    const target = ALL_ROUTES.find((item) => item.id === routeId) || ALL_ROUTES[0];
+    if (window.location.pathname !== target.path) {
+      window.history.pushState({}, '', target.path);
     }
-    if (window.location.pathname !== route.path) {
-      window.history.pushState({}, '', route.path);
+    if (options.search !== undefined) {
+      logbookInitialSearch = options.search;
     }
-    currentRoute = route.id;
+    if (options.qslFilter !== undefined) {
+      logbookInitialQslFilter = options.qslFilter;
+    }
+    if (options.mapMode !== undefined) {
+      mapInitialMode = options.mapMode;
+    }
+    if (options.awardProgram !== undefined) {
+      awardsInitialProgram = options.awardProgram;
+    }
+    if (options.importTab !== undefined) {
+      importInitialTab = options.importTab;
+    }
+    if (options.settingsTab !== undefined) {
+      settingsInitialTab = options.settingsTab;
+    }
+    if (Object.keys(options).length > 0) {
+      navNonce += 1;
+    }
+    currentRoute = target.id;
+    openMenu = '';
     mobileNavOpen = false;
   }
 
   function navigateById(routeId) {
-    const target = ALL_ROUTES.find((item) => item.id === routeId);
-    if (target) {
-      navigate(null, target);
-    }
+    navigateToRoute(routeId);
+  }
+
+  function toggleMenu(menuId) {
+    openMenu = openMenu === menuId ? '' : menuId;
+  }
+
+  function handleQuickSearch(event) {
+    event.preventDefault();
+    const query = quickSearchInput.trim().toUpperCase();
+    navigateToRoute('logbook', { search: query, qslFilter: 'all' });
+  }
+
+  function selectActiveLogbook(id) {
+    activeLogbookId = String(id);
+    openMenu = '';
   }
 
   function toggleTheme() {
@@ -425,6 +512,8 @@
   }
 
   async function handleSignOut() {
+    openMenu = '';
+    mobileNavOpen = false;
     try {
       await api.post('/auth/logout');
     } catch {
@@ -440,13 +529,13 @@
   }
 </script>
 
-<div class="app-frame">
+<div class="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
   <ProxyWarningBanner visible={proxyWarning.detected} docsUrl={proxyWarning.docsUrl} />
 
   {#if authStatus === 'checking'}
-    <main id="main-content" class="page-content" style="max-width: 560px; justify-content: center;">
+    <main id="main-content" class="max-w-[560px] mx-auto w-full px-4 py-12 flex-1 flex flex-col justify-center">
       <StateBox
         state="loading"
         title="Connecting to Signal Book"
@@ -454,67 +543,81 @@
       />
     </main>
   {:else if authStatus === 'unauthenticated'}
-    <header class="auth-topbar">
-      <div class="brand-link">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 20 20" width="16" height="16" focusable="false">
-            <path
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              d="M10 15.5V10m0 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm-3.5-5.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M4 3.5a8.5 8.5 0 0 0 0 12m12-12a8.5 8.5 0 0 1 0 12"
-            />
-          </svg>
-        </span>
-        <span>Signal Book</span>
-      </div>
-
-      <div class="topbar-right">
-        <div class="topbar-clock mono" aria-label="Current UTC time">
-          <span class="topbar-clock-date muted">{utcNow.date}</span>
-          <span>{utcNow.time}</span>
+    <header class="sticky top-0 z-40 bg-[var(--bg-surface)] border-b border-[var(--border-default)]">
+      <div class="max-w-[1040px] mx-auto px-4 lg:px-6 h-14 flex items-center justify-between gap-3">
+        <div class="inline-flex items-center gap-2.5 font-bold text-base text-[var(--text-primary)]">
+          <span
+            class="w-7 h-7 rounded-md bg-[var(--accent)] text-[var(--accent-contrast)] inline-flex items-center justify-center shrink-0"
+            aria-hidden="true"
+          >
+            <svg viewBox="0 0 20 20" width="16" height="16" focusable="false">
+              <path
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                d="M10 15.5V10m0 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm-3.5-5.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M4 3.5a8.5 8.5 0 0 0 0 12m12-12a8.5 8.5 0 0 1 0 12"
+              />
+            </svg>
+          </span>
+          <span>Signal Book</span>
         </div>
-        <button
-          type="button"
-          class="btn btn-sm"
-          onclick={toggleTheme}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-        >
-          {theme === 'dark' ? 'Light theme' : 'Dark theme'}
-        </button>
+
+        <div class="flex items-center gap-2.5">
+          <div
+            class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] text-xs mono tabular-nums whitespace-nowrap"
+            aria-label="Current UTC time"
+          >
+            <span class="hidden sm:inline text-[var(--text-secondary)]">{utcNow.date}</span>
+            <span class="font-medium text-[var(--text-primary)]">{utcNow.time}</span>
+          </div>
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            onclick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          </button>
+        </div>
       </div>
     </header>
 
-    <main id="main-content" class="auth-shell">
-      <section class="auth-brief" aria-label="About Signal Book">
-        <h1>Amateur radio logbook built for multi-station operation</h1>
-        <p>
+    <main
+      id="main-content"
+      class="flex-1 max-w-[1040px] mx-auto w-full px-4 lg:px-6 py-10 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(320px,440px)] gap-8 lg:gap-12 items-center"
+    >
+      <section class="flex flex-col gap-4" aria-label="About Signal Book">
+        <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-[var(--text-primary)]">
+          Amateur radio logbook built for multi-station operation
+        </h1>
+        <p class="text-[var(--text-secondary)] max-w-[48ch] leading-relaxed">
           Log contacts in UTC, track paper and electronic QSL confirmations, monitor solar
           conditions, and coordinate club or portable logbooks from one instance.
         </p>
 
-        <ul class="auth-meta-list">
-          <li>
-            <span class="muted">Station clock</span>
-            <span class="mono">{utcNow.date} {utcNow.time}</span>
+        <ul class="list-none m-0 pt-4 border-t border-[var(--border-default)] grid gap-2 text-sm">
+          <li class="flex items-baseline justify-between gap-3">
+            <span class="text-[var(--text-secondary)]">Station clock</span>
+            <span class="mono tabular-nums text-[var(--text-primary)]">{utcNow.date} {utcNow.time}</span>
           </li>
-          <li>
-            <span class="muted">ADIF target</span>
-            <span class="mono">3.1.8</span>
+          <li class="flex items-baseline justify-between gap-3">
+            <span class="text-[var(--text-secondary)]">ADIF target</span>
+            <span class="mono tabular-nums text-[var(--text-primary)]">3.1.8</span>
           </li>
           {#if appVersion}
-            <li>
-              <span class="muted">Server version</span>
-              <span class="mono">{appVersion}</span>
+            <li class="flex items-baseline justify-between gap-3">
+              <span class="text-[var(--text-secondary)]">Server version</span>
+              <span class="mono tabular-nums text-[var(--text-primary)]">{appVersion}</span>
             </li>
           {/if}
         </ul>
       </section>
 
       <section class="card" aria-label="Account access">
-        <div class="card-header" style="padding-bottom: 0; border-bottom: none;">
-          <div class="tabs" role="tablist" aria-label="Authentication mode" style="width: 100%;">
+        <div class="px-5 pt-4 border-b border-[var(--border-muted)]">
+          <div class="tabs border-b-0" role="tablist" aria-label="Authentication mode">
             <button
               type="button"
               role="tab"
@@ -548,13 +651,13 @@
 
         <div class="card-body">
           {#if authNotice}
-            <div class="alert alert-info" role="status" style="margin-bottom: var(--space-4);">
+            <div class="alert alert-info mb-4" role="status">
               <p>{authNotice}</p>
             </div>
           {/if}
 
           {#if authError}
-            <div class="alert alert-error" role="alert" style="margin-bottom: var(--space-4);">
+            <div class="alert alert-error mb-4" role="alert">
               <p>{authError}</p>
             </div>
           {/if}
@@ -588,16 +691,18 @@
                   />
                 </div>
 
-                <button type="submit" class="btn btn-primary" disabled={authSubmitting}>
+                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
                   {authSubmitting ? 'Signing in...' : 'Sign in'}
                 </button>
               </form>
 
               {#if oidcEnabled}
-                <div class="oidc-divider" role="separator">
+                <div class="flex items-center gap-3 my-4 text-xs text-[var(--text-secondary)]" role="separator">
+                  <span class="h-px flex-1 bg-[var(--border-muted)]"></span>
                   <span>or</span>
+                  <span class="h-px flex-1 bg-[var(--border-muted)]"></span>
                 </div>
-                <a href="/api/auth/oidc/login" class="btn oidc-login-btn">
+                <a href="/api/auth/oidc/login" class="btn w-full no-underline">
                   Sign in with {oidcDisplayName}
                 </a>
               {/if}
@@ -680,7 +785,7 @@
                   </div>
                 </div>
 
-                <button type="submit" class="btn btn-primary" disabled={authSubmitting}>
+                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
                   {authSubmitting ? 'Creating administrator...' : 'Create administrator account'}
                 </button>
               </form>
@@ -690,22 +795,23 @@
       </section>
     </main>
   {:else}
-    <div class="app-shell">
-      <div
-        class="sidebar-backdrop"
-        class:open={mobileNavOpen}
-        aria-hidden="true"
-        onclick={() => (mobileNavOpen = false)}
-      ></div>
-
-      <aside class="sidebar" class:open={mobileNavOpen} aria-label="Primary navigation">
-        <div class="sidebar-brand">
-          <a
-            href="/"
-            class="brand-link"
-            onclick={(e) => navigate(e, ALL_ROUTES[0])}
+    <header
+      bind:this={headerEl}
+      class="sticky top-0 z-40 bg-[var(--bg-surface)] border-b border-[var(--border-default)] shadow-[var(--shadow-sm)]"
+    >
+      <div class="max-w-[1440px] mx-auto px-4 lg:px-6 h-14 flex items-center justify-between gap-2">
+        <!-- Left: Brand + Primary Dropdown Navigation -->
+        <div class="flex items-center gap-1 min-w-0">
+          <button
+            type="button"
+            class="inline-flex items-center gap-2 px-2 py-1.5 -ml-2 rounded-md text-[var(--text-primary)] font-bold text-[0.95rem] tracking-tight hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer border-0 bg-transparent shrink-0"
+            onclick={() => navigateToRoute('dashboard')}
+            aria-current={currentRoute === 'dashboard' ? 'page' : undefined}
           >
-            <span class="brand-mark" aria-hidden="true">
+            <span
+              class="w-7 h-7 rounded-md bg-[var(--accent)] text-[var(--accent-contrast)] inline-flex items-center justify-center shrink-0"
+              aria-hidden="true"
+            >
               <svg viewBox="0 0 20 20" width="16" height="16" focusable="false">
                 <path
                   fill="none"
@@ -716,179 +822,602 @@
                 />
               </svg>
             </span>
-            <span>Signal Book</span>
-          </a>
-
-          <button
-            type="button"
-            class="btn btn-ghost btn-icon sidebar-close-btn"
-            aria-label="Close navigation menu"
-            onclick={() => (mobileNavOpen = false)}
-          >
-            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-              <path
-                fill="currentColor"
-                d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
-              />
-            </svg>
+            <span class="whitespace-nowrap">Signal Book</span>
           </button>
-        </div>
 
-        <nav class="sidebar-nav" aria-label="Main sections">
-          {#each NAV_GROUPS as group}
-            <div class="nav-group">
-              <span class="nav-group-label">{group.label}</span>
-              {#each group.items as item}
-                <a
-                  href={item.path}
-                  class="nav-item"
-                  aria-current={currentRoute === item.id ? 'page' : undefined}
-                  onclick={(e) => navigate(e, item)}
+          <nav class="hidden lg:flex items-center gap-0.5 ml-2" aria-label="Primary navigation">
+            <!-- Logbook Dropdown -->
+            <div class="relative">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('logbook')
+                  ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                  : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                aria-expanded={openMenu === 'logbook'}
+                aria-haspopup="true"
+                onclick={() => toggleMenu('logbook')}
+              >
+                <span>Logbook</span>
+                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+
+              {#if openMenu === 'logbook'}
+                <div
+                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
                 >
-                  <span>{item.label}</span>
-                </a>
-              {/each}
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}
+                  >
+                    Logbook overview
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'confirmed' })}
+                  >
+                    QSL cards
+                  </button>
+                </div>
+              {/if}
             </div>
-          {/each}
-        </nav>
 
-        <div class="sidebar-footer">
-          {#if currentUser}
-            <div>
-              Operator
-              <strong class="callsign">{currentUser.active_callsign || currentUser.callsign || currentUser.username}</strong>
+            <!-- QSO Dropdown -->
+            <div class="relative">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('qso')
+                  ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                  : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                aria-expanded={openMenu === 'qso'}
+                aria-haspopup="true"
+                onclick={() => toggleMenu('qso')}
+              >
+                <span>QSO</span>
+                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+
+              {#if openMenu === 'qso'}
+                <div
+                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                >
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('log-qso')}
+                  >
+                    Log QSO (live / post)
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('import-export', { importTab: 'simplefle' })}
+                  >
+                    SimpleFLE import
+                  </button>
+                </div>
+              {/if}
             </div>
-          {/if}
-          {#if appVersion}
-            <div class="mono">Version {appVersion}</div>
-          {/if}
+
+            <!-- Analytics Dropdown -->
+            <div class="relative">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('analytics')
+                  ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                  : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                aria-expanded={openMenu === 'analytics'}
+                aria-haspopup="true"
+                onclick={() => toggleMenu('analytics')}
+              >
+                <span>Analytics</span>
+                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+
+              {#if openMenu === 'analytics'}
+                <div
+                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                >
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('statistics')}
+                  >
+                    Statistics
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('maps', { mapMode: 'qso' })}
+                  >
+                    QSO map
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('maps', { mapMode: 'grid' })}
+                  >
+                    Gridsquare map
+                  </button>
+                </div>
+              {/if}
+            </div>
+
+            <!-- Awards Dropdown -->
+            <div class="relative">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('awards')
+                  ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                  : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                aria-expanded={openMenu === 'awards'}
+                aria-haspopup="true"
+                onclick={() => toggleMenu('awards')}
+              >
+                <span>Awards</span>
+                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+
+              {#if openMenu === 'awards'}
+                <div
+                  class="absolute left-0 top-full mt-1.5 w-72 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 grid grid-cols-2 gap-0.5"
+                >
+                  {#each AWARD_PROGRAMS as program}
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-1.5 rounded-md text-sm cursor-pointer border-0 transition-colors {currentRoute === 'awards' && awardsInitialProgram === program.code
+                        ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                        : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                      onclick={() => navigateToRoute('awards', { awardProgram: program.code })}
+                    >
+                      {program.label}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+
+            <!-- Tools Dropdown -->
+            <div class="relative">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('tools')
+                  ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                  : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                aria-expanded={openMenu === 'tools'}
+                aria-haspopup="true"
+                onclick={() => toggleMenu('tools')}
+              >
+                <span>Tools</span>
+                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+
+              {#if openMenu === 'tools'}
+                <div
+                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                >
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('satellites')}
+                  >
+                    Satellites & passes
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}
+                  >
+                    Import & export
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('system-tasks')}
+                  >
+                    System tasks
+                  </button>
+                </div>
+              {/if}
+            </div>
+          </nav>
         </div>
-      </aside>
 
-      <div class="main-column">
-        <header class="topbar">
-          <div class="topbar-left">
+        <!-- Right: Callsign quick-search, active logbook, UTC clock, theme toggle, operator menu -->
+        <div class="flex items-center gap-2 min-w-0">
+          <!-- Compact callsign quick-search -->
+          <form class="hidden md:flex items-center" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
+            <label for="nav-callsign-search" class="sr-only">Search callsign in logbook</label>
+            <div class="relative flex items-center">
+              <svg
+                class="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-2.5 pointer-events-none"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path
+                  fill="currentColor"
+                  d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"
+                />
+              </svg>
+              <input
+                id="nav-callsign-search"
+                type="search"
+                class="w-32 xl:w-40 h-8 pl-7 pr-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-xs mono uppercase text-[var(--text-primary)] placeholder:normal-case placeholder:font-sans placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:bg-[var(--bg-surface)] transition-colors"
+                placeholder="Callsign..."
+                bind:value={quickSearchInput}
+              />
+            </div>
+          </form>
+
+          <!-- Active Logbook selector dropdown -->
+          <div class="relative hidden sm:block">
             <button
               type="button"
-              class="btn btn-icon mobile-menu-btn"
-              aria-label="Open navigation menu"
-              aria-expanded={mobileNavOpen}
-              onclick={() => (mobileNavOpen = !mobileNavOpen)}
+              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs text-[var(--text-primary)] cursor-pointer transition-colors max-w-[190px]"
+              aria-expanded={openMenu === 'active-logbook'}
+              aria-haspopup="true"
+              aria-label="Select active logbook"
+              onclick={() => toggleMenu('active-logbook')}
             >
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+              {#if activeLogbook}
+                <span class="mono font-semibold text-[var(--status-confirmed)] shrink-0">{activeLogbook.callsign}</span>
+                <span class="truncate text-[var(--text-secondary)] hidden xl:inline">{activeLogbook.name}</span>
+              {:else}
+                <span class="truncate text-[var(--text-secondary)]">All logbooks</span>
+              {/if}
+              <svg class="w-3.5 h-3.5 opacity-70 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+              </svg>
+            </button>
+
+            {#if openMenu === 'active-logbook'}
+              <div
+                class="absolute right-0 top-full mt-1.5 w-64 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+              >
+                <div class="px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]">
+                  Active logbook
+                </div>
+                {#if logbooks.length === 0}
+                  <div class="px-2.5 py-2 text-xs text-[var(--text-secondary)]">
+                    No logbooks loaded yet.
+                  </div>
+                {:else}
+                  {#each logbooks as lb}
+                    {@const isSelected = String(lb.id) === String(activeLogbook?.id)}
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-1.5 rounded-md text-sm flex items-center justify-between gap-2 cursor-pointer border-0 transition-colors {isSelected
+                        ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed)] font-semibold'
+                        : 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'}"
+                      onclick={() => selectActiveLogbook(lb.id)}
+                    >
+                      <span class="min-w-0 flex items-center gap-2">
+                        <span class="mono font-semibold shrink-0">{lb.callsign}</span>
+                        <span class="truncate text-xs opacity-85">{lb.name}</span>
+                      </span>
+                      {#if isSelected}
+                        <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                          <path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z" />
+                        </svg>
+                      {/if}
+                    </button>
+                  {/each}
+                {/if}
+                <div class="my-1 h-px bg-[var(--border-muted)]"></div>
+                <button
+                  type="button"
+                  class="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                  onclick={() => navigateToRoute('settings', { settingsTab: 'logbooks' })}
+                >
+                  Manage logbooks
+                </button>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Live UTC clock -->
+          <div
+            class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] text-xs mono tabular-nums whitespace-nowrap"
+            aria-label="Current UTC time"
+            title={utcNow.date}
+          >
+            <span class="hidden 2xl:inline text-[var(--text-secondary)]">{utcNow.date}</span>
+            <span class="font-medium text-[var(--text-primary)]">{utcNow.time}</span>
+          </div>
+
+          <!-- Theme toggle button -->
+          <button
+            type="button"
+            class="inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] cursor-pointer transition-colors shrink-0"
+            onclick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {#if theme === 'dark'}
+              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  fill="currentColor"
+                  d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.06 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Zm3.536-1.464a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 0 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061ZM2.343 2.343a.75.75 0 0 1 1.061 0l1.06 1.061a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-1.06-1.06a.75.75 0 0 1 0-1.06Z"
+                />
+              </svg>
+            {:else}
+              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  fill="currentColor"
+                  d="M9.598 1.591a.749.749 0 0 1 .785-.175 7.001 7.001 0 1 1-8.967 8.967.75.75 0 0 1 .961-.96 5.5 5.5 0 0 0 7.046-7.046.75.75 0 0 1 .175-.786Zm1.616 1.945a7 7 0 0 1-7.678 7.678 5.499 5.499 0 1 0 7.678-7.678Z"
+                />
+              </svg>
+            {/if}
+          </button>
+
+          <!-- Operator menu -->
+          <div class="relative hidden lg:block">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-[var(--border-default)] text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
+                ? 'bg-[var(--status-confirmed-bg)] border-[var(--status-confirmed)] text-[var(--status-confirmed)] font-semibold'
+                : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--text-primary)]'}"
+              aria-expanded={openMenu === 'operator'}
+              aria-haspopup="true"
+              aria-label="Operator account menu"
+              onclick={() => toggleMenu('operator')}
+            >
+              <span class="mono font-semibold">{operatorCallsign}</span>
+              <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
+              </svg>
+            </button>
+
+            {#if openMenu === 'operator'}
+              <div
+                class="absolute right-0 top-full mt-1.5 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+              >
+                <div class="px-2.5 py-1.5 border-b border-[var(--border-muted)] mb-1">
+                  <div class="mono font-semibold text-sm text-[var(--text-primary)]">{operatorCallsign}</div>
+                  {#if appVersion}
+                    <div class="text-xs text-[var(--text-secondary)] mono">Version {appVersion}</div>
+                  {/if}
+                </div>
+                {#each OPERATOR_MENU_ITEMS as item}
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('settings', { settingsTab: item.tab })}
+                  >
+                    {item.label}
+                  </button>
+                {/each}
+                <div class="my-1 h-px bg-[var(--border-muted)]"></div>
+                <button
+                  type="button"
+                  class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-[var(--status-alert)] hover:bg-[var(--status-alert-bg)] cursor-pointer border-0 bg-transparent transition-colors"
+                  onclick={handleSignOut}
+                >
+                  Sign out
+                </button>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Mobile hamburger menu button (< lg) -->
+          <button
+            type="button"
+            class="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] cursor-pointer transition-colors shrink-0"
+            aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileNavOpen}
+            onclick={() => {
+              mobileNavOpen = !mobileNavOpen;
+              openMenu = '';
+            }}
+          >
+            {#if mobileNavOpen}
+              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  fill="currentColor"
+                  d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
+                />
+              </svg>
+            {:else}
+              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                 <path
                   fill="currentColor"
                   d="M1 2.75A.75.75 0 0 1 1.75 2h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 2.75Zm0 5A.75.75 0 0 1 1.75 7h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 7.75ZM1.75 12h12.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Z"
                 />
               </svg>
-            </button>
+            {/if}
+          </button>
+        </div>
+      </div>
 
-            <div class="topbar-clock mono" aria-label="Current UTC time">
-              <span class="topbar-clock-date muted">{utcNow.date}</span>
-              <span>{utcNow.time}</span>
+      <!-- Mobile responsive navigation drawer -->
+      {#if mobileNavOpen}
+        <nav
+          class="lg:hidden border-t border-[var(--border-default)] bg-[var(--bg-surface)] max-h-[calc(100vh-3.5rem)] overflow-y-auto px-4 py-4 flex flex-col gap-4"
+          aria-label="Mobile navigation"
+        >
+          <form class="flex items-center gap-2" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
+            <label for="mobile-callsign-search" class="sr-only">Search callsign in logbook</label>
+            <input
+              id="mobile-callsign-search"
+              type="search"
+              class="input mono uppercase flex-1"
+              placeholder="Search callsign..."
+              bind:value={quickSearchInput}
+            />
+            <button type="submit" class="btn btn-sm">Search</button>
+          </form>
+
+          {#if logbooks.length > 0}
+            <div class="field sm:hidden">
+              <label for="mobile-logbook-select">Active logbook</label>
+              <select
+                id="mobile-logbook-select"
+                class="select"
+                bind:value={activeLogbookId}
+              >
+                {#each logbooks as lb}
+                  <option value={String(lb.id)}>{lb.callsign} ({lb.name})</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="flex flex-col gap-1">
+              <div class="px-2 text-xs font-semibold text-[var(--text-secondary)]">Logbook</div>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}>Logbook overview</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'confirmed' })}>QSL cards</button>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <div class="px-2 text-xs font-semibold text-[var(--text-secondary)]">QSO</div>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('log-qso')}>Log QSO (live / post)</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'simplefle' })}>SimpleFLE import</button>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <div class="px-2 text-xs font-semibold text-[var(--text-secondary)]">Analytics</div>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('statistics')}>Statistics</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('maps', { mapMode: 'qso' })}>QSO map</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('maps', { mapMode: 'grid' })}>Gridsquare map</button>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <div class="px-2 text-xs font-semibold text-[var(--text-secondary)]">Tools</div>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('satellites')}>Satellites & passes</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}>Import & export</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('system-tasks')}>System tasks</button>
             </div>
           </div>
 
-          <div class="topbar-right">
-            <div class="logbook-picker">
-              <label for="active-logbook-select" class="sr-only">Active logbook</label>
-              <select
-                id="active-logbook-select"
-                class="select"
-                bind:value={activeLogbookId}
-                disabled={logbooks.length === 0}
-              >
-                {#if logbooks.length === 0}
-                  <option value="">All personal logbooks</option>
-                {:else}
-                  {#each logbooks as lb}
-                    <option value={String(lb.id)}>
-                      {lb.name} ({lb.callsign})
-                    </option>
-                  {/each}
-                {/if}
-              </select>
+          <div class="flex flex-col gap-1.5 pt-2 border-t border-[var(--border-muted)]">
+            <div class="px-2 text-xs font-semibold text-[var(--text-secondary)]">Awards</div>
+            <div class="grid grid-cols-3 sm:grid-cols-4 gap-1">
+              {#each AWARD_PROGRAMS as program}
+                <button
+                  type="button"
+                  class="text-left px-2 py-1.5 rounded-md text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer"
+                  onclick={() => navigateToRoute('awards', { awardProgram: program.code })}
+                >
+                  {program.label}
+                </button>
+              {/each}
             </div>
+          </div>
 
+          <div class="flex flex-col gap-1 pt-2 border-t border-[var(--border-muted)]">
+            <div class="px-2 text-xs font-semibold text-[var(--text-secondary)]">
+              Operator <span class="mono">{operatorCallsign}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              {#each OPERATOR_MENU_ITEMS as item}
+                <button
+                  type="button"
+                  class="text-left px-2 py-1.5 rounded-md text-sm text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] border-0 bg-transparent cursor-pointer"
+                  onclick={() => navigateToRoute('settings', { settingsTab: item.tab })}
+                >
+                  {item.label}
+                </button>
+              {/each}
+            </div>
             <button
               type="button"
-              class="btn btn-sm"
-              onclick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              class="mt-1 text-left px-2 py-1.5 rounded-md text-sm text-[var(--status-alert)] hover:bg-[var(--status-alert-bg)] border-0 bg-transparent cursor-pointer"
+              onclick={handleSignOut}
             >
-              {theme === 'dark' ? 'Light' : 'Dark'}
-            </button>
-
-            <button type="button" class="btn btn-sm" onclick={handleSignOut}>
               Sign out
             </button>
           </div>
-        </header>
+        </nav>
+      {/if}
+    </header>
 
-        <main id="main-content" class="page-content">
-          <div class="page-header">
-            <div>
-              <h1>{activeRouteMeta.label}</h1>
-              <p>{activeRouteMeta.description}</p>
-            </div>
-            {#if activeLogbook}
-              <StatusBadge
-                variant="confirmed"
-                label={`${activeLogbook.callsign} logbook`}
-              />
-            {/if}
-          </div>
-
-          {#if currentRoute === 'dashboard'}
-            <Dashboard {activeLogbook} onNavigate={navigateById} />
-          {:else if currentRoute === 'log-qso'}
-            <LogQSO {activeLogbook} stationLocations={activeStationLocations} {operatorCallsign} />
-          {:else if currentRoute === 'logbook'}
-            <Logbook {activeLogbook} />
-          {:else if currentRoute === 'maps'}
-            <Maps {activeLogbook} />
-          {:else if currentRoute === 'statistics'}
-            <Statistics {activeLogbook} />
-          {:else if currentRoute === 'awards'}
-            <Awards {activeLogbook} bind:personalScope={awardsPersonalScope} />
-          {:else if currentRoute === 'satellites'}
-            <Satellites {activeLogbook} />
-          {:else if currentRoute === 'import-export'}
-            <ImportExport {activeLogbook} stationLocations={activeStationLocations} />
-          {:else if currentRoute === 'settings'}
-            <Settings {bootstrap} {activeLogbook} onRefresh={loadSessionContext} />
-          {:else if currentRoute === 'system-tasks'}
-            <SystemTasks />
-          {:else}
-            <Dashboard {activeLogbook} onNavigate={navigateById} />
-          {/if}
-        </main>
+    <main id="main-content" class="max-w-[1440px] mx-auto w-full px-4 lg:px-6 py-5 flex-1 flex flex-col gap-5">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">{activeRouteMeta.label}</h1>
+          <p class="mt-1 text-sm text-[var(--text-secondary)] max-w-[65ch]">{activeRouteMeta.description}</p>
+        </div>
+        {#if activeLogbook}
+          <StatusBadge
+            variant="confirmed"
+            label={`${activeLogbook.callsign} logbook`}
+          />
+        {/if}
       </div>
-    </div>
+
+      {#if currentRoute === 'dashboard'}
+        <Dashboard
+          {activeLogbook}
+          onNavigate={navigateById}
+          tileUrl={mapTileUrl}
+          attribution={mapAttribution}
+        />
+      {:else if currentRoute === 'log-qso'}
+        <LogQSO {activeLogbook} stationLocations={activeStationLocations} {operatorCallsign} />
+      {:else if currentRoute === 'logbook'}
+        <Logbook
+          {activeLogbook}
+          initialSearch={logbookInitialSearch}
+          initialQslFilter={logbookInitialQslFilter}
+          navigationNonce={navNonce}
+        />
+      {:else if currentRoute === 'maps'}
+        <Maps
+          {activeLogbook}
+          tileUrl={mapTileUrl}
+          attribution={mapAttribution}
+          initialMode={mapInitialMode}
+          navigationNonce={navNonce}
+        />
+      {:else if currentRoute === 'statistics'}
+        <Statistics {activeLogbook} />
+      {:else if currentRoute === 'awards'}
+        <Awards
+          {activeLogbook}
+          bind:personalScope={awardsPersonalScope}
+          initialProgram={awardsInitialProgram}
+          navigationNonce={navNonce}
+        />
+      {:else if currentRoute === 'satellites'}
+        <Satellites {activeLogbook} />
+      {:else if currentRoute === 'import-export'}
+        <ImportExport
+          {activeLogbook}
+          stationLocations={activeStationLocations}
+          initialTab={importInitialTab}
+          navigationNonce={navNonce}
+        />
+      {:else if currentRoute === 'settings'}
+        <Settings
+          {bootstrap}
+          {activeLogbook}
+          onRefresh={loadSessionContext}
+          initialTab={settingsInitialTab}
+          navigationNonce={navNonce}
+        />
+      {:else if currentRoute === 'system-tasks'}
+        <SystemTasks />
+      {:else}
+        <Dashboard
+          {activeLogbook}
+          onNavigate={navigateById}
+          tileUrl={mapTileUrl}
+          attribution={mapAttribution}
+        />
+      {/if}
+    </main>
   {/if}
 </div>
-
-<style>
-  .oidc-divider {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    margin: var(--space-4) 0;
-    color: var(--text-secondary);
-    font-size: 0.8125rem;
-  }
-
-  .oidc-divider::before,
-  .oidc-divider::after {
-    content: '';
-    flex: 1;
-    height: 1px;
-    background-color: var(--border-muted);
-  }
-
-  .oidc-login-btn {
-    width: 100%;
-    justify-content: center;
-    text-decoration: none;
-  }
-</style>
