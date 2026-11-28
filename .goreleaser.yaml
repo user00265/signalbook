@@ -60,10 +60,11 @@ dockers_v2:
     images:
       - ghcr.io/user00265/signalbook
     tags:
-      - 'v{{ .Version }}'
-      - '{{ if not .IsSnapshot }}v{{ .Major }}.{{ .Minor }}{{ end }}'
-      - '{{ if not .IsSnapshot }}v{{ .Major }}{{ end }}'
-      - '{{ if not .IsSnapshot }}latest{{ end }}'
+      - '{{ if eq (index .Env "BUILD_NEXT") "true" }}next{{ end }}'
+      - '{{ if ne (index .Env "BUILD_NEXT") "true" }}v{{ .Version }}{{ end }}'
+      - '{{ if and (not .IsSnapshot) (ne (index .Env "BUILD_NEXT") "true") }}v{{ .Major }}.{{ .Minor }}{{ end }}'
+      - '{{ if and (not .IsSnapshot) (ne (index .Env "BUILD_NEXT") "true") }}v{{ .Major }}{{ end }}'
+      - '{{ if and (not .IsSnapshot) (ne (index .Env "BUILD_NEXT") "true") }}latest{{ end }}'
     platforms:
       - linux/amd64
       - linux/arm64
@@ -82,7 +83,11 @@ dockers_v2:
 snapshot:
   version_template: '{{ incpatch .Version }}-next'
 
+nightly:
+  version_template: '{{ incpatch .Version }}-next'
+
 release:
+  disable: '{{ if eq (index .Env "BUILD_NEXT") "true" }}true{{ end }}'
   github:
     owner: user00265
     name: signalbook
