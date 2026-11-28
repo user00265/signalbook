@@ -21,6 +21,7 @@ import (
 	"github.com/user00265/signalbook/internal/config"
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/lotw"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/refdata"
@@ -49,6 +50,7 @@ type Deps struct {
 	Blobs      blobstore.Store
 	QSOs       *qso.Service
 	RefData    *refdata.Service
+	LoTW       *lotw.Service
 	Sessions   session.Store
 	Leases     lease.Store
 	Queue      queue.Queue
@@ -160,6 +162,20 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Delete("/logbooks/{id}/qsos/{qsoId}", s.handleDeleteQSO)
 			authed.Post("/logbooks/{id}/import/adif", s.handleImportADIF)
 			authed.Get("/logbooks/{id}/export/adif", s.handleExportADIF)
+
+			authed.Get("/provider-accounts", s.handleListProviderAccounts)
+			authed.Post("/provider-accounts", s.handleCreateProviderAccount)
+			authed.Delete("/provider-accounts/{id}", s.handleDeleteProviderAccount)
+			authed.Post("/logbooks/{id}/providers", s.handleLinkLogbookProvider)
+
+			authed.Get("/lotw/certs", s.handleListLoTWCerts)
+			authed.Post("/lotw/certs/p12", s.handleImportLoTWP12)
+			authed.Post("/lotw/certs/{id}/renew", s.handleRenewLoTWCert)
+			authed.Post("/lotw/certs/tq6", s.handlePairLoTWTQ6)
+			authed.Delete("/lotw/certs/{id}", s.handleDeleteLoTWCert)
+
+			authed.Post("/logbooks/{id}/lotw/upload", s.handleLoTWUpload)
+			authed.Post("/logbooks/{id}/lotw/download", s.handleLoTWDownload)
 
 			authed.Route("/demo", s.mountDemoRoutes)
 		})

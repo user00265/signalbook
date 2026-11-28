@@ -1,0 +1,878 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	gabbi "github.com/user00265/go-gabbi"
+	"gorm.io/gorm"
+
+	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/id"
+	"github.com/user00265/signalbook/internal/lotw"
+	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/worker"
+)
+
+const (
+	maxLoTWCertUploadBytes = 2 << 20 // 2 MiB
+	providerOwnerUser      = "user"
+	providerOwnerLogbook   = "logbook"
+)
+
+type providerAccountResponse struct {
+	ID        string    `json:"id"`
+	OwnerType string    `json:"owner_type"`
+	OwnerID   string    `json:"owner_id"`
+	Provider  string    `json:"provider"`
+	Label     string    `json:"label"`
+	Username  string    `json:"username"`
+	HasSecret bool      `json:"has_secret"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type createProviderAccountRequest struct {
+	OwnerType string `json:"owner_type"`
+	OwnerID   string `json:"owner_id"`
+	Provider  string `json:"provider"`
+	Label     string `json:"label"`
+	Username  string `json:"username"`
+	Secret    string `json:"secret"`
+	ExtraJSON string `json:"extra_json"`
+}
+
+type linkLogbookProviderRequest struct {
+	Provider          string `json:"provider"`
+	ProviderAccountID string `json:"provider_account_id"`
+	UploadEnabled     bool   `json:"upload_enabled"`
+	DownloadEnabled   bool   `json:"download_enabled"`
+}
+
+type renewLoTWCertRequest struct {
+	ConfirmInvalidate bool   `json:"confirm_invalidate"`
+	Email             string `json:"email"`
+}
+
+func toProviderAccountResponse(a model.ProviderAccount) providerAccountResponse {
+	return providerAccountResponse{
+		ID:        a.ID,
+		OwnerType: a.OwnerType,
+		OwnerID:   a.OwnerID,
+		Provider:  a.Provider,
+		Label:     a.Label,
+		Username:  a.Username,
+		HasSecret: a.Secret != "",
+		CreatedAt: a.CreatedAt,
+		UpdatedAt: a.UpdatedAt,
+	}
+}
+
+func (s *server) requireLoTWService(w http.ResponseWriter) bool {
+	if s.deps.LoTW == nil {
+		writeError(w, http.StatusServiceUnavailable, "LoTW service is not configured")
+		return false
+	}
+	return true
+}
+
+func demoLoTWCertSummaries() []lotw.CertSummary {
+	now := time.Now().UTC()
+	qsoStart := time.Date(2019, time.January, 1, 0, 0, 0, 0, time.UTC)
+	notBefore := now.AddDate(-2, 0, 0)
+	notAfter := now.AddDate(1, 0, 0)
+	lastUpload := now.Add(-6 * time.Hour)
+	return []lotw.CertSummary{
+		{
+			ID:               "01950000-0000-7000-8000-00000000c001",
+			Callsign:         "KF0ACN",
+			DXCC:             291,
+			Serial:           "4829104",
+			Status:           "active",
+			QSOStartDate:     &qsoStart,
+			NotBefore:        notBefore,
+			NotAfter:         notAfter,
+			DaysUntilExpiry:  int(notAfter.Sub(now) / (24 * time.Hour)),
+			ExpiringSoon:     false,
+			Expired:          false,
+			LastUploadAt:     &lastUpload,
+			LastUploadStatus: "File queued for processing",
+		},
+	}
+}
+
+func demoProviderAccounts() []providerAccountResponse {
+	now := time.Now().UTC()
+	return []providerAccountResponse{
+		{
+			ID:        "01950000-0000-7000-8000-00000000a001",
+			OwnerType: providerOwnerUser,
+			OwnerID:   "demo-user",
+			Provider:  "lotw",
+			Label:     "ARRL LoTW (Demo)",
+			Username:  "KF0ACN",
+			HasSecret: true,
+			CreatedAt: now.AddDate(0, -2, 0),
+			UpdatedAt: now.AddDate(0, -1, 0),
+		},
+	}
+}
+
+func (s *server) handleListProviderAccounts(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"accounts": demoProviderAccounts(),
+		})
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	ownerType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("owner_type")))
+	ownerID := strings.TrimSpace(r.URL.Query().Get("owner_id"))
+	provider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+
+	query := s.deps.DB.WithContext(r.Context()).Model(&model.ProviderAccount{})
+	switch ownerType {
+	case providerOwnerUser:
+		query = query.Where("owner_type = ? AND owner_id = ?", providerOwnerUser, userID)
+	case providerOwnerLogbook:
+		if ownerID == "" {
+			writeError(w, http.StatusBadRequest, "owner_id is required when owner_type is logbook")
+			return
+		}
+		if _, _, ok := s.requireLogbookRole(w, r, ownerID, authz.ActionManageCredentials); !ok {
+			return
+		}
+		query = query.Where("owner_type = ? AND owner_id = ?", providerOwnerLogbook, ownerID)
+	case "":
+		var members []model.LogbookMember
+		if err := s.deps.DB.WithContext(r.Context()).Where("user_id = ?", userID).Find(&members).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook memberships for provider accounts", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load provider accounts")
+			return
+		}
+		manageableLogbooks := make([]string, 0, len(members))
+		for _, m := range members {
+			if authz.Can(m.Role, authz.ActionManageCredentials) {
+				manageableLogbooks = append(manageableLogbooks, m.LogbookID)
+			}
+		}
+		if len(manageableLogbooks) > 0 {
+			query = query.Where(
+				"(owner_type = ? AND owner_id = ?) OR (owner_type = ? AND owner_id IN ?)",
+				providerOwnerUser, userID, providerOwnerLogbook, manageableLogbooks,
+			)
+		} else {
+			query = query.Where("owner_type = ? AND owner_id = ?", providerOwnerUser, userID)
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "owner_type must be user or logbook")
+		return
+	}
+
+	if provider != "" {
+		query = query.Where("provider = ?", provider)
+	}
+
+	var rows []model.ProviderAccount
+	if err := query.Order("provider ASC, created_at ASC").Find(&rows).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list provider accounts", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load provider accounts")
+		return
+	}
+
+	accounts := make([]providerAccountResponse, 0, len(rows))
+	for _, row := range rows {
+		accounts = append(accounts, toProviderAccountResponse(row))
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accounts": accounts,
+	})
+}
+
+func (s *server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Request) {
+	var req createProviderAccountRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		writeError(w, http.StatusBadRequest, "provider is required")
+		return
+	}
+
+	ownerType := strings.ToLower(strings.TrimSpace(req.OwnerType))
+	if ownerType == "" {
+		ownerType = providerOwnerUser
+	}
+	if ownerType != providerOwnerUser && ownerType != providerOwnerLogbook {
+		writeError(w, http.StatusBadRequest, "owner_type must be user or logbook")
+		return
+	}
+
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		label = provider
+	}
+
+	if s.deps.DB == nil {
+		now := time.Now().UTC()
+		demoID, err := id.New()
+		if err != nil {
+			demoID = "01950000-0000-7000-8000-00000000a099"
+		}
+		ownerID := strings.TrimSpace(req.OwnerID)
+		if ownerType == providerOwnerUser || ownerID == "" {
+			ownerID = "demo-user"
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"account": providerAccountResponse{
+				ID:        demoID,
+				OwnerType: ownerType,
+				OwnerID:   ownerID,
+				Provider:  provider,
+				Label:     label,
+				Username:  strings.TrimSpace(req.Username),
+				HasSecret: req.Secret != "",
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		})
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	ownerID := userID
+	if ownerType == providerOwnerLogbook {
+		ownerID = strings.TrimSpace(req.OwnerID)
+		if ownerID == "" {
+			writeError(w, http.StatusBadRequest, "owner_id is required for logbook-owned provider accounts")
+			return
+		}
+		if _, _, ok := s.requireLogbookRole(w, r, ownerID, authz.ActionManageCredentials); !ok {
+			return
+		}
+	}
+
+	accountID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate provider account ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create provider account")
+		return
+	}
+
+	now := time.Now().UTC()
+	acct := model.ProviderAccount{
+		ID:        accountID,
+		OwnerType: ownerType,
+		OwnerID:   ownerID,
+		Provider:  provider,
+		Label:     label,
+		Username:  strings.TrimSpace(req.Username),
+		Secret:    req.Secret,
+		ExtraJSON: req.ExtraJSON,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	if err := s.deps.DB.WithContext(r.Context()).Create(&acct).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to create provider account", "owner_type", ownerType, "owner_id", ownerID, "provider", provider, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create provider account")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"account": toProviderAccountResponse(acct),
+	})
+}
+
+func (s *server) handleDeleteProviderAccount(w http.ResponseWriter, r *http.Request) {
+	accountID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if accountID == "" {
+		writeError(w, http.StatusBadRequest, "provider account ID is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":      accountID,
+			"deleted": true,
+		})
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var acct model.ProviderAccount
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", accountID).First(&acct).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "provider account not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load provider account for delete", "account_id", accountID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete provider account")
+		return
+	}
+
+	switch acct.OwnerType {
+	case providerOwnerUser:
+		if acct.OwnerID != userID {
+			writeError(w, http.StatusNotFound, "provider account not found")
+			return
+		}
+	case providerOwnerLogbook:
+		if _, _, ok := s.requireLogbookRole(w, r, acct.OwnerID, authz.ActionManageCredentials); !ok {
+			return
+		}
+	default:
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return
+	}
+
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("provider_account_id = ?", accountID).Delete(&model.LogbookProviderLink{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", accountID).Delete(&model.ProviderAccount{}).Error
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to delete provider account", "account_id", accountID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete provider account")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      accountID,
+		"deleted": true,
+	})
+}
+
+func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if logbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+
+	var req linkLogbookProviderRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	accountID := strings.TrimSpace(req.ProviderAccountID)
+	if accountID == "" {
+		writeError(w, http.StatusBadRequest, "provider_account_id is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		now := time.Now().UTC()
+		provider := strings.ToLower(strings.TrimSpace(req.Provider))
+		if provider == "" {
+			provider = "lotw"
+		}
+		linkID, err := id.New()
+		if err != nil {
+			linkID = "01950000-0000-7000-8000-00000000b001"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"link": model.LogbookProviderLink{
+				ID:                linkID,
+				LogbookID:         logbookID,
+				Provider:          provider,
+				ProviderAccountID: accountID,
+				UploadEnabled:     req.UploadEnabled,
+				DownloadEnabled:   req.DownloadEnabled,
+				CreatedAt:         now,
+				UpdatedAt:         now,
+			},
+		})
+		return
+	}
+
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageCredentials)
+	if !ok {
+		return
+	}
+
+	var acct model.ProviderAccount
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", accountID).First(&acct).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "provider account not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load provider account for linking", "account_id", accountID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to link provider account")
+		return
+	}
+
+	canUseAccount := (acct.OwnerType == providerOwnerUser && acct.OwnerID == userID) ||
+		(acct.OwnerType == providerOwnerLogbook && acct.OwnerID == logbookID)
+	if !canUseAccount {
+		writeError(w, http.StatusForbidden, "insufficient permissions for provider account")
+		return
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		provider = acct.Provider
+	}
+	if provider != acct.Provider {
+		writeError(w, http.StatusBadRequest, "provider does not match provider account")
+		return
+	}
+
+	now := time.Now().UTC()
+	var (
+		link    model.LogbookProviderLink
+		created bool
+	)
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		err := tx.Where("logbook_id = ? AND provider = ?", logbookID, provider).First(&link).Error
+		if err == nil {
+			link.ProviderAccountID = acct.ID
+			link.UploadEnabled = req.UploadEnabled
+			link.DownloadEnabled = req.DownloadEnabled
+			link.UpdatedAt = now
+			return tx.Save(&link).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		linkID, err := id.New()
+		if err != nil {
+			return err
+		}
+		link = model.LogbookProviderLink{
+			ID:                linkID,
+			LogbookID:         logbookID,
+			Provider:          provider,
+			ProviderAccountID: acct.ID,
+			UploadEnabled:     req.UploadEnabled,
+			DownloadEnabled:   req.DownloadEnabled,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+		created = true
+		return tx.Create(&link).Error
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to link provider account to logbook", "logbook_id", logbookID, "provider", provider, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to link provider account")
+		return
+	}
+
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"link": link,
+	})
+}
+
+func (s *server) handleListLoTWCerts(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"certs":           demoLoTWCertSummaries(),
+			"renewal_warning": gabbi.RenewalWarning,
+		})
+		return
+	}
+	if !s.requireLoTWService(w) {
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	certs, err := s.deps.LoTW.ListCerts(r.Context(), providerOwnerUser, userID)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list LoTW certificates", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load LoTW certificates")
+		return
+	}
+	if certs == nil {
+		certs = make([]lotw.CertSummary, 0)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"certs":           certs,
+		"renewal_warning": gabbi.RenewalWarning,
+	})
+}
+
+func (s *server) handleImportLoTWP12(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoTWCertUploadBytes)
+	if err := r.ParseMultipartForm(maxLoTWCertUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "failed to parse multipart upload")
+		return
+	}
+
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file upload field is required")
+		return
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	p12Bytes, err := io.ReadAll(io.LimitReader(file, maxLoTWCertUploadBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read uploaded file")
+		return
+	}
+	if len(p12Bytes) == 0 {
+		writeError(w, http.StatusBadRequest, "uploaded file is empty")
+		return
+	}
+	if len(p12Bytes) > maxLoTWCertUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "certificate file exceeds 2 MiB limit")
+		return
+	}
+
+	password := r.FormValue("password")
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"cert": demoLoTWCertSummaries()[0],
+		})
+		return
+	}
+	if !s.requireLoTWService(w) {
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	summary, err := s.deps.LoTW.ImportPKCS12(r.Context(), providerOwnerUser, userID, p12Bytes, password)
+	if err != nil {
+		if errors.Is(err, lotw.ErrInvalidInput) || strings.Contains(err.Error(), "validate pkcs12") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to import LoTW pkcs12 certificate", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to import LoTW certificate")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"cert": summary,
+	})
+}
+
+func (s *server) handleRenewLoTWCert(w http.ResponseWriter, r *http.Request) {
+	certID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if certID == "" {
+		writeError(w, http.StatusBadRequest, "certificate ID is required")
+		return
+	}
+
+	var req renewLoTWCertRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !req.ConfirmInvalidate {
+		writeError(w, http.StatusBadRequest, "confirm_invalidate must be true to confirm invalidating the current certificate")
+		return
+	}
+	email := strings.TrimSpace(req.Email)
+	if email == "" {
+		writeError(w, http.StatusBadRequest, "email is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		pendingID, err := id.New()
+		if err != nil {
+			pendingID = "01950000-0000-7000-8000-00000000d001"
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"pending_renewal": model.LoTWPendingRenewal{
+				ID:           pendingID,
+				OwnerType:    providerOwnerUser,
+				OwnerID:      "demo-user",
+				Callsign:     "KF0ACN",
+				DXCC:         291,
+				SourceCertID: certID,
+				CreatedAt:    time.Now().UTC(),
+			},
+		})
+		return
+	}
+	if !s.requireLoTWService(w) {
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	pending, err := s.deps.LoTW.RequestRenewal(r.Context(), providerOwnerUser, userID, certID, email)
+	if err != nil {
+		switch {
+		case errors.Is(err, lotw.ErrNotFound):
+			writeError(w, http.StatusNotFound, "LoTW certificate not found")
+		case errors.Is(err, lotw.ErrCertExpired), errors.Is(err, lotw.ErrInvalidInput):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to submit LoTW certificate renewal", "user_id", userID, "cert_id", certID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to submit LoTW renewal request")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"pending_renewal": pending,
+	})
+}
+
+func (s *server) handlePairLoTWTQ6(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoTWCertUploadBytes)
+	if err := r.ParseMultipartForm(maxLoTWCertUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "failed to parse multipart upload")
+		return
+	}
+
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file upload field is required")
+		return
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	tq6Bytes, err := io.ReadAll(io.LimitReader(file, maxLoTWCertUploadBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read uploaded file")
+		return
+	}
+	if len(tq6Bytes) == 0 {
+		writeError(w, http.StatusBadRequest, "uploaded file is empty")
+		return
+	}
+	if len(tq6Bytes) > maxLoTWCertUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "tq6 file exceeds 2 MiB limit")
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"cert": demoLoTWCertSummaries()[0],
+		})
+		return
+	}
+	if !s.requireLoTWService(w) {
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	summary, err := s.deps.LoTW.PairTQ6(r.Context(), providerOwnerUser, userID, tq6Bytes)
+	if err != nil {
+		switch {
+		case errors.Is(err, lotw.ErrInvalidInput),
+			errors.Is(err, lotw.ErrNoMatchingPending),
+			errors.Is(err, gabbi.ErrNoCertificate),
+			strings.Contains(err.Error(), "parse tq6"):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to pair LoTW tq6 certificate", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to pair LoTW certificate")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"cert": summary,
+	})
+}
+
+func (s *server) handleDeleteLoTWCert(w http.ResponseWriter, r *http.Request) {
+	certID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if certID == "" {
+		writeError(w, http.StatusBadRequest, "certificate ID is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":      certID,
+			"deleted": true,
+		})
+		return
+	}
+	if !s.requireLoTWService(w) {
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	if err := s.deps.LoTW.DeleteCert(r.Context(), providerOwnerUser, userID, certID); err != nil {
+		switch {
+		case errors.Is(err, lotw.ErrNotFound):
+			writeError(w, http.StatusNotFound, "LoTW certificate not found")
+		case errors.Is(err, lotw.ErrInvalidInput):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to delete LoTW certificate", "user_id", userID, "cert_id", certID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to delete LoTW certificate")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      certID,
+		"deleted": true,
+	})
+}
+
+func (s *server) handleLoTWUpload(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if logbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		jobID, err := id.New()
+		if err != nil {
+			jobID = "01950000-0000-7000-8000-00000000e001"
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job_id": jobID,
+			"status": queue.StatusPending,
+		})
+		return
+	}
+
+	userID, role, ok := s.requireLogbookMember(w, r, logbookID)
+	if !ok {
+		return
+	}
+	if !authz.Can(role, authz.ActionManageCredentials) && !authz.Can(role, authz.ActionLogQSO) {
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return
+	}
+	if s.deps.Queue == nil {
+		writeError(w, http.StatusServiceUnavailable, "background job queue is not configured")
+		return
+	}
+
+	payloadBytes, err := json.Marshal(worker.LoTWUploadPayload{
+		LogbookID: logbookID,
+		OwnerType: providerOwnerUser,
+		OwnerID:   userID,
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to encode LoTW upload payload", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue LoTW upload")
+		return
+	}
+
+	jobID, err := s.deps.Queue.Enqueue(r.Context(), worker.TaskLoTWUpload, payloadBytes, queue.EnqueueOptions{})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to enqueue LoTW upload job", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue LoTW upload")
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": jobID,
+		"status": queue.StatusPending,
+	})
+}
+
+func (s *server) handleLoTWDownload(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if logbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		jobID, err := id.New()
+		if err != nil {
+			jobID = "01950000-0000-7000-8000-00000000e002"
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job_id": jobID,
+			"status": queue.StatusPending,
+		})
+		return
+	}
+
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageCredentials); !ok {
+		return
+	}
+	if s.deps.Queue == nil {
+		writeError(w, http.StatusServiceUnavailable, "background job queue is not configured")
+		return
+	}
+
+	payloadBytes, err := json.Marshal(worker.LoTWDownloadPayload{
+		LogbookID: logbookID,
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to encode LoTW download payload", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue LoTW download")
+		return
+	}
+
+	jobID, err := s.deps.Queue.Enqueue(r.Context(), worker.TaskLoTWDownload, payloadBytes, queue.EnqueueOptions{})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to enqueue LoTW download job", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue LoTW download")
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": jobID,
+		"status": queue.StatusPending,
+	})
+}

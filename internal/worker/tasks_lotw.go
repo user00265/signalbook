@@ -1,0 +1,87 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+
+	"github.com/user00265/signalbook/internal/lotw"
+	"github.com/user00265/signalbook/internal/queue"
+)
+
+// Task type identifiers for background LoTW sync jobs.
+const (
+	TaskLoTWUpload   = "lotw.upload"
+	TaskLoTWDownload = "lotw.download"
+)
+
+// LoTWUploadPayload carries the parameters for a background LoTW QSO upload job.
+type LoTWUploadPayload struct {
+	LogbookID string `json:"logbook_id"`
+	OwnerType string `json:"owner_type"`
+	OwnerID   string `json:"owner_id"`
+}
+
+// LoTWDownloadPayload carries the parameters for a background LoTW confirmation download job.
+type LoTWDownloadPayload struct {
+	LogbookID string `json:"logbook_id"`
+}
+
+// RegisterLoTWTasks registers the LoTW upload and confirmation download job handlers on rt.
+func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
+	if rt == nil || svc == nil {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	rt.Register(TaskLoTWUpload, func(ctx context.Context, job queue.Job) error {
+		var payload LoTWUploadPayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return fmt.Errorf("worker: decode lotw upload payload: %w", err)
+		}
+
+		report, err := svc.UploadQSOs(ctx, payload.LogbookID, payload.OwnerType, payload.OwnerID)
+		if err != nil {
+			return fmt.Errorf("worker: lotw upload for logbook %s: %w", payload.LogbookID, err)
+		}
+
+		logger.InfoContext(
+			ctx,
+			"lotw upload completed",
+			"job_id", job.ID,
+			"logbook_id", payload.LogbookID,
+			"owner_type", payload.OwnerType,
+			"owner_id", payload.OwnerID,
+			"signed", report.Signed,
+			"duplicates", report.Duplicates,
+			"errors", report.Errors,
+		)
+		return nil
+	})
+
+	rt.Register(TaskLoTWDownload, func(ctx context.Context, job queue.Job) error {
+		var payload LoTWDownloadPayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return fmt.Errorf("worker: decode lotw download payload: %w", err)
+		}
+
+		report, err := svc.DownloadConfirmations(ctx, payload.LogbookID)
+		if err != nil {
+			return fmt.Errorf("worker: lotw download for logbook %s: %w", payload.LogbookID, err)
+		}
+
+		logger.InfoContext(
+			ctx,
+			"lotw download completed",
+			"job_id", job.ID,
+			"logbook_id", payload.LogbookID,
+			"total", report.Total,
+			"confirmed", report.Confirmed,
+			"unmatched", report.Unmatched,
+		)
+		return nil
+	})
+}
