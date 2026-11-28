@@ -1,0 +1,200 @@
+// Package refdata fetches, parses, and stores external amateur radio reference datasets.
+package refdata
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/store/model"
+)
+
+// DefaultClubLogAPIKey may be set at build time via -ldflags -X.
+// It is never hardcoded in source; Config.ClubLogAPIKey overrides it when set.
+var DefaultClubLogAPIKey string
+
+// Config holds runtime settings for reference data synchronization.
+type Config struct {
+	ClubLogAPIKey string
+	InstanceID    string
+}
+
+// Service coordinates reference data downloads, parsing, and persistence.
+type Service struct {
+	db         *gorm.DB
+	httpClient *http.Client
+	leases     lease.Store
+	cfg        Config
+	logger     *slog.Logger
+}
+
+// NewService constructs a reference data Service using injected dependencies.
+func NewService(db *gorm.DB, httpClient *http.Client, leases lease.Store, cfg Config, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{
+		db:         db,
+		httpClient: httpClient,
+		leases:     leases,
+		cfg:        cfg,
+		logger:     logger,
+	}
+}
+
+func (s *Service) clubLogAPIKey() string {
+	if key := strings.TrimSpace(s.cfg.ClubLogAPIKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(DefaultClubLogAPIKey)
+}
+
+func (s *Service) instanceID() string {
+	if id := strings.TrimSpace(s.cfg.InstanceID); id != "" {
+		return id
+	}
+	return "refdata-worker"
+}
+
+func (s *Service) fetchBytes(ctx context.Context, url string) ([]byte, error) {
+	if s.httpClient == nil {
+		return nil, errors.New("http client is required")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request for %s: %w", url, err)
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", url, err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			s.logger.WarnContext(ctx, "failed to close response body", "url", url, "err", closeErr)
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch %s: unexpected status %d", url, resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response body for %s: %w", url, err)
+	}
+	return body, nil
+}
+
+// RecordTaskRun upserts the execution state for a reference data task.
+func (s *Service) RecordTaskRun(ctx context.Context, taskName, cadence, result string, runErr error) error {
+	now := time.Now().UTC()
+
+	state := model.RefTaskState{
+		TaskName:   taskName,
+		Enabled:    true,
+		Cadence:    cadence,
+		LastRunAt:  &now,
+		LastResult: result,
+		UpdatedAt:  now,
+	}
+
+	var existing model.RefTaskState
+	err := s.db.WithContext(ctx).Where("task_name = ?", taskName).First(&existing).Error
+	if err == nil {
+		state.Enabled = existing.Enabled
+		state.LastSuccessAt = existing.LastSuccessAt
+		if state.Cadence == "" {
+			state.Cadence = existing.Cadence
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("load ref task state %s: %w", taskName, err)
+	}
+
+	if runErr != nil {
+		state.LastError = runErr.Error()
+	} else {
+		state.LastSuccessAt = &now
+		state.LastError = ""
+	}
+
+	if err := s.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "task_name"}},
+			UpdateAll: true,
+		}).
+		Create(&state).Error; err != nil {
+		return fmt.Errorf("upsert ref task state %s: %w", taskName, err)
+	}
+	return nil
+}
+
+// ListTaskStates returns all tracked reference data task states ordered by task name.
+func (s *Service) ListTaskStates(ctx context.Context) ([]model.RefTaskState, error) {
+	var states []model.RefTaskState
+	if err := s.db.WithContext(ctx).Order("task_name ASC").Find(&states).Error; err != nil {
+		return nil, fmt.Errorf("list ref task states: %w", err)
+	}
+	return states, nil
+}
+
+func gunzipIfNeeded(data []byte) ([]byte, error) {
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return data, nil
+	}
+
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("open gzip stream: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, fmt.Errorf("decompress gzip stream: %w", err)
+	}
+	return plain, nil
+}
+
+func parseFlexibleTime(raw string) *time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02T15:04:05Z",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+		"20060102",
+		"2006/01/02",
+		"01/02/2006",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			utc := t.UTC()
+			return &utc
+		}
+	}
+	return nil
+}
+
+func truncateString(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
