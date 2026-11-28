@@ -1,6 +1,7 @@
 <script>
   import { tick } from 'svelte';
   import { api, ApiError } from '../lib/api.js';
+  import { gridPathInfo } from '../lib/geo.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
@@ -8,6 +9,77 @@
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
+
+  const PRESETS_STORAGE_KEY = 'signalbook_qso_presets';
+  const QSL_MSG_MAX_LEN = 240;
+
+  const DEFAULT_PRESETS = [
+    {
+      id: 'preset-20m-ft8',
+      name: '20m FT8',
+      band: '20m',
+      freqMHz: '14.074',
+      mode: 'FT8',
+      submode: '',
+      propMode: '',
+      satName: '',
+      satMode: 'FM',
+      stationLocationId: ''
+    },
+    {
+      id: 'preset-40m-cw',
+      name: '40m CW',
+      band: '40m',
+      freqMHz: '7.030',
+      mode: 'CW',
+      submode: '',
+      propMode: '',
+      satName: '',
+      satMode: 'FM',
+      stationLocationId: ''
+    },
+    {
+      id: 'preset-20m-ssb',
+      name: '20m SSB',
+      band: '20m',
+      freqMHz: '14.250',
+      mode: 'SSB',
+      submode: 'USB',
+      propMode: '',
+      satName: '',
+      satMode: 'FM',
+      stationLocationId: ''
+    }
+  ];
+
+  const PAPER_QSL_SENT_OPTIONS = [
+    { value: 'N', label: 'N — No' },
+    { value: 'Y', label: 'Y — Yes' },
+    { value: 'R', label: 'R — Requested' },
+    { value: 'Q', label: 'Q — Queued' }
+  ];
+
+  const SERVICE_QSL_QUEUE_OPTIONS = [
+    { value: 'N', label: 'N — Not queued' },
+    { value: 'Q', label: 'Q — Queued for upload' },
+    { value: 'Y', label: 'Y — Already sent' },
+    { value: 'I', label: 'I — Ignore' }
+  ];
+
+  function loadStoredPresets() {
+    if (typeof window === 'undefined') return [...DEFAULT_PRESETS];
+    try {
+      const raw = window.localStorage.getItem(PRESETS_STORAGE_KEY);
+      if (!raw) return [...DEFAULT_PRESETS];
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch {
+      // Ignore malformed localStorage entries.
+    }
+    return [...DEFAULT_PRESETS];
+  }
 
   const BANDS = [
     { name: '160m', defaultMHz: '1.840', minHz: 1800000, maxHz: 2000000 },
@@ -283,6 +355,21 @@
   let comment = $state('');
   let notes = $state('');
 
+  // QSL tab state
+  let qslSent = $state('N');
+  let qslMsgSent = $state('');
+  let lotwQslSent = $state('N');
+  let eqslQslSent = $state('N');
+
+  // Quick Presets ("Favourites") popover state
+  let presets = $state(loadStoredPresets());
+  let presetsOpen = $state(false);
+  let newPresetName = $state('');
+  let presetsPopoverEl = $state(null);
+
+  // Right-hand bottom card tab ('recent' | 'callbook')
+  let contextTab = $state('recent');
+
   // User-pinnable activation fields right on the QSO tab
   let pinnedFields = $state({
     pota: false,
@@ -431,6 +518,11 @@
     return [...head, ...tail].slice(0, 15);
   });
 
+  let locatorInfo = $derived.by(() => {
+    const homeGrid = selectedLocationGrid || mapHome?.grid || '';
+    return gridPathInfo(homeGrid, grid);
+  });
+
   let entryTabs = $derived([
     {
       id: 'qso',
@@ -451,11 +543,111 @@
       dotVariant: fieldErrors.satName || fieldErrors.rxFreqMHz ? 'alert' : propMode === 'SAT' ? 'queued' : undefined
     },
     {
+      id: 'qsl',
+      label: 'QSL',
+      dotVariant:
+        qslSent === 'Q' || lotwQslSent === 'Q' || eqslQslSent === 'Q'
+          ? 'queued'
+          : qslSent === 'Y' || qslSent === 'R' || qslMsgSent.trim()
+            ? 'worked'
+            : undefined
+    },
+    {
       id: 'notes',
       label: 'Notes',
       dotVariant: comment.trim() || notes.trim() ? 'worked' : undefined
     }
   ]);
+
+  let contextTabs = $derived([
+    {
+      id: 'recent',
+      label: 'Recent QSOs',
+      count: displayRecentRows.length,
+      dotVariant: exactWorkedRows.length > 0 ? 'worked' : undefined
+    },
+    {
+      id: 'callbook',
+      label: 'Callbook',
+      dotVariant: callbookError ? 'alert' : liveCallbook ? 'confirmed' : undefined
+    }
+  ]);
+
+  // Persist quick presets to localStorage.
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(presets));
+    } catch {
+      // Ignore storage quota or private mode errors.
+    }
+  });
+
+  // Close presets popover on outside click or Escape.
+  $effect(() => {
+    if (!presetsOpen) return;
+    function handlePointerDown(event) {
+      if (presetsPopoverEl && !presetsPopoverEl.contains(event.target)) {
+        presetsOpen = false;
+      }
+    }
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        presetsOpen = false;
+      }
+    }
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  });
+
+  function applyPreset(preset) {
+    if (!preset) return;
+    band = preset.band || '20m';
+    freqMHz = preset.freqMHz || '';
+    mode = preset.mode || 'FT8';
+    submode = preset.submode || '';
+    propMode = preset.propMode || '';
+    satName = preset.satName || '';
+    satMode = preset.satMode || 'FM';
+    if (
+      preset.stationLocationId &&
+      Array.isArray(stationLocations) &&
+      stationLocations.some((loc) => String(loc.id) === String(preset.stationLocationId))
+    ) {
+      stationLocationId = String(preset.stationLocationId);
+    }
+    syncDefaultRst(mode, submode, propMode);
+    fieldErrors = { ...fieldErrors, band: '', freqMHz: '', mode: '', satName: '' };
+    presetsOpen = false;
+  }
+
+  function saveCurrentPreset() {
+    const label =
+      newPresetName.trim() ||
+      [band, submode || mode, propMode === 'SAT' && satName ? satName : ''].filter(Boolean).join(' ');
+    const entry = {
+      id: `preset-${Date.now()}`,
+      name: label,
+      band,
+      freqMHz: freqMHz.trim(),
+      mode,
+      submode,
+      propMode,
+      satName: propMode === 'SAT' ? satName.trim().toUpperCase() : '',
+      satMode: propMode === 'SAT' ? satMode : 'FM',
+      stationLocationId: stationLocationId || ''
+    };
+    presets = [entry, ...presets];
+    newPresetName = '';
+  }
+
+  function removePreset(id) {
+    presets = presets.filter((item) => item.id !== id);
+  }
 
   let anyPinned = $derived(
     pinnedFields.pota || pinnedFields.sota || pinnedFields.iota || pinnedFields.wwff
@@ -906,6 +1098,10 @@
       sat_name: propMode === 'SAT' ? satName.trim().toUpperCase() : '',
       sat_mode: propMode === 'SAT' ? satMode : '',
       operator: effectiveOperator,
+      qsl_sent: qslSent,
+      qsl_msg_sent: qslMsgSent.trim().slice(0, QSL_MSG_MAX_LEN),
+      lotw_qsl_sent: lotwQslSent,
+      eqsl_qsl_sent: eqslQslSent,
       comment: comment.trim(),
       notes: notes.trim()
     };
@@ -937,6 +1133,7 @@
       sotaRef = '';
       potaRef = '';
       wwffRef = '';
+      qslMsgSent = '';
       comment = '';
       notes = '';
       liveCallbook = null;
@@ -956,6 +1153,32 @@
     } finally {
       submitting = false;
     }
+  }
+
+  async function clearContact() {
+    call = '';
+    operatorName = '';
+    qth = '';
+    grid = '';
+    country = '';
+    dxcc = '';
+    stateCode = '';
+    county = '';
+    iota = '';
+    sotaRef = '';
+    potaRef = '';
+    wwffRef = '';
+    qslMsgSent = '';
+    comment = '';
+    notes = '';
+    liveCallbook = null;
+    callbookError = '';
+    workedMatches = [];
+    syncDefaultRst(mode, submode, propMode);
+    fieldErrors = {};
+    submitError = '';
+    submitSuccess = '';
+    await focusCallsignInput();
   }
 
   async function resetForm() {
@@ -981,6 +1204,10 @@
     sotaRef = '';
     potaRef = '';
     wwffRef = '';
+    qslSent = 'N';
+    qslMsgSent = '';
+    lotwQslSent = 'N';
+    eqslQslSent = 'N';
     comment = '';
     notes = '';
     liveCallbook = null;
@@ -1046,19 +1273,112 @@
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
     <!-- Left column (5/12): Tabbed QSO Entry Card -->
     <form
-      class="card xl:col-span-5 flex flex-col overflow-hidden"
+      class="card xl:col-span-5 flex flex-col"
       onsubmit={handleSubmit}
       novalidate
       aria-label="Log a new QSO"
     >
-      <div class="px-4 pt-2 bg-subtle border-b border-border-muted">
-        <TabBar
-          tabs={entryTabs}
-          active={activeTab}
-          compact={true}
-          ariaLabel="QSO entry sections"
-          onSelect={(id) => (activeTab = id)}
-        />
+      <div class="px-4 pt-2 bg-subtle border-b border-border-muted rounded-t-[10px] flex items-end gap-2">
+        <div class="min-w-0 flex-1">
+          <TabBar
+            tabs={entryTabs}
+            active={activeTab}
+            compact={true}
+            ariaLabel="QSO entry sections"
+            onSelect={(id) => (activeTab = id)}
+          />
+        </div>
+
+        <div bind:this={presetsPopoverEl} class="relative ml-auto shrink-0 pb-1.5">
+          <button
+            type="button"
+            class="btn btn-sm inline-flex items-center gap-1"
+            aria-expanded={presetsOpen}
+            aria-controls="qso-presets-popover"
+            title="Quick band and mode presets"
+            onclick={() => (presetsOpen = !presetsOpen)}
+          >
+            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path
+                fill="currentColor"
+                d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"
+              />
+            </svg>
+            <span>Presets</span>
+          </button>
+
+          {#if presetsOpen}
+            <div
+              id="qso-presets-popover"
+              role="region"
+              aria-label="Quick presets"
+              class="absolute right-0 top-full mt-1.5 z-30 w-72 rounded-[10px] border border-border bg-surface shadow-[var(--shadow-lg)] p-3 flex flex-col gap-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-ink">Quick presets</span>
+                <span class="text-[11px] text-muted mono">{presets.length} saved</span>
+              </div>
+
+              {#if presets.length === 0}
+                <p class="text-xs text-muted py-1">No presets saved yet.</p>
+              {:else}
+                <ul class="list-none m-0 p-0 flex flex-col gap-1 max-h-48 overflow-y-auto">
+                  {#each presets as preset (preset.id)}
+                    <li class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        class="flex-1 min-w-0 text-left px-2 py-1.5 rounded-md border border-transparent hover:border-border hover:bg-subtle bg-transparent cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                        onclick={() => applyPreset(preset)}
+                      >
+                        <span class="text-xs font-semibold text-ink truncate">{preset.name}</span>
+                        <span class="text-[11px] mono text-muted shrink-0">
+                          {preset.freqMHz || preset.band} {preset.submode || preset.mode}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-icon w-6 h-6 text-muted hover:text-alert shrink-0"
+                        aria-label={`Remove preset ${preset.name}`}
+                        title="Remove preset"
+                        onclick={() => removePreset(preset.id)}
+                      >
+                        <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                          <path
+                            fill="currentColor"
+                            d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
+                          />
+                        </svg>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+
+              <div class="pt-2 border-t border-border-muted flex items-center gap-1.5">
+                <input
+                  type="text"
+                  class="input text-xs py-1 px-2 flex-1 min-w-0"
+                  placeholder={`${band} ${submode || mode}`}
+                  aria-label="New preset name"
+                  bind:value={newPresetName}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      saveCurrentPreset();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm shrink-0"
+                  onclick={saveCurrentPreset}
+                >
+                  Save current
+                </button>
+              </div>
+            </div>
+          {/if}
+        </div>
       </div>
 
       <div class="p-4 flex flex-col gap-3">
@@ -1096,7 +1416,10 @@
                 <button
                   type="button"
                   class="btn shrink-0"
-                  onclick={() => lookupCallbook(call, { populate: true })}
+                  onclick={() => {
+                    contextTab = 'callbook';
+                    lookupCallbook(call, { populate: true });
+                  }}
                   disabled={cleanTypedCall.length < 3 || callbookLoading}
                 >
                   {callbookLoading ? 'Looking up...' : 'Lookup'}
@@ -1305,9 +1628,28 @@
                   type="text"
                   class="input mono uppercase"
                   placeholder="EN34"
+                  aria-describedby="locator_info"
                   bind:value={grid}
                 />
               </div>
+            </div>
+
+            <!-- Fixed-height live distance & bearing slot (zero layout shift) -->
+            <div
+              id="locator_info"
+              aria-live="polite"
+              class="min-h-5 -mt-1.5 text-xs mono text-muted flex flex-wrap items-center gap-x-3 gap-y-0.5"
+            >
+              {#if locatorInfo}
+                <span class="font-semibold text-ink">{locatorInfo.distanceKm.toLocaleString('en-US')} km</span>
+                <span>SP {locatorInfo.shortPathDeg}°</span>
+                <span>LP {locatorInfo.longPathDeg}°</span>
+                {#if selectedLocationGrid || mapHome?.grid}
+                  <span class="text-muted">from {selectedLocationGrid || mapHome?.grid}</span>
+                {/if}
+              {:else if grid.trim().length > 0 && !(selectedLocationGrid || mapHome?.grid)}
+                <span>Set a station gridsquare to compute distance and bearing.</span>
+              {/if}
             </div>
 
             <!-- Quick-pin activation fields toggle -->
@@ -1651,6 +1993,54 @@
               </div>
             </div>
           </div>
+        {:else if activeTab === 'qsl'}
+          <div id="panel-qsl" role="tabpanel" aria-labelledby="tab-qsl" class="flex flex-col gap-3">
+            <div class="field">
+              <label for="qso-qsl-sent">Paper QSL sent</label>
+              <select id="qso-qsl-sent" name="qsl_sent" class="select" bind:value={qslSent}>
+                {#each PAPER_QSL_SENT_OPTIONS as opt}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            </div>
+
+            <div class="field">
+              <div class="flex items-center justify-between gap-2">
+                <label for="qso-qsl-msg">QSL message</label>
+                <span class="text-xs mono text-muted">
+                  {qslMsgSent.length} / {QSL_MSG_MAX_LEN}
+                </span>
+              </div>
+              <textarea
+                id="qso-qsl-msg"
+                name="qsl_msg_sent"
+                class="textarea min-h-[76px]"
+                maxlength={QSL_MSG_MAX_LEN}
+                placeholder="TNX QSO 73, printed on outgoing QSL card or label"
+                bind:value={qslMsgSent}
+              ></textarea>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-border-muted">
+              <div class="field">
+                <label for="qso-lotw-sent">LoTW queue status</label>
+                <select id="qso-lotw-sent" name="lotw_qsl_sent" class="select" bind:value={lotwQslSent}>
+                  {#each SERVICE_QSL_QUEUE_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-eqsl-sent">eQSL queue status</label>
+                <select id="qso-eqsl-sent" name="eqsl_qsl_sent" class="select" bind:value={eqslQslSent}>
+                  {#each SERVICE_QSL_QUEUE_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+          </div>
         {:else}
           <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="flex flex-col gap-3">
             <div class="field">
@@ -1690,10 +2080,27 @@
         {/if}
       </div>
 
-      <div class="card-footer justify-between">
-        <button type="button" class="btn" onclick={resetForm} disabled={submitting}>
-          Reset
-        </button>
+      <div class="card-footer justify-between rounded-b-[10px]">
+        <div class="inline-flex items-center gap-2">
+          <button
+            type="button"
+            class="btn"
+            title="Clear callsign, RST, grid, and notes while keeping band, mode, and station"
+            onclick={clearContact}
+            disabled={submitting}
+          >
+            Clear contact
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost text-muted"
+            title="Reset all fields including band, frequency, mode, and QSL defaults"
+            onclick={resetForm}
+            disabled={submitting}
+          >
+            Reset all
+          </button>
+        </div>
         <button type="submit" class="btn btn-primary" disabled={submitting}>
           {submitting ? 'Saving QSO...' : 'Save QSO'}
         </button>
@@ -1742,17 +2149,24 @@
         </div>
       </section>
 
-      <!-- Callbook Preview Card (shown when lookup returns data or error) -->
-      {#if liveCallbook || callbookError || callbookLoading}
-        <section class="card" aria-labelledby="callbook-heading">
-          <div class="px-4 py-2.5 border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <h2 id="callbook-heading" class="text-sm font-semibold text-ink">Callbook preview</h2>
-              {#if liveCallbook?.source}
-                <span class="text-xs text-muted">{liveCallbook.source}</span>
-              {/if}
-            </div>
-            {#if liveCallbook}
+      <!-- Tabbed right-hand bottom card: Recent QSOs | Callbook -->
+      <section class="card overflow-hidden" aria-label="Recent contacts and callbook">
+        <div class="px-4 pt-2 bg-subtle border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
+          <TabBar
+            tabs={contextTabs}
+            active={contextTab}
+            compact={true}
+            ariaLabel="Context views"
+            onSelect={(id) => (contextTab = id)}
+          />
+
+          <div class="pb-1.5 inline-flex items-center gap-2">
+            {#if contextTab === 'recent' && exactWorkedRows.length > 0}
+              <StatusBadge
+                variant="worked"
+                label={`${exactWorkedRows.length} worked before (${cleanTypedCall})`}
+              />
+            {:else if contextTab === 'callbook' && liveCallbook}
               <button
                 type="button"
                 class="btn btn-sm"
@@ -1762,8 +2176,90 @@
               </button>
             {/if}
           </div>
+        </div>
 
-          <div class="p-4 flex flex-col gap-3">
+        {#if contextTab === 'recent'}
+          <div id="panel-recent" role="tabpanel" aria-labelledby="tab-recent">
+            {#if recentLoading && recentQsos.length === 0}
+              <div class="p-4">
+                <StateBox
+                  state="loading"
+                  title="Loading recent contacts"
+                  message="Fetching the latest logged QSOs for this logbook."
+                />
+              </div>
+            {:else if recentError}
+              <div class="p-4">
+                <StateBox
+                  state="error"
+                  title="Could not load recent contacts"
+                  message={recentError}
+                  onRetry={() => loadRecentQsos(activeLogbook?.id || '')}
+                />
+              </div>
+            {:else if displayRecentRows.length === 0}
+              <div class="p-4">
+                <StateBox
+                  state="empty"
+                  title="No contacts logged yet"
+                  message="Save your first QSO on the left and it will appear here right away."
+                />
+              </div>
+            {:else}
+              <div class="overflow-x-auto">
+                <table class="data-table text-xs">
+                  <thead>
+                    <tr>
+                      <th scope="col">UTC</th>
+                      <th scope="col">Callsign</th>
+                      <th scope="col">Band / Mode</th>
+                      <th scope="col" class="hidden sm:table-cell">RST S/R</th>
+                      <th scope="col" class="hidden md:table-cell">Grid</th>
+                      <th scope="col" class="hidden lg:table-cell">Entity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each displayRecentRows as entry (entry.qso.id)}
+                      {@const item = entry.qso}
+                      <tr class={entry.matched ? 'bg-worked-bg/60' : ''}>
+                        <td class="mono whitespace-nowrap text-muted">
+                          {formatUtcCompact(item.qso_start)}
+                        </td>
+                        <td>
+                          <div class="inline-flex items-center gap-1.5">
+                            <span class="callsign text-ink">{item.call}</span>
+                            {#if entry.matched}
+                              <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/35 text-[11px] font-semibold">
+                                Worked
+                              </span>
+                            {/if}
+                          </div>
+                        </td>
+                        <td class="mono whitespace-nowrap">
+                          <span class="font-medium text-ink">{item.band}</span>
+                          <span class="text-muted ml-1">{item.submode || item.mode}</span>
+                        </td>
+                        <td class="mono hidden sm:table-cell whitespace-nowrap">
+                          {item.rst_sent || '--'} / {item.rst_rcvd || '--'}
+                        </td>
+                        <td class="mono hidden md:table-cell whitespace-nowrap text-muted">
+                          {item.grid || '--'}
+                        </td>
+                        <td class="hidden lg:table-cell">
+                          <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <FlagIcon code={item.country_code} name={item.country} />
+                            <span class="truncate max-w-[140px]">{item.country || '--'}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <div id="panel-callbook" role="tabpanel" aria-labelledby="tab-callbook" class="p-4 flex flex-col gap-3">
             {#if callbookError}
               <div class="alert alert-warning py-2 px-3 text-xs" role="status">
                 <p>{callbookError}</p>
@@ -1776,6 +2272,9 @@
                   <FlagIcon code={liveCallbook.country_code} name={liveCallbook.country} />
                   <span class="callsign text-base text-ink">{liveCallbook.callsign}</span>
                   <span class="text-sm text-muted">{liveCallbook.country || '--'}</span>
+                  {#if liveCallbook.source}
+                    <span class="text-xs text-muted">({liveCallbook.source})</span>
+                  {/if}
                 </div>
                 <div class="inline-flex items-center gap-1.5">
                   <ActivityIndicator
@@ -1819,105 +2318,48 @@
                   </div>
                 {/if}
               </dl>
-            {/if}
-          </div>
-        </section>
-      {/if}
-
-      <!-- Live Recent QSOs & Worked-Before Table -->
-      <section class="card overflow-hidden" aria-labelledby="recent-qsos-heading">
-        <div class="px-4 py-2.5 border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <h2 id="recent-qsos-heading" class="text-sm font-semibold text-ink">
-              Recent QSOs
-            </h2>
-            {#if exactWorkedRows.length > 0}
-              <StatusBadge
-                variant="worked"
-                label={`${exactWorkedRows.length} worked before (${cleanTypedCall})`}
+            {:else if cleanTypedCall.length >= 3 && callbookPreview}
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="inline-flex items-center gap-2">
+                  <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
+                  <span class="callsign text-base text-ink">{cleanTypedCall}</span>
+                  <span class="text-sm text-muted">{callbookPreview.country || '--'}</span>
+                  {#if callbookPreview.source}
+                    <span class="text-xs text-muted">({callbookPreview.source})</span>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => lookupCallbook(call, { populate: true })}
+                  disabled={callbookLoading}
+                >
+                  Run live lookup
+                </button>
+              </div>
+              <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
+                <div>
+                  <dt class="text-xs text-muted">Name</dt>
+                  <dd class="m-0 font-medium text-ink">{callbookPreview.name || '--'}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">Grid</dt>
+                  <dd class="m-0 mono font-medium text-ink">{callbookPreview.grid || '--'}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
+                  <dd class="m-0 mono font-medium text-ink">
+                    {callbookPreview.dxcc || '--'} / {callbookPreview.cq_zone || '--'} / {callbookPreview.itu_zone || '--'}
+                  </dd>
+                </div>
+              </dl>
+            {:else}
+              <StateBox
+                state="empty"
+                title="No callbook lookup yet"
+                message="Enter a callsign and click Lookup (or enable Auto) to view operator details here."
               />
             {/if}
-          </div>
-          <span class="text-xs text-muted mono">
-            {displayRecentRows.length} shown
-          </span>
-        </div>
-
-        {#if recentLoading && recentQsos.length === 0}
-          <div class="p-4">
-            <StateBox
-              state="loading"
-              title="Loading recent contacts"
-              message="Fetching the latest logged QSOs for this logbook."
-            />
-          </div>
-        {:else if recentError}
-          <div class="p-4">
-            <StateBox
-              state="error"
-              title="Could not load recent contacts"
-              message={recentError}
-              onRetry={() => loadRecentQsos(activeLogbook?.id || '')}
-            />
-          </div>
-        {:else if displayRecentRows.length === 0}
-          <div class="p-4">
-            <StateBox
-              state="empty"
-              title="No contacts logged yet"
-              message="Save your first QSO on the left and it will appear here right away."
-            />
-          </div>
-        {:else}
-          <div class="overflow-x-auto">
-            <table class="data-table text-xs">
-              <thead>
-                <tr>
-                  <th scope="col">UTC</th>
-                  <th scope="col">Callsign</th>
-                  <th scope="col">Band / Mode</th>
-                  <th scope="col" class="hidden sm:table-cell">RST S/R</th>
-                  <th scope="col" class="hidden md:table-cell">Grid</th>
-                  <th scope="col" class="hidden lg:table-cell">Entity</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each displayRecentRows as entry (entry.qso.id)}
-                  {@const item = entry.qso}
-                  <tr class={entry.matched ? 'bg-worked-bg/60' : ''}>
-                    <td class="mono whitespace-nowrap text-muted">
-                      {formatUtcCompact(item.qso_start)}
-                    </td>
-                    <td>
-                      <div class="inline-flex items-center gap-1.5">
-                        <span class="callsign text-ink">{item.call}</span>
-                        {#if entry.matched}
-                          <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/35 text-[11px] font-semibold">
-                            Worked
-                          </span>
-                        {/if}
-                      </div>
-                    </td>
-                    <td class="mono whitespace-nowrap">
-                      <span class="font-medium text-ink">{item.band}</span>
-                      <span class="text-muted ml-1">{item.submode || item.mode}</span>
-                    </td>
-                    <td class="mono hidden sm:table-cell whitespace-nowrap">
-                      {item.rst_sent || '--'} / {item.rst_rcvd || '--'}
-                    </td>
-                    <td class="mono hidden md:table-cell whitespace-nowrap text-muted">
-                      {item.grid || '--'}
-                    </td>
-                    <td class="hidden lg:table-cell">
-                      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <FlagIcon code={item.country_code} name={item.country} />
-                        <span class="truncate max-w-[140px]">{item.country || '--'}</span>
-                      </span>
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
           </div>
         {/if}
       </section>

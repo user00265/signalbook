@@ -125,17 +125,127 @@
     return Math.min(100, Math.round((p / t) * 100));
   }
 
+  const SOLAR_BAND_GROUPS = ['80m-40m', '30m-20m', '17m-15m', '12m-10m'];
+  const DXCC_TOTAL_DEFAULT = 340;
+
+  function normalizeBandKey(label) {
+    return String(label || '')
+      .toLowerCase()
+      .replace(/\s+/g, '')
+      .replace(/[–—]/g, '-');
+  }
+
+  function solarBandMatrix(conditions = []) {
+    const list = Array.isArray(conditions) ? conditions : [];
+    const byKey = new Map();
+    for (const row of list) {
+      byKey.set(normalizeBandKey(row?.bands), row);
+    }
+    const matched = SOLAR_BAND_GROUPS.map((bands) => {
+      const found = byKey.get(normalizeBandKey(bands));
+      return {
+        bands,
+        day: found?.day || '--',
+        night: found?.night || '--'
+      };
+    });
+    const anyFound = matched.some((m) => m.day !== '--' || m.night !== '--');
+    if (anyFound || list.length === 0) {
+      return matched;
+    }
+    return list.slice(0, 4).map((row) => ({
+      bands: row.bands || '--',
+      day: row.day || '--',
+      night: row.night || '--'
+    }));
+  }
+
   function conditionVariant(rating) {
     const norm = String(rating || '').trim().toLowerCase();
     if (norm === 'good') return 'good';
     if (norm === 'fair') return 'fair';
-    return 'poor';
+    if (norm === 'poor') return 'poor';
+    return 'unknown';
   }
 
   function conditionPillClass(kind) {
     if (kind === 'good') return 'text-confirmed bg-confirmed-bg';
     if (kind === 'fair') return 'text-worked bg-worked-bg';
-    return 'text-alert bg-alert-bg';
+    if (kind === 'poor') return 'text-alert bg-alert-bg';
+    return 'text-muted bg-subtle';
+  }
+
+  function qsoServiceStatuses(qso) {
+    const nested = qso?.qsl || {};
+    return {
+      paper: {
+        sent: qso?.qsl_sent || nested.paper?.sent || 'N',
+        rcvd: qso?.qsl_rcvd || nested.paper?.rcvd || 'N'
+      },
+      lotw: {
+        sent: qso?.lotw_qsl_sent || nested.lotw?.sent || 'N',
+        rcvd: qso?.lotw_qsl_rcvd || nested.lotw?.rcvd || 'N'
+      },
+      eqsl: {
+        sent: qso?.eqsl_qsl_sent || nested.eqsl?.sent || 'N',
+        rcvd: qso?.eqsl_qsl_rcvd || nested.eqsl?.rcvd || 'N'
+      },
+      qrz: {
+        sent: qso?.qrz_upload_status || qso?.qrz_qsl_sent || nested.qrz?.sent || 'N',
+        rcvd: qso?.qrz_qsl_rcvd || nested.qrz?.rcvd || 'N'
+      },
+      clublog: {
+        sent: qso?.clublog_upload_status || qso?.club_log_qsl_sent || nested.clublog?.sent || 'N',
+        rcvd: qso?.clublog_qsl_rcvd || qso?.club_log_qsl_rcvd || nested.clublog?.rcvd || 'N'
+      }
+    };
+  }
+
+  function buildQslServiceSummary(dash) {
+    const services = [
+      { key: 'paper', label: 'Paper' },
+      { key: 'lotw', label: 'LoTW' },
+      { key: 'eqsl', label: 'eQSL' },
+      { key: 'qrz', label: 'QRZ' },
+      { key: 'clublog', label: 'ClubLog' }
+    ];
+    const serverMap = dash?.qsl_summary;
+    if (serverMap && typeof serverMap === 'object') {
+      return {
+        fromRecent: false,
+        rows: services.map((svc) => ({
+          key: svc.key,
+          label: svc.label,
+          sent: Number(serverMap[svc.key]?.sent) || 0,
+          rcvd: Number(serverMap[svc.key]?.rcvd ?? serverMap[svc.key]?.received) || 0
+        }))
+      };
+    }
+
+    const recent = Array.isArray(dash?.recent_qsos) ? dash.recent_qsos : [];
+    const counts = Object.fromEntries(services.map((svc) => [svc.key, { sent: 0, rcvd: 0 }]));
+    for (const qso of recent) {
+      const st = qsoServiceStatuses(qso);
+      for (const svc of services) {
+        const s = st[svc.key];
+        if (s.sent === 'Y' || s.sent === 'Q' || s.sent === 'R') {
+          counts[svc.key].sent += 1;
+        }
+        if (s.rcvd === 'Y') {
+          counts[svc.key].rcvd += 1;
+        }
+      }
+    }
+    return {
+      fromRecent: true,
+      recentCount: recent.length,
+      rows: services.map((svc) => ({
+        key: svc.key,
+        label: svc.label,
+        sent: counts[svc.key].sent,
+        rcvd: counts[svc.key].rcvd
+      }))
+    };
   }
 
   function dxpeditionBadge(dxp) {
@@ -160,9 +270,9 @@
           ['Paper', { sent: qso?.qsl_sent, rcvd: qso?.qsl_rcvd }],
           ['LoTW', { sent: qso?.lotw_qsl_sent, rcvd: qso?.lotw_qsl_rcvd }],
           ['eQSL', { sent: qso?.eqsl_qsl_sent, rcvd: qso?.eqsl_qsl_rcvd }],
-          ['QRZ', { sent: qso?.qrz_qsl_sent, rcvd: qso?.qrz_qsl_rcvd }],
-          ['ClubLog', { sent: qso?.club_log_qsl_sent, rcvd: qso?.club_log_qsl_rcvd }],
-          ['HRDlog', { sent: qso?.hrdlog_qsl_sent, rcvd: '' }],
+          ['QRZ', { sent: qso?.qrz_upload_status || qso?.qrz_qsl_sent, rcvd: qso?.qrz_qsl_rcvd }],
+          ['ClubLog', { sent: qso?.clublog_upload_status || qso?.club_log_qsl_sent, rcvd: qso?.clublog_qsl_rcvd || qso?.club_log_qsl_rcvd }],
+          ['HRDlog', { sent: qso?.hrdlog_upload_status || qso?.hrdlog_qsl_sent, rcvd: '' }],
           ['DCL', { sent: qso?.dcl_qsl_sent, rcvd: qso?.dcl_qsl_rcvd }]
         ];
     const confirmed = services.filter(([, s]) => s?.rcvd === 'Y').map(([name]) => name);
@@ -192,9 +302,13 @@
     return { variant: 'unworked', label: 'Unconfirmed', title: 'No QSL sent or received' };
   }
 
-  function goTo(routeId) {
+  function goTo(routeId, options = undefined) {
     if (typeof onNavigate === 'function') {
-      onNavigate(routeId);
+      if (options !== undefined) {
+        onNavigate(routeId, options);
+      } else {
+        onNavigate(routeId);
+      }
     }
   }
 </script>
@@ -246,6 +360,13 @@
     {@const dxpeditions = dashboard.dxpeditions || []}
     {@const contests = dashboard.contests || []}
     {@const recentQsos = dashboard.recent_qsos || []}
+    {@const solarCols = solarBandMatrix(solar.band_conditions)}
+    {@const dxccTotal = Number(summary.dxcc_total) || DXCC_TOTAL_DEFAULT}
+    {@const dxccWorked = Number(summary.dxcc_worked) || 0}
+    {@const dxccConfirmed = Number(summary.dxcc_confirmed) || 0}
+    {@const dxccAwaiting = Math.max(0, dxccWorked - dxccConfirmed)}
+    {@const dxccNeeded = Math.max(0, dxccTotal - dxccWorked)}
+    {@const qslBreakdown = buildQslServiceSummary(dashboard)}
 
     <section class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" aria-label="Station summary">
       <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
@@ -427,7 +548,20 @@
                     {@const qslBadge = qsoQslSummary(qso)}
                     <tr>
                       <td class="mono whitespace-nowrap px-2.5 py-2">{formatUtcTimestamp(qso.qso_start)}</td>
-                      <td class="callsign px-2.5 py-2">{qso.call}</td>
+                      <td class="px-2.5 py-2">
+                        {#if onNavigate}
+                          <button
+                            type="button"
+                            class="callsign text-accent hover:underline bg-transparent border-0 p-0 cursor-pointer text-left"
+                            title={`Open ${qso.call} in logbook`}
+                            onclick={() => goTo('logbook', { search: qso.call })}
+                          >
+                            {qso.call}
+                          </button>
+                        {:else}
+                          <span class="callsign">{qso.call}</span>
+                        {/if}
+                      </td>
                       <td class="px-2.5 py-2">
                         <span class="inline-flex items-center gap-2 whitespace-nowrap">
                           <FlagIcon code={qso.country_code} name={qso.country} />
@@ -563,8 +697,8 @@
         </section>
       </div>
 
-      <aside class="lg:col-span-4 flex flex-col gap-4 min-w-0" aria-label="Propagation and operating schedule">
-        <section class="card" aria-labelledby="solar-heading">
+      <aside class="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-4 min-w-0 items-start" aria-label="Propagation, awards, and operating schedule">
+        <section class="card md:col-span-2 lg:col-span-1" aria-labelledby="solar-heading">
           <div class="card-header">
             <div>
               <h2 id="solar-heading" class="card-title">Solar and propagation</h2>
@@ -579,68 +713,92 @@
             {/if}
           </div>
 
-          <div class="card-body flex flex-col gap-4">
-            <dl class="grid grid-cols-2 sm:grid-cols-3 gap-2 m-0">
-              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
-                <dt class="text-xs text-muted">SFI</dt>
-                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.sfi ?? '--'}</dd>
+          <div class="card-body flex flex-col gap-3">
+            <dl class="grid grid-cols-4 gap-1.5 m-0">
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">SFI</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.sfi ?? '--'}</dd>
               </div>
-              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
-                <dt class="text-xs text-muted">Sunspots</dt>
-                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.sn ?? '--'}</dd>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">SSN</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.sn ?? '--'}</dd>
               </div>
-              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
-                <dt class="text-xs text-muted">A-index</dt>
-                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.a_index ?? '--'}</dd>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">A</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.a_index ?? '--'}</dd>
               </div>
-              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
-                <dt class="text-xs text-muted">K-index</dt>
-                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.k_index ?? '--'}</dd>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">K</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.k_index ?? '--'}</dd>
               </div>
-              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
-                <dt class="text-xs text-muted">X-ray</dt>
-                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.xray || '--'}</dd>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">X-Ray</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.xray || '--'}</dd>
               </div>
-              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
-                <dt class="text-xs text-muted">Solar wind</dt>
-                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.solar_wind || '--'}</dd>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">Wind</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.solar_wind || '--'}</dd>
+              </div>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">Geomag</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate" title={solar.geomag || ''}>{solar.geomag || '--'}</dd>
+              </div>
+              <div class="px-2 py-1.5 bg-subtle border border-border-muted rounded-md min-w-0">
+                <dt class="text-[11px] text-muted truncate">Noise</dt>
+                <dd class="m-0 mt-0.5 text-sm font-semibold text-ink mono truncate">{solar.signal_noise || '--'}</dd>
               </div>
             </dl>
 
-            {#if solar.band_conditions && solar.band_conditions.length > 0}
+            {#if solarCols.length > 0}
               <div class="table-wrap">
-                <table class="data-table text-[13px]">
+                <table class="data-table text-xs">
                   <thead>
                     <tr>
-                      <th scope="col" class="px-2.5 py-2">HF bands</th>
-                      <th scope="col" class="px-2.5 py-2">Day</th>
-                      <th scope="col" class="px-2.5 py-2">Night</th>
+                      <th scope="col" class="px-2 py-1.5 w-14">Band</th>
+                      {#each solarCols as col}
+                        <th scope="col" class="px-1.5 py-1.5 text-center mono whitespace-nowrap">{col.bands}</th>
+                      {/each}
                     </tr>
                   </thead>
                   <tbody>
-                    {#each solar.band_conditions as row}
-                      {@const dayKind = conditionVariant(row.day)}
-                      {@const nightKind = conditionVariant(row.night)}
-                      <tr>
-                        <td class="mono px-2.5 py-2">{row.bands}</td>
-                        <td class="px-2.5 py-2">
-                          <span class={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-semibold ${conditionPillClass(dayKind)}`}>
-                            <span class="text-[10px] leading-none" aria-hidden="true">
-                              {#if dayKind === 'good'}●{:else if dayKind === 'fair'}◆{:else}▲{/if}
-                            </span>
-                            {row.day}
+                    <tr>
+                      <th scope="row" class="px-2 py-1.5 text-left font-semibold text-muted">Day</th>
+                      {#each solarCols as col}
+                        {@const kind = conditionVariant(col.day)}
+                        <td class="px-1.5 py-1.5 text-center">
+                          <span
+                            class={`inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded-sm text-[11px] font-semibold whitespace-nowrap ${conditionPillClass(kind)}`}
+                            title={`${col.bands} Day: ${col.day}`}
+                          >
+                            {#if kind !== 'unknown'}
+                              <span class="text-[9px] leading-none" aria-hidden="true">
+                                {#if kind === 'good'}●{:else if kind === 'fair'}◆{:else}▲{/if}
+                              </span>
+                            {/if}
+                            {col.day}
                           </span>
                         </td>
-                        <td class="px-2.5 py-2">
-                          <span class={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-semibold ${conditionPillClass(nightKind)}`}>
-                            <span class="text-[10px] leading-none" aria-hidden="true">
-                              {#if nightKind === 'good'}●{:else if nightKind === 'fair'}◆{:else}▲{/if}
-                            </span>
-                            {row.night}
+                      {/each}
+                    </tr>
+                    <tr>
+                      <th scope="row" class="px-2 py-1.5 text-left font-semibold text-muted">Night</th>
+                      {#each solarCols as col}
+                        {@const kind = conditionVariant(col.night)}
+                        <td class="px-1.5 py-1.5 text-center">
+                          <span
+                            class={`inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded-sm text-[11px] font-semibold whitespace-nowrap ${conditionPillClass(kind)}`}
+                            title={`${col.bands} Night: ${col.night}`}
+                          >
+                            {#if kind !== 'unknown'}
+                              <span class="text-[9px] leading-none" aria-hidden="true">
+                                {#if kind === 'good'}●{:else if kind === 'fair'}◆{:else}▲{/if}
+                              </span>
+                            {/if}
+                            {col.night}
                           </span>
                         </td>
-                      </tr>
-                    {/each}
+                      {/each}
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -648,16 +806,122 @@
           </div>
 
           <div class="card-footer justify-between text-[13px]">
-            {#if solar.signal_noise}
-              <span class="text-muted">Noise floor <span class="mono">{solar.signal_noise}</span></span>
-            {/if}
+            <span class="text-xs text-muted">Hourly solar report</span>
             <a
+              class="font-medium text-accent hover:underline"
               href={solar.credit_url || 'https://www.hamqsl.com/solar.html'}
               target="_blank"
               rel="noopener noreferrer"
             >
               {solar.credit || 'Data courtesy of HAMQSL.com'}
             </a>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="dxcc-breakdown-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="dxcc-breakdown-heading" class="card-title">DXCC breakdown</h2>
+              <p class="card-subtitle">Entity progress out of {formatCount(dxccTotal)} current entities.</p>
+            </div>
+            {#if onNavigate}
+              <button type="button" class="btn btn-sm" onclick={() => goTo('awards', { awardProgram: 'DXCC' })}>
+                Awards
+              </button>
+            {/if}
+          </div>
+
+          <div class="card-body flex flex-col gap-3">
+            <dl class="grid grid-cols-2 sm:grid-cols-4 gap-2 m-0">
+              <div class="px-2.5 py-2 rounded-md border border-border-muted bg-subtle">
+                <dt class="text-xs text-muted">Worked</dt>
+                <dd class="m-0 mt-0.5 text-lg font-bold text-ink mono">{formatCount(dxccWorked)}</dd>
+              </div>
+              <div class="px-2.5 py-2 rounded-md border border-confirmed/30 bg-confirmed-bg/50">
+                <dt class="text-xs text-confirmed font-medium">Confirmed</dt>
+                <dd class="m-0 mt-0.5 text-lg font-bold text-confirmed mono">{formatCount(dxccConfirmed)}</dd>
+              </div>
+              <div class="px-2.5 py-2 rounded-md border border-worked/30 bg-worked-bg/50">
+                <dt class="text-xs text-worked font-medium">Awaiting</dt>
+                <dd class="m-0 mt-0.5 text-lg font-bold text-worked mono">{formatCount(dxccAwaiting)}</dd>
+              </div>
+              <div class="px-2.5 py-2 rounded-md border border-border-muted bg-subtle">
+                <dt class="text-xs text-muted">Needed</dt>
+                <dd class="m-0 mt-0.5 text-lg font-bold text-muted mono">{formatCount(dxccNeeded)}</dd>
+              </div>
+            </dl>
+
+            <div class="flex flex-col gap-1.5">
+              <div
+                class="h-2 rounded-full bg-subtle overflow-hidden flex"
+                role="img"
+                aria-label={`DXCC progress: ${dxccConfirmed} confirmed, ${dxccAwaiting} awaiting confirmation, ${dxccNeeded} needed out of ${dxccTotal}`}
+              >
+                <span
+                  class="h-full bg-confirmed"
+                  style={`width: ${pct(dxccConfirmed, dxccTotal)}%`}
+                ></span>
+                <span
+                  class="h-full bg-worked/70"
+                  style={`width: ${pct(dxccAwaiting, dxccTotal)}%`}
+                ></span>
+              </div>
+              <div class="flex items-center justify-between text-xs text-muted mono">
+                <span>{pct(dxccConfirmed, dxccTotal)}% confirmed</span>
+                <span>{pct(dxccWorked, dxccTotal)}% worked</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="qsl-summary-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="qsl-summary-heading" class="card-title">QSL summary</h2>
+              <p class="card-subtitle">
+                {#if qslBreakdown.fromRecent}
+                  Sent and received counts across {formatCount(qslBreakdown.recentCount)} recent contacts.
+                {:else}
+                  Sent and received totals by QSL service.
+                {/if}
+              </p>
+            </div>
+            {#if onNavigate}
+              <button type="button" class="btn btn-sm" onclick={() => goTo('logbook')}>
+                Logbook
+              </button>
+            {/if}
+          </div>
+
+          <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
+            <table class="data-table text-[13px]">
+              <thead>
+                <tr>
+                  <th scope="col" class="px-3 py-2">Service</th>
+                  <th scope="col" class="px-3 py-2 text-right">Sent</th>
+                  <th scope="col" class="px-3 py-2 text-right">Received</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each qslBreakdown.rows as row (row.key)}
+                  <tr>
+                    <td class="px-3 py-1.5 font-medium text-ink">{row.label}</td>
+                    <td class="px-3 py-1.5 text-right mono text-muted">
+                      <span class="inline-flex items-center gap-1">
+                        <span class="text-[10px] text-worked" aria-hidden="true">▲</span>
+                        {formatCount(row.sent)}
+                      </span>
+                    </td>
+                    <td class="px-3 py-1.5 text-right mono font-semibold text-confirmed">
+                      <span class="inline-flex items-center gap-1">
+                        <span class="text-[10px]" aria-hidden="true">▼</span>
+                        {formatCount(row.rcvd)}
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
           </div>
         </section>
 

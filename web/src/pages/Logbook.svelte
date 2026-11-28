@@ -1,11 +1,44 @@
 <script>
   import { api } from '../lib/api.js';
+  import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
+  import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
+
+  const DATE_PRESETS = [
+    { id: 'all', label: 'All' },
+    { id: 'today', label: 'Today' },
+    { id: 'yesterday', label: 'Yesterday' },
+    { id: 'last7', label: 'Last 7d' },
+    { id: 'last30', label: 'Last 30d' },
+    { id: 'month', label: 'This month' },
+    { id: 'year', label: 'This year' }
+  ];
+
+  const ROW_QSL_SERVICES = [
+    { key: 'paper', short: 'P', label: 'Paper QSL' },
+    { key: 'lotw', short: 'L', label: 'LoTW' },
+    { key: 'eqsl', short: 'E', label: 'eQSL' },
+    { key: 'qrz', short: 'Q', label: 'QRZ.com' },
+    { key: 'clublog', short: 'C', label: 'ClubLog' }
+  ];
+
+  const DETAIL_TABS = [
+    { id: 'detail-station', label: 'Station snapshot' },
+    { id: 'detail-notes', label: 'Notes' }
+  ];
+
+  const QSL_CODE_LABELS = {
+    Y: 'Yes',
+    N: 'No',
+    R: 'Requested',
+    Q: 'Queued',
+    I: 'Invalid'
+  };
 
   const FILTER_BANDS = ['160m', '80m', '60m', '40m', '30m', '20m', '17m', '15m', '12m', '10m', '6m', '2m', '70cm', '23cm', '13cm'];
   const FILTER_MODES = ['FT8', 'FT4', 'CW', 'SSB', 'FM', 'MSK144', 'RTTY', 'PSK31', 'PSK63', 'AM', 'MFSK', 'JT65', 'JT9', 'FSK441', 'SSTV', 'ATV'];
@@ -83,15 +116,37 @@
   let actionError = $state('');
 
   // Search & filter state
+  let filtersOpen = $state(false);
   let searchQuery = $state('');
   let bandFilter = $state('');
   let modeFilter = $state('');
   let qslFilter = $state('all'); // 'all' | 'confirmed' | 'unconfirmed' | 'queued'
+  let datePreset = $state('all'); // 'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'month' | 'year'
+
+  // Row selection & bulk actions state
+  let selectedIds = $state([]);
+  let bulkBusy = $state(false);
+  let bulkConfirmDelete = $state(false);
+
+  // QSO Detail modal state
+  let detailDialogEl = $state(null);
+  let detailTarget = $state(null);
+  let detailActiveTab = $state('detail-station');
 
   $effect(() => {
     const _n = navigationNonce;
     searchQuery = initialSearch;
     qslFilter = initialQslFilter || 'all';
+    if (initialSearch || (initialQslFilter && initialQslFilter !== 'all')) {
+      filtersOpen = true;
+    }
+  });
+
+  // Clear row selection when switching logbooks.
+  $effect(() => {
+    const _lbId = activeLogbook?.id || '';
+    selectedIds = [];
+    bulkConfirmDelete = false;
   });
 
   // Delete confirmation state
@@ -125,8 +180,46 @@
   let editSaving = $state(false);
   let editModalError = $state('');
 
+  // Half-open UTC range [startMs, endMs) for client-side date preset filtering.
+  function datePresetRange(preset) {
+    if (!preset || preset === 'all') return null;
+    const now = new Date();
+    const startOfToday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const dayMs = 86400000;
+    if (preset === 'today') {
+      return { start: startOfToday, end: startOfToday + dayMs };
+    }
+    if (preset === 'yesterday') {
+      return { start: startOfToday - dayMs, end: startOfToday };
+    }
+    if (preset === 'last7') {
+      return { start: startOfToday - 6 * dayMs, end: startOfToday + dayMs };
+    }
+    if (preset === 'last30') {
+      return { start: startOfToday - 29 * dayMs, end: startOfToday + dayMs };
+    }
+    if (preset === 'month') {
+      const startOfMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+      const startOfNextMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+      return { start: startOfMonth, end: startOfNextMonth };
+    }
+    if (preset === 'year') {
+      const startOfYear = Date.UTC(now.getUTCFullYear(), 0, 1);
+      const startOfNextYear = Date.UTC(now.getUTCFullYear() + 1, 0, 1);
+      return { start: startOfYear, end: startOfNextYear };
+    }
+    return null;
+  }
+
   let filteredQsos = $derived.by(() => {
+    const range = datePresetRange(datePreset);
     return qsos.filter((qso) => {
+      if (range) {
+        const ts = Date.parse(qso?.qso_start || '');
+        if (!Number.isFinite(ts) || ts < range.start || ts >= range.end) {
+          return false;
+        }
+      }
       if (qslFilter === 'all' || qslFilter === 'confirmed') return true;
       const summary = summarizeQsl(qso);
       if (qslFilter === 'queued') return summary.variant === 'queued';
@@ -135,9 +228,94 @@
     });
   });
 
-  let hasActiveFilters = $derived(
-    Boolean(searchQuery.trim() || bandFilter || modeFilter || qslFilter !== 'all')
+  let activeFilterCount = $derived.by(() => {
+    let count = 0;
+    if (searchQuery.trim()) count += 1;
+    if (bandFilter) count += 1;
+    if (modeFilter) count += 1;
+    if (qslFilter !== 'all') count += 1;
+    if (datePreset !== 'all') count += 1;
+    return count;
+  });
+
+  let hasActiveFilters = $derived(activeFilterCount > 0);
+
+  let visibleIds = $derived(filteredQsos.map((q) => q.id));
+
+  let selectedIdSet = $derived(new Set(selectedIds));
+
+  let selectedVisibleQsos = $derived(
+    filteredQsos.filter((q) => selectedIdSet.has(q.id))
   );
+
+  let allVisibleSelected = $derived(
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIdSet.has(id))
+  );
+
+  let someVisibleSelected = $derived(
+    visibleIds.some((id) => selectedIdSet.has(id)) && !allVisibleSelected
+  );
+
+  let detailPathInfo = $derived.by(() => {
+    if (!detailTarget) return null;
+    const fromGrid = detailTarget.my_gridsquare || '';
+    const toGrid = detailTarget.grid || '';
+    return gridPathInfo(fromGrid, toGrid);
+  });
+
+  let detailMapHome = $derived.by(() => {
+    if (!detailTarget) return null;
+    const hasMyCoords =
+      Number.isFinite(Number(detailTarget.my_lat)) &&
+      Number.isFinite(Number(detailTarget.my_lon)) &&
+      (Number(detailTarget.my_lat) !== 0 || Number(detailTarget.my_lon) !== 0);
+    if (hasMyCoords) {
+      return {
+        lat: Number(detailTarget.my_lat),
+        lon: Number(detailTarget.my_lon),
+        callsign: detailTarget.station_callsign || activeLogbook?.callsign || 'Station',
+        grid: detailTarget.my_gridsquare || ''
+      };
+    }
+    const fromGrid = gridToLatLon(detailTarget.my_gridsquare);
+    if (fromGrid) {
+      return {
+        lat: fromGrid.lat,
+        lon: fromGrid.lon,
+        callsign: detailTarget.station_callsign || activeLogbook?.callsign || 'Station',
+        grid: detailTarget.my_gridsquare || ''
+      };
+    }
+    return null;
+  });
+
+  let detailMapPoints = $derived.by(() => {
+    if (!detailTarget) return [];
+    const hasCoords =
+      Number.isFinite(Number(detailTarget.lat)) &&
+      Number.isFinite(Number(detailTarget.lon)) &&
+      (Number(detailTarget.lat) !== 0 || Number(detailTarget.lon) !== 0);
+    const coords = hasCoords
+      ? { lat: Number(detailTarget.lat), lon: Number(detailTarget.lon) }
+      : gridToLatLon(detailTarget.grid);
+    if (!coords) return [];
+    const summary = summarizeQsl(detailTarget);
+    return [
+      {
+        id: detailTarget.id,
+        call: detailTarget.call,
+        lat: coords.lat,
+        lon: coords.lon,
+        my_lat: detailMapHome?.lat,
+        my_lon: detailMapHome?.lon,
+        band: detailTarget.band,
+        mode: detailTarget.submode || detailTarget.mode,
+        grid: detailTarget.grid || '',
+        distance_km: detailTarget.distance_km || detailPathInfo?.distanceKm || 0,
+        confirmed: summary.variant === 'confirmed'
+      }
+    ];
+  });
 
   let qslTabItems = $derived.by(() => {
     return QSL_TABS.map((tab) => {
@@ -257,6 +435,176 @@
     bandFilter = '';
     modeFilter = '';
     qslFilter = 'all';
+    datePreset = 'all';
+  }
+
+  function qslGlyphClass(code) {
+    if (code === 'Y') return 'text-confirmed';
+    if (code === 'Q') return 'text-queued';
+    if (code === 'R') return 'text-worked';
+    return 'text-muted/35';
+  }
+
+  function qslServiceTooltip(label, statusObj) {
+    const sentLabel = QSL_CODE_LABELS[statusObj?.sent] || 'No';
+    const rcvdLabel = QSL_CODE_LABELS[statusObj?.rcvd] || 'No';
+    return `${label}: Sent ${sentLabel}, Received ${rcvdLabel}`;
+  }
+
+  function toggleRowSelection(id) {
+    if (selectedIdSet.has(id)) {
+      selectedIds = selectedIds.filter((item) => item !== id);
+    } else {
+      selectedIds = [...selectedIds, id];
+    }
+    bulkConfirmDelete = false;
+  }
+
+  function toggleSelectAllVisible() {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      selectedIds = selectedIds.filter((id) => !visibleSet.has(id));
+    } else {
+      const merged = new Set([...selectedIds, ...visibleIds]);
+      selectedIds = Array.from(merged);
+    }
+    bulkConfirmDelete = false;
+  }
+
+  function clearSelection() {
+    selectedIds = [];
+    bulkConfirmDelete = false;
+  }
+
+  function quickFilterSelectedCallsign() {
+    const first = selectedVisibleQsos[0];
+    if (!first?.call) return;
+    searchQuery = first.call;
+    filtersOpen = true;
+    clearSelection();
+  }
+
+  async function runBulkQslUpdate(kind) {
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
+    bulkBusy = true;
+    bulkConfirmDelete = false;
+    actionNotice = '';
+    actionError = '';
+
+    const todayIso = `${todayUtcDate()}T00:00:00Z`;
+    let updatedCount = 0;
+    let failedCount = 0;
+    const updatedMap = new Map();
+
+    for (const qso of selectedVisibleQsos) {
+      const patch =
+        kind === 'paper_rcvd'
+          ? {
+              qsl_rcvd: 'Y',
+              qsl_rcvd_date: qso.qsl_rcvd_date || todayIso
+            }
+          : {
+              lotw_qsl_sent: 'Q'
+            };
+      const payload = { ...qso, ...patch };
+      try {
+        const res = await api.put(
+          `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qso.id)}`,
+          payload
+        );
+        updatedMap.set(qso.id, res?.qso ? { ...qso, ...res.qso } : payload);
+        updatedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    if (updatedMap.size > 0) {
+      qsos = qsos.map((item) => updatedMap.get(item.id) || item);
+    }
+
+    const label =
+      kind === 'paper_rcvd'
+        ? 'Marked Paper QSL received'
+        : 'Marked LoTW queued';
+
+    if (failedCount === 0) {
+      actionNotice = `${label} for ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'}.`;
+      clearSelection();
+    } else {
+      actionError = `${label} for ${updatedCount} contacts; ${failedCount} failed. Try again.`;
+    }
+    bulkBusy = false;
+  }
+
+  async function runBulkDelete() {
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
+    bulkBusy = true;
+    actionNotice = '';
+    actionError = '';
+
+    const deletedSet = new Set();
+    let failedCount = 0;
+
+    for (const qso of selectedVisibleQsos) {
+      try {
+        await api.delete(
+          `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qso.id)}`
+        );
+        deletedSet.add(qso.id);
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    if (deletedSet.size > 0) {
+      qsos = qsos.filter((item) => !deletedSet.has(item.id));
+    }
+
+    if (failedCount === 0) {
+      actionNotice = `Deleted ${deletedSet.size} ${deletedSet.size === 1 ? 'contact' : 'contacts'}.`;
+      clearSelection();
+    } else {
+      selectedIds = selectedIds.filter((id) => !deletedSet.has(id));
+      bulkConfirmDelete = false;
+      actionError = `Deleted ${deletedSet.size} contacts; ${failedCount} could not be deleted.`;
+    }
+    bulkBusy = false;
+  }
+
+  function openDetailModal(qso) {
+    detailTarget = qso;
+    detailActiveTab = 'detail-station';
+    if (detailDialogEl && !detailDialogEl.open) {
+      detailDialogEl.showModal();
+    }
+  }
+
+  function closeDetailModal() {
+    if (detailDialogEl?.open) {
+      detailDialogEl.close();
+    }
+    detailTarget = null;
+  }
+
+  function handleDetailBackdropClick(event) {
+    if (event.target === detailDialogEl) {
+      closeDetailModal();
+    }
+  }
+
+  function openEditFromDetail() {
+    const target = detailTarget;
+    if (!target) return;
+    closeDetailModal();
+    openEditModal(target);
+  }
+
+  function openQslFromDetail() {
+    const target = detailTarget;
+    if (!target) return;
+    closeDetailModal();
+    openQslModal(target);
   }
 
   function todayUtcDate() {
@@ -815,57 +1163,203 @@
     {/if}
   </div>
 
-  <!-- Search & filter toolbar -->
-  <section class="card p-3.5" aria-label="Search and filter contacts">
-    <div class="flex flex-wrap items-end gap-2.5">
-      <div class="field flex-1 min-w-[200px]">
-        <label for="logbook-search">Search callsign, entity, or grid</label>
-        <input
-          id="logbook-search"
-          type="search"
-          class="input mono"
-          placeholder="VK2BKM, Japan, JO62"
-          bind:value={searchQuery}
-        />
-      </div>
+  <!-- Collapsible Multi-Filter & Date Presets toolbar -->
+  <section class="card overflow-hidden" aria-label="Search and filter contacts">
+    <div class="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <button
+          type="button"
+          class="btn btn-sm inline-flex items-center gap-1.5 {hasActiveFilters
+            ? 'border-accent bg-confirmed-bg text-confirmed font-semibold'
+            : ''}"
+          aria-expanded={filtersOpen}
+          aria-controls="logbook-filters-panel"
+          onclick={() => (filtersOpen = !filtersOpen)}
+        >
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path
+              fill="currentColor"
+              d="M.75 3h14.5a.75.75 0 0 1 0 1.5H.75a.75.75 0 0 1 0-1.5ZM3 7.75A.75.75 0 0 1 3.75 7h8.5a.75.75 0 0 1 0 1.5h-8.5A.75.75 0 0 1 3 7.75Zm3 4a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z"
+            />
+          </svg>
+          <span>Filters</span>
+          {#if activeFilterCount > 0}
+            <span class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-accent-contrast text-[11px] font-bold mono leading-none">
+              {activeFilterCount}
+            </span>
+          {/if}
+        </button>
 
-      <div class="field w-32">
-        <label for="logbook-band">Band</label>
-        <select id="logbook-band" class="select mono" bind:value={bandFilter}>
-          <option value="">All bands</option>
-          {#each FILTER_BANDS as b}
-            <option value={b}>{b}</option>
-          {/each}
-        </select>
-      </div>
-
-      <div class="field w-32">
-        <label for="logbook-mode">Mode</label>
-        <select id="logbook-mode" class="select mono" bind:value={modeFilter}>
-          <option value="">All modes</option>
-          {#each FILTER_MODES as m}
-            <option value={m}>{m}</option>
-          {/each}
-        </select>
-      </div>
-
-      <div class="field w-40">
-        <label for="logbook-qsl">QSL status</label>
-        <select id="logbook-qsl" class="select" bind:value={qslFilter}>
-          <option value="all">All contacts</option>
-          <option value="confirmed">Confirmed</option>
-          <option value="unconfirmed">Unconfirmed</option>
-          <option value="queued">Queued</option>
-        </select>
+        {#if !filtersOpen && hasActiveFilters}
+          <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+            {#if datePreset !== 'all'}
+              <span class="px-2 py-0.5 rounded bg-subtle border border-border text-ink">
+                {DATE_PRESETS.find((p) => p.id === datePreset)?.label}
+              </span>
+            {/if}
+            {#if searchQuery.trim()}
+              <span class="px-2 py-0.5 rounded bg-subtle border border-border mono text-ink">
+                {searchQuery.trim()}
+              </span>
+            {/if}
+            {#if bandFilter}
+              <span class="px-2 py-0.5 rounded bg-subtle border border-border mono text-ink">{bandFilter}</span>
+            {/if}
+            {#if modeFilter}
+              <span class="px-2 py-0.5 rounded bg-subtle border border-border mono text-ink">{modeFilter}</span>
+            {/if}
+            {#if qslFilter !== 'all'}
+              <span class="px-2 py-0.5 rounded bg-subtle border border-border text-ink capitalize">{qslFilter}</span>
+            {/if}
+          </div>
+        {/if}
       </div>
 
       {#if hasActiveFilters}
-        <button type="button" class="btn btn-sm h-9" onclick={clearFilters}>
+        <button type="button" class="btn btn-ghost btn-sm text-muted hover:text-ink" onclick={clearFilters}>
           Clear filters
         </button>
       {/if}
     </div>
+
+    {#if filtersOpen}
+      <div id="logbook-filters-panel" class="px-3.5 pb-3.5 pt-2.5 border-t border-border-muted flex flex-col gap-3 bg-subtle/40">
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Date presets">
+          <span class="text-xs font-medium text-muted mr-1">Date:</span>
+          {#each DATE_PRESETS as preset (preset.id)}
+            {@const isActive = datePreset === preset.id}
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors {isActive
+                ? 'bg-accent text-accent-contrast border-accent'
+                : 'bg-surface border-border text-muted hover:text-ink'}"
+              aria-pressed={isActive}
+              onclick={() => (datePreset = preset.id)}
+            >
+              {preset.label}
+            </button>
+          {/each}
+        </div>
+
+        <div class="flex flex-wrap items-end gap-2.5">
+          <div class="field flex-1 min-w-[200px]">
+            <label for="logbook-search">Search callsign, entity, or grid</label>
+            <input
+              id="logbook-search"
+              type="search"
+              class="input mono"
+              placeholder="VK2BKM, Japan, JO62"
+              bind:value={searchQuery}
+            />
+          </div>
+
+          <div class="field w-32">
+            <label for="logbook-band">Band</label>
+            <select id="logbook-band" class="select mono" bind:value={bandFilter}>
+              <option value="">All bands</option>
+              {#each FILTER_BANDS as b}
+                <option value={b}>{b}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field w-32">
+            <label for="logbook-mode">Mode</label>
+            <select id="logbook-mode" class="select mono" bind:value={modeFilter}>
+              <option value="">All modes</option>
+              {#each FILTER_MODES as m}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field w-40">
+            <label for="logbook-qsl">QSL status</label>
+            <select id="logbook-qsl" class="select" bind:value={qslFilter}>
+              <option value="all">All contacts</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="unconfirmed">Unconfirmed</option>
+              <option value="queued">Queued</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    {/if}
   </section>
+
+  {#if selectedVisibleQsos.length > 0}
+    <section
+      class="card px-3.5 py-2.5 border-accent/40 bg-confirmed-bg/40 flex flex-wrap items-center justify-between gap-2.5"
+      aria-label="Bulk actions"
+    >
+      <div class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+        <span class="mono">{selectedVisibleQsos.length} selected</span>
+        <button
+          type="button"
+          class="text-xs font-medium text-muted hover:text-ink underline bg-transparent border-0 p-0 cursor-pointer"
+          onclick={clearSelection}
+          disabled={bulkBusy}
+        >
+          Clear
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={bulkBusy}
+          onclick={() => runBulkQslUpdate('paper_rcvd')}
+        >
+          Mark Paper QSL Rcvd
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={bulkBusy}
+          onclick={() => runBulkQslUpdate('lotw_queued')}
+        >
+          Mark LoTW Queued
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={bulkBusy}
+          onclick={quickFilterSelectedCallsign}
+        >
+          Quickfilter by callsign
+        </button>
+
+        {#if bulkConfirmDelete}
+          <button
+            type="button"
+            class="btn btn-danger btn-sm"
+            disabled={bulkBusy}
+            onclick={runBulkDelete}
+          >
+            {bulkBusy ? 'Deleting...' : `Confirm delete (${selectedVisibleQsos.length})`}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={bulkBusy}
+            onclick={() => (bulkConfirmDelete = false)}
+          >
+            Cancel
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm text-alert"
+            disabled={bulkBusy}
+            onclick={() => (bulkConfirmDelete = true)}
+          >
+            Bulk delete
+          </button>
+        {/if}
+      </div>
+    </section>
+  {/if}
 
   {#if actionNotice}
     <div class="alert alert-info" role="status">
@@ -913,6 +1407,16 @@
         <table class="data-table">
           <thead>
             <tr>
+              <th scope="col" class="w-9 pr-0">
+                <input
+                  type="checkbox"
+                  class="accent-[var(--accent)] cursor-pointer align-middle"
+                  aria-label="Select all visible contacts"
+                  checked={allVisibleSelected}
+                  indeterminate={someVisibleSelected}
+                  onchange={toggleSelectAllVisible}
+                />
+              </th>
               <th scope="col" class="hidden sm:table-cell">UTC</th>
               <th scope="col">Callsign</th>
               <th scope="col" class="hidden md:table-cell">Entity</th>
@@ -927,15 +1431,32 @@
           </thead>
           <tbody>
             {#each filteredQsos as qso (qso.id)}
-              {@const qslSummary = summarizeQsl(qso)}
+              {@const qslSet = normalizeQslSet(qso)}
               {@const club = isClubQso(qso)}
-              <tr>
+              {@const isSelected = selectedIdSet.has(qso.id)}
+              <tr class={isSelected ? 'bg-confirmed-bg/35' : ''}>
+                <td class="w-9 pr-0">
+                  <input
+                    type="checkbox"
+                    class="accent-[var(--accent)] cursor-pointer align-middle"
+                    aria-label={`Select ${qso.call}`}
+                    checked={isSelected}
+                    onchange={() => toggleRowSelection(qso.id)}
+                  />
+                </td>
                 <td class="mono whitespace-nowrap text-xs text-muted hidden sm:table-cell">
                   {formatUtc(qso.qso_start)}
                 </td>
                 <td>
                   <div class="flex flex-col gap-0.5">
-                    <span class="callsign text-ink">{qso.call}</span>
+                    <button
+                      type="button"
+                      class="callsign text-accent hover:underline bg-transparent border-0 p-0 cursor-pointer text-left w-fit"
+                      title={`View details for ${qso.call}`}
+                      onclick={() => openDetailModal(qso)}
+                    >
+                      {qso.call}
+                    </button>
                     <span class="mono text-[11px] text-muted sm:hidden">
                       {formatUtc(qso.qso_start)}
                     </span>
@@ -984,11 +1505,26 @@
                   </div>
                 </td>
                 <td>
-                  <StatusBadge
-                    variant={qslSummary.variant}
-                    label={qslSummary.label}
-                    title={qslSummary.title}
-                  />
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 bg-transparent border-0 p-0 cursor-pointer"
+                    aria-label={`Manage QSL status for ${qso.call}`}
+                    onclick={() => openQslModal(qso)}
+                  >
+                    {#each ROW_QSL_SERVICES as svc (svc.key)}
+                      {@const svcState = qslSet[svc.key]}
+                      {@const tip = qslServiceTooltip(svc.label, svcState)}
+                      <span
+                        class="inline-flex items-center gap-0.5 px-1 py-0.5 rounded border border-border-muted bg-subtle/70 text-[10px] mono leading-none"
+                        title={tip}
+                        aria-label={tip}
+                      >
+                        <span class="font-semibold text-muted">{svc.short}</span>
+                        <span class={qslGlyphClass(svcState?.sent)} aria-hidden="true">▲</span>
+                        <span class={qslGlyphClass(svcState?.rcvd)} aria-hidden="true">▼</span>
+                      </span>
+                    {/each}
+                  </button>
                 </td>
                 <td>
                   {#if pendingDeleteId === qso.id}
@@ -1665,5 +2201,305 @@
         </button>
       </div>
     </form>
+  {/if}
+</dialog>
+
+<!-- Read-only QSO Detail modal (Wavelog view_log/qso.php style) -->
+<dialog
+  bind:this={detailDialogEl}
+  class="sb-dialog m-auto w-[min(860px,calc(100vw-2rem))]"
+  aria-labelledby="detail-modal-title"
+  onclick={handleDetailBackdropClick}
+  oncancel={() => {
+    detailTarget = null;
+  }}
+>
+  {#if detailTarget}
+    {@const detailQsl = summarizeQsl(detailTarget)}
+    {@const detailQslSet = normalizeQslSet(detailTarget)}
+    {@const detailDist = detailTarget.distance_km || detailPathInfo?.distanceKm || 0}
+    <div class="flex flex-col max-h-[90vh]">
+      <div class="card-header">
+        <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+          <FlagIcon code={detailTarget.country_code} name={detailTarget.country} />
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 id="detail-modal-title" class="card-title callsign text-lg">
+                {detailTarget.call}
+              </h2>
+              <StatusBadge
+                variant={detailQsl.variant}
+                label={detailQsl.label}
+                title={detailQsl.title}
+              />
+            </div>
+            <p class="card-subtitle mono text-xs flex flex-wrap gap-2">
+              <span>{formatUtc(detailTarget.qso_start)}</span>
+              <span>{detailTarget.band}</span>
+              <span>{detailTarget.submode || detailTarget.mode}</span>
+              {#if detailTarget.freq_hz}
+                <span>{formatHzToMHz(detailTarget.freq_hz)} MHz</span>
+              {/if}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon"
+          aria-label="Close QSO detail dialog"
+          onclick={closeDetailModal}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+            <path
+              fill="currentColor"
+              d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
+            />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body flex flex-col gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+          <!-- Left column: QSO metadata + external lookup links -->
+          <div class="md:col-span-6 flex flex-col gap-3">
+            <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 text-sm">
+              <div>
+                <dt class="text-xs text-muted">Entity</dt>
+                <dd class="m-0 font-medium text-ink">{detailTarget.country || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
+                <dd class="m-0 mono text-ink">
+                  {detailTarget.dxcc || '--'} / {detailTarget.cq_zone || '--'} / {detailTarget.itu_zone || '--'}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">RST sent / rcvd</dt>
+                <dd class="m-0 mono font-medium text-ink">
+                  {detailTarget.rst_sent || '--'} / {detailTarget.rst_rcvd || '--'}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Gridsquare</dt>
+                <dd class="m-0 mono font-medium text-ink">{detailTarget.grid || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Name</dt>
+                <dd class="m-0 text-ink">{detailTarget.name || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">QTH</dt>
+                <dd class="m-0 text-ink">
+                  {[detailTarget.qth, detailTarget.state, detailTarget.county].filter(Boolean).join(', ') || '--'}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Distance & bearing</dt>
+                <dd class="m-0 mono text-xs text-ink">
+                  {#if detailDist > 0}
+                    {detailDist.toLocaleString('en-US')} km
+                    {#if detailPathInfo}
+                      (SP {detailPathInfo.shortPathDeg}° / LP {detailPathInfo.longPathDeg}°)
+                    {/if}
+                  {:else}
+                    --
+                  {/if}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Propagation</dt>
+                <dd class="m-0 mono text-xs text-ink">
+                  {#if detailTarget.prop_mode === 'SAT'}
+                    SAT {detailTarget.sat_name || ''} {detailTarget.sat_mode || ''}
+                  {:else}
+                    {detailTarget.prop_mode || 'Standard'}
+                  {/if}
+                </dd>
+              </div>
+              {#if detailTarget.iota || detailTarget.sota_ref || detailTarget.pota_ref || detailTarget.wwff_ref}
+                <div class="col-span-2">
+                  <dt class="text-xs text-muted">Award references</dt>
+                  <dd class="m-0 mt-0.5 flex flex-wrap gap-1.5 mono text-xs">
+                    {#if detailTarget.iota}
+                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">IOTA {detailTarget.iota}</span>
+                    {/if}
+                    {#if detailTarget.sota_ref}
+                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">SOTA {detailTarget.sota_ref}</span>
+                    {/if}
+                    {#if detailTarget.pota_ref}
+                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">POTA {detailTarget.pota_ref}</span>
+                    {/if}
+                    {#if detailTarget.wwff_ref}
+                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">WWFF {detailTarget.wwff_ref}</span>
+                    {/if}
+                  </dd>
+                </div>
+              {/if}
+            </dl>
+
+            <div class="pt-2.5 border-t border-border-muted flex flex-wrap items-center gap-2">
+              <span class="text-xs text-muted">Lookup:</span>
+              <a
+                class="btn btn-sm"
+                href={`https://www.qrz.com/db/${encodeURIComponent(detailTarget.call)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                QRZ.com
+              </a>
+              <a
+                class="btn btn-sm"
+                href={`https://www.hamqth.com/${encodeURIComponent(detailTarget.call)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                HamQTH
+              </a>
+            </div>
+          </div>
+
+          <!-- Right column: 220px LeafletMap + quick Edit / QSL buttons -->
+          <div class="md:col-span-6 flex flex-col gap-3">
+            <div class="rounded-md border border-border overflow-hidden bg-subtle">
+              {#if detailMapPoints.length > 0}
+                <LeafletMap
+                  mode="qso"
+                  home={detailMapHome}
+                  points={detailMapPoints}
+                  selectedCall={detailTarget.call}
+                  height="220px"
+                />
+              {:else}
+                <div class="h-[220px] flex items-center justify-center p-4 text-center text-xs text-muted">
+                  No coordinates or gridsquare recorded for this contact.
+                </div>
+              {/if}
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex flex-wrap items-center gap-1">
+                {#each ROW_QSL_SERVICES as svc (svc.key)}
+                  {@const svcState = detailQslSet[svc.key]}
+                  {@const tip = qslServiceTooltip(svc.label, svcState)}
+                  <span
+                    class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-border-muted bg-subtle text-[11px] mono leading-none"
+                    title={tip}
+                    aria-label={tip}
+                  >
+                    <span class="font-semibold text-muted">{svc.short}</span>
+                    <span class={qslGlyphClass(svcState?.sent)} aria-hidden="true">▲</span>
+                    <span class={qslGlyphClass(svcState?.rcvd)} aria-hidden="true">▼</span>
+                  </span>
+                {/each}
+              </div>
+
+              <div class="inline-flex items-center gap-2">
+                <button type="button" class="btn btn-sm" onclick={openQslFromDetail}>
+                  Manage QSL
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" onclick={openEditFromDetail}>
+                  Edit QSO
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom tabs: Station snapshot | Notes -->
+        <div class="border border-border-muted rounded-md overflow-hidden">
+          <div class="px-3 pt-1.5 bg-subtle border-b border-border-muted">
+            <TabBar
+              tabs={DETAIL_TABS}
+              active={detailActiveTab}
+              compact={true}
+              ariaLabel="QSO detail sections"
+              onSelect={(id) => (detailActiveTab = id)}
+            />
+          </div>
+
+          <div class="p-3.5 bg-surface">
+            {#if detailActiveTab === 'detail-station'}
+              <div id="panel-detail-station" role="tabpanel" aria-labelledby="tab-detail-station">
+                <dl class="m-0 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2.5 text-sm">
+                  <div>
+                    <dt class="text-xs text-muted">Station callsign</dt>
+                    <dd class="m-0 mono font-semibold text-ink">{detailTarget.station_callsign || '--'}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-muted">Operator</dt>
+                    <dd class="m-0 mono font-semibold text-ink">{detailTarget.operator || '--'}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-muted">My gridsquare</dt>
+                    <dd class="m-0 mono text-ink">{detailTarget.my_gridsquare || '--'}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-muted">My state / county</dt>
+                    <dd class="m-0 text-ink">
+                      {[detailTarget.my_state, detailTarget.my_county].filter(Boolean).join(', ') || '--'}
+                    </dd>
+                  </div>
+                  {#if detailTarget.my_iota || detailTarget.my_sota_ref || detailTarget.my_pota_ref || detailTarget.my_wwff_ref}
+                    <div class="col-span-2 sm:col-span-4">
+                      <dt class="text-xs text-muted">My activation references</dt>
+                      <dd class="m-0 mt-0.5 flex flex-wrap gap-1.5 mono text-xs">
+                        {#if detailTarget.my_iota}
+                          <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">IOTA {detailTarget.my_iota}</span>
+                        {/if}
+                        {#if detailTarget.my_sota_ref}
+                          <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">SOTA {detailTarget.my_sota_ref}</span>
+                        {/if}
+                        {#if detailTarget.my_pota_ref}
+                          <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">POTA {detailTarget.my_pota_ref}</span>
+                        {/if}
+                        {#if detailTarget.my_wwff_ref}
+                          <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">WWFF {detailTarget.my_wwff_ref}</span>
+                        {/if}
+                      </dd>
+                    </div>
+                  {/if}
+                </dl>
+              </div>
+            {:else}
+              <div id="panel-detail-notes" role="tabpanel" aria-labelledby="tab-detail-notes" class="flex flex-col gap-3 text-sm">
+                {#if detailTarget.comment}
+                  <div>
+                    <div class="text-xs text-muted mb-0.5">Comment (ADIF)</div>
+                    <p class="text-ink whitespace-pre-wrap">{detailTarget.comment}</p>
+                  </div>
+                {/if}
+                {#if detailTarget.notes}
+                  <div>
+                    <div class="text-xs text-muted mb-0.5">Private notes</div>
+                    <p class="text-ink whitespace-pre-wrap">{detailTarget.notes}</p>
+                  </div>
+                {/if}
+                {#if detailQslSet.paper.msg_sent || detailQslSet.paper.msg_rcvd}
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border-muted">
+                    <div>
+                      <div class="text-xs text-muted mb-0.5">QSL message sent</div>
+                      <p class="text-ink">{detailQslSet.paper.msg_sent || '--'}</p>
+                    </div>
+                    <div>
+                      <div class="text-xs text-muted mb-0.5">QSL message received</div>
+                      <p class="text-ink">{detailQslSet.paper.msg_rcvd || '--'}</p>
+                    </div>
+                  </div>
+                {/if}
+                {#if !detailTarget.comment && !detailTarget.notes && !detailQslSet.paper.msg_sent && !detailQslSet.paper.msg_rcvd}
+                  <p class="text-xs text-muted">No comments, notes, or QSL messages recorded for this contact.</p>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <div class="card-footer">
+        <button type="button" class="btn" onclick={closeDetailModal}>
+          Close
+        </button>
+      </div>
+    </div>
   {/if}
 </dialog>
