@@ -223,7 +223,7 @@
 
   <div class="dashboard-stack">
     <section class="kpi-strip" aria-label="Station summary">
-      <div class="kpi-card kpi-emphasis">
+      <div class="kpi-card">
         <span class="kpi-label">Total QSOs</span>
         <span class="kpi-value mono">{formatCount(summary.qsos_total)}</span>
         <span class="kpi-sub">
@@ -767,11 +767,6 @@
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-sm);
     min-width: 0;
-  }
-
-  .kpi-emphasis {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border-default));
-    background-color: color-mix(in srgb, var(--status-confirmed-bg) 35%, var(--bg-surface));
   }
 
   .kpi-label {
