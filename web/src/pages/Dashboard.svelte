@@ -132,6 +132,12 @@
     return 'poor';
   }
 
+  function conditionPillClass(kind) {
+    if (kind === 'good') return 'text-confirmed bg-confirmed-bg';
+    if (kind === 'fair') return 'text-worked bg-worked-bg';
+    return 'text-alert bg-alert-bg';
+  }
+
   function dxpeditionBadge(dxp) {
     if (dxp.confirmed) return { variant: 'confirmed', label: 'Confirmed' };
     if (dxp.worked) return { variant: 'worked', label: 'Worked' };
@@ -193,40 +199,59 @@
   }
 </script>
 
-{#if status === 'loading'}
-  <StateBox
-    state="loading"
-    title="Loading station dashboard"
-    message="Fetching QSO totals, solar conditions, active DXpeditions, and recent contacts."
-  />
-{:else if status === 'error'}
-  <StateBox
-    state="error"
-    title="Could not load station dashboard"
-    message={errorMessage}
-    onRetry={() => loadDashboard()}
-  />
-{:else if !dashboard}
-  <StateBox
-    state="empty"
-    title="No dashboard data available"
-    message="Log your first contact or import an ADIF file to populate station metrics."
-  />
-{:else}
-  {@const summary = dashboard.summary || {}}
-  {@const solar = dashboard.solar || {}}
-  {@const byBand = dashboard.by_band || []}
-  {@const byMode = dashboard.by_mode || []}
-  {@const dxpeditions = dashboard.dxpeditions || []}
-  {@const contests = dashboard.contests || []}
-  {@const recentQsos = dashboard.recent_qsos || []}
+<div class="flex flex-col gap-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-baseline gap-2.5 min-w-0">
+      <h1 class="text-xl font-semibold tracking-tight text-ink">Dashboard</h1>
+      {#if activeLogbook?.station_callsign}
+        <span class="text-sm text-muted">
+          Station <span class="mono font-medium text-ink">{activeLogbook.station_callsign}</span>
+        </span>
+      {/if}
+    </div>
 
-  <div class="dashboard-stack">
-    <section class="kpi-strip" aria-label="Station summary">
-      <div class="kpi-card">
-        <span class="kpi-label">Total QSOs</span>
-        <span class="kpi-value mono">{formatCount(summary.qsos_total)}</span>
-        <span class="kpi-sub">
+    {#if onNavigate}
+      <div class="flex items-center gap-2">
+        <button type="button" class="btn btn-primary btn-sm" onclick={() => goTo('log-qso')}>
+          Log QSO
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if status === 'loading'}
+    <StateBox
+      state="loading"
+      title="Loading station dashboard"
+      message="Fetching QSO totals, solar conditions, active DXpeditions, and recent contacts."
+    />
+  {:else if status === 'error'}
+    <StateBox
+      state="error"
+      title="Could not load station dashboard"
+      message={errorMessage}
+      onRetry={() => loadDashboard()}
+    />
+  {:else if !dashboard}
+    <StateBox
+      state="empty"
+      title="No dashboard data available"
+      message="Log your first contact or import an ADIF file to populate station metrics."
+    />
+  {:else}
+    {@const summary = dashboard.summary || {}}
+    {@const solar = dashboard.solar || {}}
+    {@const byBand = dashboard.by_band || []}
+    {@const byMode = dashboard.by_mode || []}
+    {@const dxpeditions = dashboard.dxpeditions || []}
+    {@const contests = dashboard.contests || []}
+    {@const recentQsos = dashboard.recent_qsos || []}
+
+    <section class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" aria-label="Station summary">
+      <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
+        <span class="text-[13px] font-medium text-muted">Total QSOs</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">{formatCount(summary.qsos_total)}</span>
+        <span class="text-xs text-muted">
           {#if activeLogbook?.station_callsign}
             Station <span class="mono">{activeLogbook.station_callsign}</span>
           {:else}
@@ -235,50 +260,56 @@
         </span>
       </div>
 
-      <div class="kpi-card">
-        <span class="kpi-label">This year</span>
-        <span class="kpi-value mono">{formatCount(summary.qsos_year)}</span>
-        <span class="kpi-sub">Calendar year</span>
+      <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
+        <span class="text-[13px] font-medium text-muted">This year</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">{formatCount(summary.qsos_year)}</span>
+        <span class="text-xs text-muted">Calendar year</span>
       </div>
 
-      <div class="kpi-card">
-        <span class="kpi-label">This month</span>
-        <span class="kpi-value mono">{formatCount(summary.qsos_month)}</span>
-        <span class="kpi-sub">Current month</span>
+      <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
+        <span class="text-[13px] font-medium text-muted">This month</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">{formatCount(summary.qsos_month)}</span>
+        <span class="text-xs text-muted">Current month</span>
       </div>
 
-      <div class="kpi-card">
-        <span class="kpi-label">Today</span>
-        <span class="kpi-value mono">{formatCount(summary.qsos_today)}</span>
-        <span class="kpi-sub">UTC day</span>
+      <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
+        <span class="text-[13px] font-medium text-muted">Today</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">{formatCount(summary.qsos_today)}</span>
+        <span class="text-xs text-muted">UTC day</span>
       </div>
 
-      <div class="kpi-card">
-        <span class="kpi-label">DXCC worked and confirmed</span>
-        <div class="kpi-pair mono">
-          <span class="kpi-value">{formatCount(summary.dxcc_confirmed)}</span>
-          <span class="kpi-denom">/ {formatCount(summary.dxcc_worked)}</span>
+      <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
+        <span class="text-[13px] font-medium text-muted">DXCC confirmed</span>
+        <div class="flex items-baseline gap-1 mono">
+          <span class="text-2xl font-bold leading-tight text-ink">{formatCount(summary.dxcc_confirmed)}</span>
+          <span class="text-sm text-muted">/ {formatCount(summary.dxcc_worked)}</span>
         </div>
-        <div class="kpi-bar" aria-hidden="true">
-          <span class="kpi-bar-fill" style={`width: ${pct(summary.dxcc_confirmed, summary.dxcc_worked)}%`}></span>
+        <div class="h-1.5 rounded-full bg-subtle overflow-hidden my-0.5" aria-hidden="true">
+          <span
+            class="block h-full bg-confirmed rounded-full"
+            style={`width: ${pct(summary.dxcc_confirmed, summary.dxcc_worked)}%`}
+          ></span>
         </div>
-        <span class="kpi-sub">Confirmed ({pct(summary.dxcc_confirmed, summary.dxcc_worked)}%)</span>
+        <span class="text-xs text-muted">Confirmed ({pct(summary.dxcc_confirmed, summary.dxcc_worked)}%)</span>
       </div>
 
-      <div class="kpi-card">
-        <span class="kpi-label">Grids worked and confirmed</span>
-        <div class="kpi-pair mono">
-          <span class="kpi-value">{formatCount(summary.grids_confirmed)}</span>
-          <span class="kpi-denom">/ {formatCount(summary.grids_worked)}</span>
+      <div class="bg-surface border border-border rounded-[10px] shadow-[var(--shadow-sm)] p-4 flex flex-col gap-1 min-w-0">
+        <span class="text-[13px] font-medium text-muted">Grids confirmed</span>
+        <div class="flex items-baseline gap-1 mono">
+          <span class="text-2xl font-bold leading-tight text-ink">{formatCount(summary.grids_confirmed)}</span>
+          <span class="text-sm text-muted">/ {formatCount(summary.grids_worked)}</span>
         </div>
-        <div class="kpi-bar" aria-hidden="true">
-          <span class="kpi-bar-fill" style={`width: ${pct(summary.grids_confirmed, summary.grids_worked)}%`}></span>
+        <div class="h-1.5 rounded-full bg-subtle overflow-hidden my-0.5" aria-hidden="true">
+          <span
+            class="block h-full bg-confirmed rounded-full"
+            style={`width: ${pct(summary.grids_confirmed, summary.grids_worked)}%`}
+          ></span>
         </div>
-        <span class="kpi-sub">Confirmed ({pct(summary.grids_confirmed, summary.grids_worked)}%)</span>
+        <span class="text-xs text-muted">Confirmed ({pct(summary.grids_confirmed, summary.grids_worked)}%)</span>
       </div>
     </section>
 
-    <section class="card map-card" aria-labelledby="dashboard-map-heading">
+    <section class="card overflow-hidden" aria-labelledby="dashboard-map-heading">
       <div class="card-header">
         <div>
           <h2 id="dashboard-map-heading" class="card-title">QSO map</h2>
@@ -287,14 +318,14 @@
           </p>
         </div>
 
-        <div class="header-actions">
-          <div class="legend-inline map-legend-inline" aria-label="Map legend">
-            <span class="legend-item">
-              <span class="legend-line legend-confirmed" aria-hidden="true"></span>
+        <div class="inline-flex flex-wrap items-center gap-2">
+          <div class="inline-flex flex-wrap items-center gap-3 mr-2 text-[13px] text-muted" aria-label="Map legend">
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-block w-3.5 h-0 border-t-2 border-solid border-confirmed" aria-hidden="true"></span>
               Confirmed
             </span>
-            <span class="legend-item">
-              <span class="legend-line legend-worked" aria-hidden="true"></span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-block w-3.5 h-0 border-t-2 border-dashed border-worked" aria-hidden="true"></span>
               Worked
             </span>
           </div>
@@ -318,9 +349,9 @@
       </div>
 
       {#if mapExpanded}
-        <div id="dashboard-qso-map-panel" class="dashboard-map-body">
+        <div id="dashboard-qso-map-panel" class="p-3 bg-subtle">
           {#if mapLoading && !mapData}
-            <div class="map-state-pad">
+            <div class="p-3">
               <StateBox
                 state="loading"
                 title="Loading QSO map"
@@ -328,7 +359,7 @@
               />
             </div>
           {:else if mapError}
-            <div class="map-state-pad">
+            <div class="p-3">
               <StateBox
                 state="error"
                 title="Could not load QSO map"
@@ -343,31 +374,28 @@
               points={mapPoints}
               tileUrl={tileUrl || mapData?.map_tile_url || mapData?.tile_url || DEFAULT_TILE_URL}
               attribution={attribution || mapData?.map_attribution || DEFAULT_ATTRIBUTION}
-              height="340px"
+              height="300px"
             />
           {/if}
         </div>
       {/if}
     </section>
 
-    <div class="dashboard-split">
-      <div class="dashboard-main-col">
-        <section class="card" aria-labelledby="recent-qsos-heading">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div class="lg:col-span-8 flex flex-col gap-4 min-w-0">
+        <section class="card overflow-hidden" aria-labelledby="recent-qsos-heading">
           <div class="card-header">
             <div>
               <h2 id="recent-qsos-heading" class="card-title">Recent QSOs</h2>
               <p class="card-subtitle">Latest logged contacts with service activity and QSL status.</p>
             </div>
-            <div class="header-actions">
-              {#if onNavigate}
+            {#if onNavigate}
+              <div class="inline-flex flex-wrap items-center gap-2">
                 <button type="button" class="btn btn-sm" onclick={() => goTo('logbook')}>
                   Open logbook
                 </button>
-                <button type="button" class="btn btn-primary btn-sm" onclick={() => goTo('log-qso')}>
-                  Log QSO
-                </button>
-              {/if}
-            </div>
+              </div>
+            {/if}
           </div>
 
           {#if recentQsos.length === 0}
@@ -379,54 +407,54 @@
               />
             </div>
           {:else}
-            <div class="table-wrap table-flush">
-              <table class="data-table compact-qso-table">
+            <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
+              <table class="data-table text-[13px]">
                 <thead>
                   <tr>
-                    <th scope="col">UTC</th>
-                    <th scope="col">Callsign</th>
-                    <th scope="col">Entity</th>
-                    <th scope="col">Band</th>
-                    <th scope="col">Mode</th>
-                    <th scope="col">RST S/R</th>
-                    <th scope="col">Grid</th>
-                    <th scope="col">Activity</th>
-                    <th scope="col">QSL</th>
+                    <th scope="col" class="px-2.5 py-2">UTC</th>
+                    <th scope="col" class="px-2.5 py-2">Callsign</th>
+                    <th scope="col" class="px-2.5 py-2">Entity</th>
+                    <th scope="col" class="px-2.5 py-2">Band</th>
+                    <th scope="col" class="px-2.5 py-2">Mode</th>
+                    <th scope="col" class="px-2.5 py-2">RST S/R</th>
+                    <th scope="col" class="px-2.5 py-2">Grid</th>
+                    <th scope="col" class="px-2.5 py-2">Activity</th>
+                    <th scope="col" class="px-2.5 py-2">QSL</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each recentQsos as qso (qso.id)}
                     {@const qslBadge = qsoQslSummary(qso)}
                     <tr>
-                      <td class="mono utc-col">{formatUtcTimestamp(qso.qso_start)}</td>
-                      <td class="callsign">{qso.call}</td>
-                      <td>
-                        <span class="country-cell">
+                      <td class="mono whitespace-nowrap px-2.5 py-2">{formatUtcTimestamp(qso.qso_start)}</td>
+                      <td class="callsign px-2.5 py-2">{qso.call}</td>
+                      <td class="px-2.5 py-2">
+                        <span class="inline-flex items-center gap-2 whitespace-nowrap">
                           <FlagIcon code={qso.country_code} name={qso.country} />
                           <span>{qso.country || '--'}</span>
                         </span>
                       </td>
-                      <td class="mono">
+                      <td class="mono px-2.5 py-2 whitespace-nowrap">
                         <span>{qso.band}</span>
                         {#if qso.freq_hz}
-                          <span class="muted freq-sub">{formatHzToMHz(qso.freq_hz)}</span>
+                          <span class="text-muted ml-1 text-xs">{formatHzToMHz(qso.freq_hz)}</span>
                         {/if}
                       </td>
-                      <td class="mono">
+                      <td class="mono px-2.5 py-2 whitespace-nowrap">
                         {qso.submode || qso.mode}
                         {#if qso.prop_mode === 'SAT' && qso.sat_name}
-                          <span class="muted">({qso.sat_name})</span>
+                          <span class="text-muted">({qso.sat_name})</span>
                         {/if}
                       </td>
-                      <td class="mono">{qso.rst_sent || '--'} / {qso.rst_rcvd || '--'}</td>
-                      <td class="mono">{qso.grid || '--'}</td>
-                      <td>
-                        <div class="activity-pair">
+                      <td class="mono px-2.5 py-2 whitespace-nowrap">{qso.rst_sent || '--'} / {qso.rst_rcvd || '--'}</td>
+                      <td class="mono px-2.5 py-2 whitespace-nowrap">{qso.grid || '--'}</td>
+                      <td class="px-2.5 py-2">
+                        <div class="inline-flex items-center gap-1.5">
                           <ActivityIndicator service="LoTW" lastSeen={qso.activity?.lotw_last_upload} />
                           <ActivityIndicator service="eQSL" lastSeen={qso.activity?.eqsl_last_upload} />
                         </div>
                       </td>
-                      <td>
+                      <td class="px-2.5 py-2">
                         <StatusBadge
                           variant={qslBadge.variant}
                           label={qslBadge.label}
@@ -447,21 +475,21 @@
               <h2 id="breakdown-heading" class="card-title">Band and mode breakdown</h2>
               <p class="card-subtitle">Worked totals and confirmed counts across active bands and modes.</p>
             </div>
-            <div class="legend-inline" aria-label="Bar chart legend">
-              <span class="legend-item">
-                <span class="legend-swatch swatch-confirmed" aria-hidden="true"></span>
+            <div class="inline-flex flex-wrap items-center gap-3 text-[13px] text-muted" aria-label="Bar chart legend">
+              <span class="inline-flex items-center gap-1.5">
+                <span class="inline-block w-2.5 h-2.5 rounded-xs bg-confirmed" aria-hidden="true"></span>
                 Confirmed
               </span>
-              <span class="legend-item">
-                <span class="legend-swatch swatch-worked" aria-hidden="true"></span>
+              <span class="inline-flex items-center gap-1.5">
+                <span class="inline-block w-2.5 h-2.5 rounded-xs bg-worked/50" aria-hidden="true"></span>
                 Worked
               </span>
             </div>
           </div>
 
-          <div class="card-body breakdown-grid">
-            <div class="breakdown-col">
-              <h3 class="section-label">By band</h3>
+          <div class="card-body grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div class="flex flex-col gap-3 min-w-0">
+              <h3 class="text-sm font-semibold text-muted">By band</h3>
               {#if byBand.length === 0}
                 <StateBox
                   state="empty"
@@ -469,22 +497,28 @@
                   message="Logged contacts will appear here grouped by band."
                 />
               {:else}
-                <ul class="bar-list">
+                <ul class="list-none m-0 p-0 flex flex-col gap-2.5">
                   {#each byBand as item}
                     {@const workedWidth = pct(item.qsos, maxBandQsos)}
                     {@const confirmedWidth = pct(item.confirmed, maxBandQsos)}
-                    <li class="bar-row">
-                      <span class="bar-name mono">{item.band}</span>
+                    <li class="grid grid-cols-[54px_minmax(0,1fr)_auto] items-center gap-3 text-[13px]">
+                      <span class="mono font-semibold text-ink">{item.band}</span>
                       <div
-                        class="bar-track"
+                        class="relative h-2.5 rounded-full bg-subtle overflow-hidden"
                         role="img"
                         aria-label={`${item.band}: ${item.qsos} worked, ${item.confirmed} confirmed`}
                       >
-                        <span class="bar-fill-worked" style={`width: ${workedWidth}%`}></span>
-                        <span class="bar-fill-confirmed" style={`width: ${confirmedWidth}%`}></span>
+                        <span
+                          class="absolute inset-y-0 left-0 rounded-full bg-worked/50"
+                          style={`width: ${workedWidth}%`}
+                        ></span>
+                        <span
+                          class="absolute inset-y-0 left-0 rounded-full bg-confirmed"
+                          style={`width: ${confirmedWidth}%`}
+                        ></span>
                       </div>
-                      <span class="bar-count mono">
-                        <strong>{formatCount(item.confirmed)}</strong>/{formatCount(item.qsos)}
+                      <span class="mono text-xs whitespace-nowrap text-muted">
+                        <strong class="text-ink">{formatCount(item.confirmed)}</strong>/{formatCount(item.qsos)}
                       </span>
                     </li>
                   {/each}
@@ -492,8 +526,8 @@
               {/if}
             </div>
 
-            <div class="breakdown-col">
-              <h3 class="section-label">By mode</h3>
+            <div class="flex flex-col gap-3 min-w-0">
+              <h3 class="text-sm font-semibold text-muted">By mode</h3>
               {#if byMode.length === 0}
                 <StateBox
                   state="empty"
@@ -501,21 +535,24 @@
                   message="Logged contacts will appear here grouped by mode."
                 />
               {:else}
-                <ul class="bar-list">
+                <ul class="list-none m-0 p-0 flex flex-col gap-2.5">
                   {#each byMode as item}
                     {@const share = pct(item.qsos, totalModeQsos)}
-                    <li class="bar-row">
-                      <span class="bar-name mono">{item.mode}</span>
+                    <li class="grid grid-cols-[54px_minmax(0,1fr)_auto] items-center gap-3 text-[13px]">
+                      <span class="mono font-semibold text-ink">{item.mode}</span>
                       <div
-                        class="bar-track"
+                        class="relative h-2.5 rounded-full bg-subtle overflow-hidden"
                         role="img"
                         aria-label={`${item.mode}: ${item.qsos} QSOs (${share}%)`}
                       >
-                        <span class="bar-fill-mode" style={`width: ${pct(item.qsos, maxModeQsos)}%`}></span>
+                        <span
+                          class="absolute inset-y-0 left-0 rounded-full bg-accent"
+                          style={`width: ${pct(item.qsos, maxModeQsos)}%`}
+                        ></span>
                       </div>
-                      <span class="bar-count mono">
-                        <strong>{formatCount(item.qsos)}</strong>
-                        <span class="muted">({share}%)</span>
+                      <span class="mono text-xs whitespace-nowrap text-muted">
+                        <strong class="text-ink">{formatCount(item.qsos)}</strong>
+                        <span>({share}%)</span>
                       </span>
                     </li>
                   {/each}
@@ -526,8 +563,8 @@
         </section>
       </div>
 
-      <aside class="dashboard-side-col" aria-label="Propagation and operating schedule">
-        <section class="card solar-card" aria-labelledby="solar-heading">
+      <aside class="lg:col-span-4 flex flex-col gap-4 min-w-0" aria-label="Propagation and operating schedule">
+        <section class="card" aria-labelledby="solar-heading">
           <div class="card-header">
             <div>
               <h2 id="solar-heading" class="card-title">Solar and propagation</h2>
@@ -542,42 +579,42 @@
             {/if}
           </div>
 
-          <div class="card-body solar-body">
-            <dl class="solar-metrics">
-              <div class="solar-metric">
-                <dt>SFI</dt>
-                <dd class="mono">{solar.sfi ?? '--'}</dd>
+          <div class="card-body flex flex-col gap-4">
+            <dl class="grid grid-cols-2 sm:grid-cols-3 gap-2 m-0">
+              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
+                <dt class="text-xs text-muted">SFI</dt>
+                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.sfi ?? '--'}</dd>
               </div>
-              <div class="solar-metric">
-                <dt>Sunspots</dt>
-                <dd class="mono">{solar.sn ?? '--'}</dd>
+              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
+                <dt class="text-xs text-muted">Sunspots</dt>
+                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.sn ?? '--'}</dd>
               </div>
-              <div class="solar-metric">
-                <dt>A-index</dt>
-                <dd class="mono">{solar.a_index ?? '--'}</dd>
+              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
+                <dt class="text-xs text-muted">A-index</dt>
+                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.a_index ?? '--'}</dd>
               </div>
-              <div class="solar-metric">
-                <dt>K-index</dt>
-                <dd class="mono">{solar.k_index ?? '--'}</dd>
+              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
+                <dt class="text-xs text-muted">K-index</dt>
+                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.k_index ?? '--'}</dd>
               </div>
-              <div class="solar-metric">
-                <dt>X-ray</dt>
-                <dd class="mono">{solar.xray || '--'}</dd>
+              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
+                <dt class="text-xs text-muted">X-ray</dt>
+                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.xray || '--'}</dd>
               </div>
-              <div class="solar-metric">
-                <dt>Solar wind</dt>
-                <dd class="mono">{solar.solar_wind || '--'}</dd>
+              <div class="px-3 py-2 bg-subtle border border-border-muted rounded-md">
+                <dt class="text-xs text-muted">Solar wind</dt>
+                <dd class="m-0 mt-0.5 text-base font-semibold text-ink mono">{solar.solar_wind || '--'}</dd>
               </div>
             </dl>
 
             {#if solar.band_conditions && solar.band_conditions.length > 0}
               <div class="table-wrap">
-                <table class="data-table solar-table">
+                <table class="data-table text-[13px]">
                   <thead>
                     <tr>
-                      <th scope="col">HF bands</th>
-                      <th scope="col">Day</th>
-                      <th scope="col">Night</th>
+                      <th scope="col" class="px-2.5 py-2">HF bands</th>
+                      <th scope="col" class="px-2.5 py-2">Day</th>
+                      <th scope="col" class="px-2.5 py-2">Night</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -585,18 +622,18 @@
                       {@const dayKind = conditionVariant(row.day)}
                       {@const nightKind = conditionVariant(row.night)}
                       <tr>
-                        <td class="mono">{row.bands}</td>
-                        <td>
-                          <span class={`cond-pill cond-${dayKind}`}>
-                            <span class="cond-mark" aria-hidden="true">
+                        <td class="mono px-2.5 py-2">{row.bands}</td>
+                        <td class="px-2.5 py-2">
+                          <span class={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-semibold ${conditionPillClass(dayKind)}`}>
+                            <span class="text-[10px] leading-none" aria-hidden="true">
                               {#if dayKind === 'good'}●{:else if dayKind === 'fair'}◆{:else}▲{/if}
                             </span>
                             {row.day}
                           </span>
                         </td>
-                        <td>
-                          <span class={`cond-pill cond-${nightKind}`}>
-                            <span class="cond-mark" aria-hidden="true">
+                        <td class="px-2.5 py-2">
+                          <span class={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-semibold ${conditionPillClass(nightKind)}`}>
+                            <span class="text-[10px] leading-none" aria-hidden="true">
                               {#if nightKind === 'good'}●{:else if nightKind === 'fair'}◆{:else}▲{/if}
                             </span>
                             {row.night}
@@ -610,9 +647,9 @@
             {/if}
           </div>
 
-          <div class="card-footer solar-footer">
+          <div class="card-footer justify-between text-[13px]">
             {#if solar.signal_noise}
-              <span class="muted">Noise floor <span class="mono">{solar.signal_noise}</span></span>
+              <span class="text-muted">Noise floor <span class="mono">{solar.signal_noise}</span></span>
             {/if}
             <a
               href={solar.credit_url || 'https://www.hamqsl.com/solar.html'}
@@ -640,12 +677,12 @@
                 message="Scheduled DXpedition updates from NG3K will appear here."
               />
             {:else}
-              <ul class="entity-list">
+              <ul class="list-none m-0 p-0 divide-y divide-border-muted">
                 {#each dxpeditions as dxp}
                   {@const badge = dxpeditionBadge(dxp)}
-                  <li class="entity-row">
-                    <div class="entity-main">
-                      <div class="entity-title">
+                  <li class="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <div class="flex flex-col gap-1 min-w-0">
+                      <div class="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
                         {#if dxp.country_code}
                           <FlagIcon code={dxp.country_code} name={dxp.entity || dxp.title} />
                         {/if}
@@ -658,19 +695,19 @@
                           <span>{dxp.title}</span>
                         {/if}
                       </div>
-                      <div class="entity-meta">
+                      <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted">
                         {#if dxp.start_date || dxp.end_date}
                           <span class="mono">{dxp.start_date} to {dxp.end_date}</span>
                         {:else if dxp.pub_date}
                           <span class="mono">{dxp.pub_date}</span>
                         {/if}
                         {#if dxp.modes}
-                          <span class="muted">Modes: {dxp.modes}</span>
+                          <span>Modes: {dxp.modes}</span>
                         {/if}
                         {#if dxp.qsl_via}
-                          <span class="muted">QSL via <span class="mono">{dxp.qsl_via}</span></span>
+                          <span>QSL via <span class="mono">{dxp.qsl_via}</span></span>
                         {:else if dxp.description}
-                          <span class="muted">{dxp.description}</span>
+                          <span>{dxp.description}</span>
                         {/if}
                       </div>
                     </div>
@@ -700,13 +737,13 @@
                 message="Contest calendar entries will appear after the next scheduled refresh."
               />
             {:else}
-              <ul class="entity-list">
+              <ul class="list-none m-0 p-0 divide-y divide-border-muted">
                 {#each contests as contest}
                   {@const contestName = contest.name || contest.title}
                   {@const contestUrl = contest.url || contest.link}
-                  <li class="entity-row">
-                    <div class="entity-main">
-                      <div class="entity-title">
+                  <li class="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <div class="flex flex-col gap-1 min-w-0">
+                      <div class="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
                         {#if contestUrl}
                           <a href={contestUrl} target="_blank" rel="noopener noreferrer">
                             {contestName}
@@ -715,16 +752,18 @@
                           <span>{contestName}</span>
                         {/if}
                       </div>
-                      <div class="entity-meta">
+                      <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted">
                         {#if contest.start_utc}
                           <span class="mono">{formatContestWindow(contest.start_utc, contest.end_utc)}</span>
                         {:else if contest.description}
-                          <span class="muted">{contest.description}</span>
+                          <span>{contest.description}</span>
                         {:else if contest.pub_date}
                           <span class="mono">{contest.pub_date}</span>
                         {/if}
                         {#if contest.mode}
-                          <span class="mode-tag mono">{contest.mode}</span>
+                          <span class="px-1.5 py-0.5 rounded-sm border border-border bg-subtle text-ink text-xs mono">
+                            {contest.mode}
+                          </span>
                         {/if}
                       </div>
                     </div>
@@ -741,437 +780,5 @@
         </section>
       </aside>
     </div>
-  </div>
-{/if}
-
-<style>
-  .dashboard-stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-  }
-
-  .kpi-strip {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: var(--space-3);
-  }
-
-  .kpi-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding: var(--space-4);
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-sm);
-    min-width: 0;
-  }
-
-  .kpi-label {
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--text-secondary);
-  }
-
-  .kpi-value {
-    font-size: 1.625rem;
-    font-weight: 700;
-    line-height: 1.15;
-    color: var(--text-primary);
-  }
-
-  .kpi-pair {
-    display: flex;
-    align-items: baseline;
-    gap: 0.25rem;
-  }
-
-  .kpi-denom {
-    font-size: 0.9375rem;
-    color: var(--text-secondary);
-  }
-
-  .kpi-sub {
-    font-size: 0.75rem;
-    color: var(--text-secondary);
-  }
-
-  .kpi-bar {
-    height: 5px;
-    border-radius: 999px;
-    background-color: var(--bg-subtle);
-    overflow: hidden;
-    margin: 0.125rem 0;
-  }
-
-  .kpi-bar-fill {
-    display: block;
-    height: 100%;
-    background-color: var(--status-confirmed);
-    border-radius: 999px;
-  }
-
-  .map-card {
-    overflow: hidden;
-  }
-
-  .dashboard-map-body {
-    padding: var(--space-3);
-    background-color: var(--bg-subtle);
-  }
-
-  .map-state-pad {
-    padding: var(--space-3);
-  }
-
-  .map-legend-inline {
-    margin-right: var(--space-2);
-  }
-
-  .legend-line {
-    width: 14px;
-    height: 0;
-    border-top-width: 2px;
-    display: inline-block;
-  }
-
-  .legend-confirmed {
-    border-top-style: solid;
-    border-top-color: var(--status-confirmed);
-  }
-
-  .legend-worked {
-    border-top-style: dashed;
-    border-top-color: var(--status-worked);
-  }
-
-  .dashboard-split {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
-    gap: var(--space-5);
-    align-items: start;
-  }
-
-  .dashboard-main-col,
-  .dashboard-side-col {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-    min-width: 0;
-  }
-
-  .breakdown-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-6);
-  }
-
-  .breakdown-col {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    min-width: 0;
-  }
-
-  .section-label {
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-  }
-
-  .legend-inline {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3);
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-  }
-
-  .legend-swatch {
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
-    display: inline-block;
-  }
-
-  .swatch-confirmed {
-    background-color: var(--status-confirmed);
-  }
-
-  .swatch-worked {
-    background-color: color-mix(in srgb, var(--status-worked) 55%, var(--bg-subtle));
-  }
-
-  .bar-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.625rem;
-  }
-
-  .bar-row {
-    display: grid;
-    grid-template-columns: 54px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-3);
-    font-size: 0.8125rem;
-  }
-
-  .bar-name {
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .bar-track {
-    position: relative;
-    height: 10px;
-    border-radius: 999px;
-    background-color: var(--bg-subtle);
-    overflow: hidden;
-  }
-
-  .bar-fill-worked,
-  .bar-fill-confirmed,
-  .bar-fill-mode {
-    position: absolute;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    border-radius: 999px;
-  }
-
-  .bar-fill-worked {
-    background-color: color-mix(in srgb, var(--status-worked) 48%, var(--bg-subtle));
-  }
-
-  .bar-fill-confirmed {
-    background-color: var(--status-confirmed);
-  }
-
-  .bar-fill-mode {
-    background-color: var(--accent);
-  }
-
-  .bar-count {
-    font-size: 0.75rem;
-    white-space: nowrap;
-    color: var(--text-secondary);
-  }
-
-  .bar-count strong {
-    color: var(--text-primary);
-  }
-
-  .solar-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .solar-metrics {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-2);
-    margin: 0;
-  }
-
-  .solar-metric {
-    padding: var(--space-2) var(--space-3);
-    background-color: var(--bg-subtle);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-md);
-  }
-
-  .solar-metric dt {
-    font-size: 0.75rem;
-    color: var(--text-secondary);
-  }
-
-  .solar-metric dd {
-    margin: 0.125rem 0 0;
-    font-size: 1rem;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .solar-table th,
-  .solar-table td {
-    padding: 0.5rem 0.625rem;
-  }
-
-  .cond-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3125rem;
-    padding: 0.125rem 0.5rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-
-  .cond-mark {
-    font-size: 0.625rem;
-    line-height: 1;
-  }
-
-  .cond-good {
-    color: var(--status-confirmed);
-    background-color: var(--status-confirmed-bg);
-  }
-
-  .cond-fair {
-    color: var(--status-worked);
-    background-color: var(--status-worked-bg);
-  }
-
-  .cond-poor {
-    color: var(--status-alert);
-    background-color: var(--status-alert-bg);
-  }
-
-  .solar-footer {
-    justify-content: space-between;
-    font-size: 0.8125rem;
-  }
-
-  .entity-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .entity-row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: var(--space-3) 0;
-    border-bottom: 1px solid var(--border-muted);
-  }
-
-  .entity-row:first-child {
-    padding-top: 0;
-  }
-
-  .entity-row:last-child {
-    padding-bottom: 0;
-    border-bottom: none;
-  }
-
-  .entity-main {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    min-width: 0;
-  }
-
-  .entity-title {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 0.9375rem;
-    font-weight: 600;
-  }
-
-  .entity-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3);
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .mode-tag {
-    padding: 0.0625rem 0.375rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-default);
-    background-color: var(--bg-subtle);
-    color: var(--text-primary);
-    font-size: 0.75rem;
-  }
-
-  .header-actions {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .table-flush {
-    border: none;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-  }
-
-  .compact-qso-table th,
-  .compact-qso-table td {
-    padding: 0.5rem 0.625rem;
-    font-size: 0.8125rem;
-  }
-
-  .utc-col {
-    white-space: nowrap;
-  }
-
-  .freq-sub {
-    margin-left: 0.25rem;
-    font-size: 0.75rem;
-  }
-
-  .country-cell {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    white-space: nowrap;
-  }
-
-  .activity-pair {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-  }
-
-  @media (max-width: 1180px) {
-    .kpi-strip {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    .dashboard-split {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  @media (max-width: 720px) {
-    .kpi-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .breakdown-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  @media (max-width: 420px) {
-    .kpi-strip {
-      grid-template-columns: 1fr;
-    }
-
-    .solar-metrics {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-</style>
+  {/if}
+</div>

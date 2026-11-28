@@ -3,6 +3,7 @@
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import TabBar from '../lib/components/TabBar.svelte';
 
   let {
     activeLogbook = null,
@@ -71,6 +72,15 @@
     return AWARD_ORDER.map((code) => byCode.get(code)).filter(Boolean);
   });
 
+  let awardTabs = $derived(
+    cards.map((card) => ({
+      id: card.code,
+      label: awardTabLabel(card.code),
+      count: `${card.confirmed}/${card.target}`,
+      title: `${card.name}: ${card.confirmed} confirmed of ${card.target}`
+    }))
+  );
+
   let activeCard = $derived(
     cards.find((c) => c.code === activeAwardCode) || cards[0] || null
   );
@@ -121,19 +131,18 @@
   }
 </script>
 
-<div class="awards-page">
-  <!-- Scope selector -->
-  <section class="card scope-bar" aria-label="Award calculation scope">
-    <div class="scope-copy">
-      <h2 class="card-title">Award scope</h2>
-      <p class="card-subtitle">
+<div class="flex flex-col gap-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-col gap-0.5 min-w-0">
+      <h1 class="text-xl font-semibold tracking-tight text-ink">Awards</h1>
+      <p class="text-sm text-muted">
         {personalScope
           ? 'Combining all personal logbooks under your account. Club logbooks stay excluded.'
           : `Showing progress for ${activeLogbook?.name || 'the active logbook'} only.`}
       </p>
     </div>
 
-    <div class="scope-toggle" role="group" aria-label="Logbook scope">
+    <div class="inline-flex flex-wrap items-center gap-2" role="group" aria-label="Logbook scope">
       <button
         type="button"
         class="btn btn-sm"
@@ -150,10 +159,10 @@
         aria-pressed={personalScope}
         onclick={() => (personalScope = true)}
       >
-        All personal logbooks (excluding clubs)
+        All personal logbooks
       </button>
     </div>
-  </section>
+  </div>
 
   {#if loading && !awardsData}
     <StateBox
@@ -175,25 +184,15 @@
       message="Log contacts with DXCC, state, grid, or reference details to track awards."
     />
   {:else}
-    <!-- Award selector tabs -->
-    <section class="card" aria-label="Award selector">
-      <div class="award-tabs-wrap">
-        <div class="tabs award-tabs" role="tablist" aria-label="Awards">
-          {#each cards as card (card.code)}
-            <button
-              type="button"
-              role="tab"
-              id={`tab-award-${card.code}`}
-              class="tab-btn"
-              aria-selected={activeAwardCode === card.code}
-              aria-controls="panel-award-detail"
-              onclick={() => (activeAwardCode = card.code)}
-            >
-              <span>{awardTabLabel(card.code)}</span>
-              <span class="tab-count mono">{card.confirmed}/{card.target}</span>
-            </button>
-          {/each}
-        </div>
+    <section class="card overflow-hidden" aria-label="Award progress">
+      <div class="px-4 pt-2 bg-surface">
+        <TabBar
+          tabs={awardTabs}
+          active={activeAwardCode}
+          ariaLabel="Award programs"
+          compact={true}
+          onSelect={(id) => (activeAwardCode = id)}
+        />
       </div>
 
       {#if activeCard}
@@ -201,15 +200,15 @@
         {@const workedPct = pctOfTarget(activeCard.worked, activeCard.target)}
         {@const qualified = activeCard.confirmed >= activeCard.target}
         <div
-          id="panel-award-detail"
+          id={`panel-${activeCard.code}`}
           role="tabpanel"
-          aria-labelledby={`tab-award-${activeCard.code}`}
-          class="card-body featured-award"
+          aria-labelledby={`tab-${activeCard.code}`}
+          class="card-body flex flex-col gap-4"
         >
-          <div class="featured-head">
+          <div class="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 class="featured-title">{activeCard.name}</h2>
-              <p class="muted">
+              <h2 class="text-lg font-semibold text-ink">{activeCard.name}</h2>
+              <p class="text-sm text-muted">
                 Target: {activeCard.target.toLocaleString()} confirmed {activeCard.unit}
               </p>
             </div>
@@ -219,32 +218,42 @@
             />
           </div>
 
-          <div class="featured-metrics">
-            <div class="metric-block">
-              <span class="muted">Confirmed</span>
-              <strong class="metric-num mono">{activeCard.confirmed.toLocaleString()}</strong>
-              <span class="muted mono">{confirmedPct}% of target</span>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="px-4 py-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-0.5 text-sm">
+              <span class="text-muted">Confirmed</span>
+              <strong class="text-2xl font-bold leading-tight text-ink mono">
+                {activeCard.confirmed.toLocaleString()}
+              </strong>
+              <span class="text-muted mono text-xs">{confirmedPct}% of target</span>
             </div>
-            <div class="metric-block">
-              <span class="muted">Worked</span>
-              <strong class="metric-num mono">{activeCard.worked.toLocaleString()}</strong>
-              <span class="muted mono">{workedPct}% of target</span>
+            <div class="px-4 py-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-0.5 text-sm">
+              <span class="text-muted">Worked</span>
+              <strong class="text-2xl font-bold leading-tight text-ink mono">
+                {activeCard.worked.toLocaleString()}
+              </strong>
+              <span class="text-muted mono text-xs">{workedPct}% of target</span>
             </div>
-            <div class="metric-block">
-              <span class="muted">Awaiting confirmation</span>
-              <strong class="metric-num mono">
+            <div class="px-4 py-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-0.5 text-sm">
+              <span class="text-muted">Awaiting confirmation</span>
+              <strong class="text-2xl font-bold leading-tight text-ink mono">
                 {Math.max(0, activeCard.worked - activeCard.confirmed).toLocaleString()}
               </strong>
-              <span class="muted">{activeCard.unit}</span>
+              <span class="text-muted text-xs">{activeCard.unit}</span>
             </div>
           </div>
 
-          <div class="dual-progress" aria-label={`${activeCard.name} progress`}>
-            <div class="dual-track">
-              <div class="dual-worked" style={`width: ${workedPct}%`}></div>
-              <div class="dual-confirmed" style={`width: ${confirmedPct}%`}></div>
+          <div class="flex flex-col gap-2" aria-label={`${activeCard.name} progress`}>
+            <div class="relative h-3 rounded-full bg-subtle border border-border-muted overflow-hidden">
+              <div
+                class="absolute inset-y-0 left-0 rounded-full bg-worked/55 transition-[width] duration-150"
+                style={`width: ${workedPct}%`}
+              ></div>
+              <div
+                class="absolute inset-y-0 left-0 rounded-full bg-confirmed transition-[width] duration-150"
+                style={`width: ${confirmedPct}%`}
+              ></div>
             </div>
-            <div class="progress-legend">
+            <div class="flex flex-wrap gap-2">
               <StatusBadge variant="confirmed" label={`Confirmed (${activeCard.confirmed})`} />
               <StatusBadge variant="worked" label={`Worked (${activeCard.worked})`} />
             </div>
@@ -253,40 +262,7 @@
       {/if}
     </section>
 
-    <!-- All award summary cards -->
-    <section aria-label="All award progress cards">
-      <div class="award-cards-grid">
-        {#each cards as card (card.code)}
-          {@const confirmedPct = pctOfTarget(card.confirmed, card.target)}
-          {@const workedPct = pctOfTarget(card.worked, card.target)}
-          <button
-            type="button"
-            class="card award-card"
-            class:selected={activeAwardCode === card.code}
-            onclick={() => (activeAwardCode = card.code)}
-          >
-            <div class="award-card-head">
-              <span class="award-code mono">{awardTabLabel(card.code)}</span>
-              <span class="award-target mono muted">
-                {card.confirmed}/{card.target}
-              </span>
-            </div>
-            <div class="award-card-name">{card.name}</div>
-            <div class="dual-track dual-track-sm" aria-hidden="true">
-              <div class="dual-worked" style={`width: ${workedPct}%`}></div>
-              <div class="dual-confirmed" style={`width: ${confirmedPct}%`}></div>
-            </div>
-            <div class="award-card-counts">
-              <span class="mono">Confirmed {card.confirmed}</span>
-              <span class="mono muted">Worked {card.worked}</span>
-            </div>
-          </button>
-        {/each}
-      </div>
-    </section>
-
-    <!-- Wavelog-style Entity x Band matrix -->
-    <section class="card" aria-label="Entity by band confirmation matrix">
+    <section class="card overflow-hidden" aria-label="Entity by band confirmation matrix">
       <div class="card-header">
         <div>
           <h2 class="card-title">{activeCard ? awardTabLabel(activeCard.code) : 'DXCC'} entity by band matrix</h2>
@@ -295,19 +271,23 @@
           </p>
         </div>
 
-        <div class="matrix-controls">
-          <div class="matrix-search">
+        <div class="flex flex-wrap items-center gap-2">
+          <div>
             <label for="award-entity-search" class="sr-only">Filter entities</label>
             <input
               id="award-entity-search"
               type="search"
-              class="input input-compact"
+              class="input !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
               placeholder="Filter entity or DXCC..."
               bind:value={matrixQuery}
             />
           </div>
           <label for="award-status-filter" class="sr-only">Filter by confirmation status</label>
-          <select id="award-status-filter" class="select select-compact" bind:value={matrixFilter}>
+          <select
+            id="award-status-filter"
+            class="select !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
+            bind:value={matrixFilter}
+          >
             <option value="all">All entities</option>
             <option value="confirmed">Has confirmed</option>
             <option value="worked_only">Needs confirmation</option>
@@ -315,10 +295,16 @@
         </div>
       </div>
 
-      <div class="matrix-legend-bar" aria-label="Matrix symbol legend">
-        <span class="matrix-legend-item">
-          <span class="matrix-pill pill-confirmed" aria-hidden="true">
-            <svg viewBox="0 0 12 12" focusable="false">
+      <div
+        class="flex flex-wrap items-center gap-4 px-5 py-3 border-b border-border-muted bg-subtle text-[13px] text-muted"
+        aria-label="Matrix symbol legend"
+      >
+        <span class="inline-flex items-center gap-2">
+          <span
+            class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border border-confirmed/35 bg-confirmed-bg text-confirmed font-mono text-xs font-semibold leading-tight"
+            aria-hidden="true"
+          >
+            <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
               <path
                 fill="none"
                 stroke="currentColor"
@@ -333,9 +319,12 @@
           <span>Confirmed</span>
         </span>
 
-        <span class="matrix-legend-item">
-          <span class="matrix-pill pill-worked" aria-hidden="true">
-            <svg viewBox="0 0 12 12" focusable="false">
+        <span class="inline-flex items-center gap-2">
+          <span
+            class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border border-worked/35 bg-worked-bg text-worked font-mono text-xs font-semibold leading-tight"
+            aria-hidden="true"
+          >
+            <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
               <circle cx="6" cy="6" r="3" fill="currentColor" />
             </svg>
             <span>W</span>
@@ -343,8 +332,13 @@
           <span>Worked</span>
         </span>
 
-        <span class="matrix-legend-item">
-          <span class="matrix-pill pill-none" aria-hidden="true">-</span>
+        <span class="inline-flex items-center gap-2">
+          <span
+            class="inline-flex items-center justify-center min-w-9 px-1.5 py-0.5 rounded-sm border border-border-muted bg-unworked-bg text-unworked font-mono text-xs font-semibold leading-tight"
+            aria-hidden="true"
+          >
+            -
+          </span>
           <span>Unworked</span>
         </span>
       </div>
@@ -358,14 +352,14 @@
           />
         </div>
       {:else}
-        <div class="table-wrap matrix-table-wrap">
+        <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
           <table class="data-table">
             <thead>
               <tr>
                 <th scope="col">Entity</th>
                 <th scope="col" class="num">DXCC</th>
                 {#each bands as band}
-                  <th scope="col" class="band-col mono">{band}</th>
+                  <th scope="col" class="text-center mono">{band}</th>
                 {/each}
                 <th scope="col" class="num">Confirmed / Worked</th>
               </tr>
@@ -375,22 +369,22 @@
                 {@const totals = rowCounts(row)}
                 <tr>
                   <td>
-                    <span class="entity-cell">
+                    <span class="inline-flex items-center gap-2 font-medium">
                       <FlagIcon code={row.country_code} name={row.entity} />
                       <span>{row.entity}</span>
                     </span>
                   </td>
-                  <td class="num muted">{row.dxcc > 0 ? row.dxcc : (row.key || '--')}</td>
+                  <td class="num text-muted">{row.dxcc > 0 ? row.dxcc : (row.key || '--')}</td>
                   {#each bands as band}
                     {@const state = row.bands?.[band] || 'none'}
-                    <td class="band-col">
+                    <td class="text-center">
                       {#if state === 'confirmed'}
                         <span
-                          class="matrix-pill pill-confirmed"
+                          class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border border-confirmed/35 bg-confirmed-bg text-confirmed font-mono text-xs font-semibold leading-tight"
                           title={`${row.entity} ${band}: Confirmed`}
                           aria-label={`${row.entity} ${band}: Confirmed`}
                         >
-                          <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                          <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
                             <path
                               fill="none"
                               stroke="currentColor"
@@ -404,18 +398,18 @@
                         </span>
                       {:else if state === 'worked'}
                         <span
-                          class="matrix-pill pill-worked"
+                          class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border border-worked/35 bg-worked-bg text-worked font-mono text-xs font-semibold leading-tight"
                           title={`${row.entity} ${band}: Worked`}
                           aria-label={`${row.entity} ${band}: Worked`}
                         >
-                          <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                          <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
                             <circle cx="6" cy="6" r="3" fill="currentColor" />
                           </svg>
                           <span>W</span>
                         </span>
                       {:else}
                         <span
-                          class="matrix-pill pill-none"
+                          class="inline-flex items-center justify-center min-w-9 px-1.5 py-0.5 rounded-sm border border-border-muted bg-unworked-bg text-unworked font-mono text-xs font-semibold leading-tight"
                           title={`${row.entity} ${band}: Unworked`}
                           aria-label={`${row.entity} ${band}: Unworked`}
                         >
@@ -436,279 +430,3 @@
     </section>
   {/if}
 </div>
-
-<style>
-  .awards-page {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-  }
-
-  .scope-bar {
-    padding: var(--space-4) var(--space-5);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
-  .scope-toggle {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .award-tabs-wrap {
-    padding: var(--space-2) var(--space-4) 0;
-    border-bottom: 1px solid var(--border-default);
-    overflow-x: auto;
-  }
-
-  .award-tabs {
-    border-bottom: none;
-    flex-wrap: nowrap;
-  }
-
-  .tab-count {
-    font-size: 0.75rem;
-    color: var(--text-secondary);
-    padding: 0.0625rem 0.375rem;
-    border-radius: 999px;
-    background-color: var(--bg-subtle);
-  }
-
-  .featured-award {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .featured-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
-  .featured-title {
-    font-size: 1.25rem;
-  }
-
-  .featured-metrics {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-4);
-  }
-
-  .metric-block {
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    font-size: 0.875rem;
-  }
-
-  .metric-num {
-    font-size: 1.5rem;
-    font-weight: 700;
-    line-height: 1.2;
-  }
-
-  .dual-progress {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .dual-track {
-    position: relative;
-    height: 12px;
-    border-radius: 999px;
-    background-color: var(--bg-subtle);
-    border: 1px solid var(--border-muted);
-    overflow: hidden;
-  }
-
-  .dual-track-sm {
-    height: 8px;
-  }
-
-  .dual-worked,
-  .dual-confirmed {
-    position: absolute;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    border-radius: 999px;
-    transition: width var(--transition-fast);
-  }
-
-  .dual-worked {
-    background-color: var(--status-worked);
-    opacity: 0.55;
-  }
-
-  .dual-confirmed {
-    background-color: var(--status-confirmed);
-  }
-
-  .progress-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .award-cards-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-    gap: var(--space-3);
-  }
-
-  .award-card {
-    padding: var(--space-4);
-    text-align: left;
-    font-family: var(--font-sans);
-    color: var(--text-primary);
-    cursor: pointer;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    transition: border-color var(--transition-fast), background-color var(--transition-fast);
-  }
-
-  .award-card:hover {
-    border-color: var(--text-secondary);
-  }
-
-  .award-card.selected {
-    border-color: var(--status-confirmed);
-    background-color: color-mix(in srgb, var(--status-confirmed-bg) 45%, var(--bg-surface));
-  }
-
-  .award-card-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-
-  .award-code {
-    font-weight: 700;
-    font-size: 0.9375rem;
-  }
-
-  .award-target {
-    font-size: 0.8125rem;
-  }
-
-  .award-card-name {
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .award-card-counts {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 0.75rem;
-  }
-
-  .matrix-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .input-compact,
-  .select-compact {
-    min-height: 32px;
-    padding: 0.25rem 0.625rem;
-    font-size: 0.8125rem;
-    width: auto;
-  }
-
-  .matrix-legend-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-4);
-    padding: var(--space-3) var(--space-5);
-    border-bottom: 1px solid var(--border-muted);
-    background-color: var(--bg-subtle);
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .matrix-legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .matrix-table-wrap {
-    border: none;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-  }
-
-  .entity-cell {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-weight: 500;
-  }
-
-  .band-col {
-    text-align: center;
-  }
-
-  .matrix-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.1875rem;
-    min-width: 36px;
-    padding: 0.125rem 0.375rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid transparent;
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    font-weight: 600;
-    line-height: 1.3;
-  }
-
-  .matrix-pill svg {
-    width: 11px;
-    height: 11px;
-    flex-shrink: 0;
-  }
-
-  .pill-confirmed {
-    color: var(--status-confirmed);
-    background-color: var(--status-confirmed-bg);
-    border-color: color-mix(in srgb, var(--status-confirmed) 35%, transparent);
-  }
-
-  .pill-worked {
-    color: var(--status-worked);
-    background-color: var(--status-worked-bg);
-    border-color: color-mix(in srgb, var(--status-worked) 35%, transparent);
-  }
-
-  .pill-none {
-    color: var(--status-unworked);
-    background-color: var(--status-unworked-bg);
-    border-color: var(--border-muted);
-  }
-
-  @media (max-width: 720px) {
-    .featured-metrics {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>

@@ -182,7 +182,16 @@
   }
 </script>
 
-<div class="stats-page">
+<div class="flex flex-col gap-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-baseline gap-2.5 min-w-0">
+      <h1 class="text-xl font-semibold tracking-tight text-ink">Statistics</h1>
+      {#if activeLogbook?.name}
+        <span class="text-sm text-muted">{activeLogbook.name}</span>
+      {/if}
+    </div>
+  </div>
+
   {#if loading && !stats}
     <StateBox
       state="loading"
@@ -203,10 +212,9 @@
       message="Log or import contacts to populate band, mode, and distance breakdowns."
     />
   {:else}
-    <!-- Breadcrumb bar when drilled down -->
     {#if drilldown && drilldownData}
-      <nav class="card breadcrumb-bar" aria-label="Statistics breadcrumb">
-        <div class="breadcrumb-trail">
+      <nav class="card px-4 py-3 flex flex-wrap items-center justify-between gap-3" aria-label="Statistics breadcrumb">
+        <div class="flex flex-wrap items-center gap-3">
           <button
             type="button"
             class="btn btn-sm"
@@ -214,11 +222,11 @@
           >
             Back to overview
           </button>
-          <ol class="crumb-list">
+          <ol class="list-none m-0 p-0 inline-flex items-center gap-2 text-sm text-muted">
             <li>
               <button
                 type="button"
-                class="crumb-link"
+                class="border-0 bg-transparent p-0 text-accent underline underline-offset-2 cursor-pointer font-inherit"
                 onclick={() => (drilldown = null)}
               >
                 Overview
@@ -229,24 +237,24 @@
               <li>
                 <button
                   type="button"
-                  class="crumb-link"
+                  class="border-0 bg-transparent p-0 text-accent underline underline-offset-2 cursor-pointer font-inherit"
                   onclick={() => (drilldown = { type: 'band', band: drilldown.band })}
                 >
                   Band {drilldown.band}
                 </button>
               </li>
               <li aria-hidden="true">/</li>
-              <li aria-current="page" class="crumb-current">{drilldown.label}</li>
+              <li aria-current="page" class="text-ink font-semibold">{drilldown.label}</li>
             {:else}
               <li aria-hidden="true">/</li>
-              <li aria-current="page" class="crumb-current">{drilldownData.title}</li>
+              <li aria-current="page" class="text-ink font-semibold">{drilldownData.title}</li>
             {/if}
           </ol>
         </div>
         <StatusBadge variant="confirmed" label={drilldownData.subtitle} />
       </nav>
 
-      <section class="card drilldown-card" aria-label="Filtered breakdown">
+      <section class="card" aria-label="Filtered breakdown">
         <div class="card-header">
           <div>
             <h2 class="card-title">{drilldownData.title} breakdown</h2>
@@ -256,37 +264,37 @@
             Clear filter
           </button>
         </div>
-        <div class="card-body drilldown-grid">
-          <div class="bar-list">
+        <div class="card-body grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-7 flex flex-col gap-3 min-w-0">
             {#each drilldownData.breakdown as item}
-              <div class="hbar-row">
-                <div class="hbar-head">
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-2 text-sm">
                   <span class="mono">{item.label}</span>
-                  <span class="mono muted">
+                  <span class="mono text-muted">
                     {item.count.toLocaleString()} ({item.pct.toFixed(1)}%)
                   </span>
                 </div>
-                <div class="hbar-track" aria-hidden="true">
-                  <div class="hbar-fill" style={`width: ${Math.max(2, item.pct)}%`}></div>
+                <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
+                  <div class="h-full rounded-full bg-confirmed" style={`width: ${Math.max(2, item.pct)}%`}></div>
                 </div>
               </div>
             {/each}
           </div>
 
-          <div class="drilldown-records">
-            <h3 class="section-subhead">Matching distance records</h3>
+          <div class="lg:col-span-5 min-w-0">
+            <h3 class="text-sm font-semibold mb-3 text-ink">Matching distance records</h3>
             {#if drilldownData.records.length === 0}
-              <p class="muted">No distance records logged for this slice.</p>
+              <p class="text-sm text-muted">No distance records logged for this slice.</p>
             {:else}
-              <ul class="mini-record-list">
+              <ul class="list-none m-0 p-0 flex flex-col gap-2">
                 {#each drilldownData.records as rec}
-                  <li>
-                    <span class="record-call">
+                  <li class="flex items-center justify-between gap-2 px-3 py-2 border border-border-muted rounded-md text-sm">
+                    <span class="inline-flex items-center gap-2 min-w-0">
                       <FlagIcon code={rec.country_code} name={rec.country} />
                       <span class="callsign">{rec.call}</span>
-                      <span class="muted">{rec.country}</span>
+                      <span class="text-muted truncate">{rec.country}</span>
                     </span>
-                    <span class="mono">{rec.distance_km.toLocaleString()} km</span>
+                    <span class="mono shrink-0">{rec.distance_km.toLocaleString()} km</span>
                   </li>
                 {/each}
               </ul>
@@ -296,36 +304,35 @@
       </section>
     {/if}
 
-    <!-- Top summary metrics -->
-    <section class="summary-grid" aria-label="Logbook summary">
-      <div class="card stat-tile">
-        <span class="stat-label">Total contacts</span>
-        <span class="stat-value mono">{totalQsos.toLocaleString()}</span>
-        <span class="stat-meta muted">{activeLogbook?.name || 'Active logbook'}</span>
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Logbook summary">
+      <div class="card px-5 py-4 flex flex-col gap-1">
+        <span class="text-sm font-medium text-muted">Total contacts</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">{totalQsos.toLocaleString()}</span>
+        <span class="text-[13px] text-muted">{activeLogbook?.name || 'Active logbook'}</span>
       </div>
 
-      <div class="card stat-tile">
-        <span class="stat-label">Bands worked</span>
-        <span class="stat-value mono">{bandRows.length}</span>
-        <span class="stat-meta muted">HF, VHF, and UHF</span>
+      <div class="card px-5 py-4 flex flex-col gap-1">
+        <span class="text-sm font-medium text-muted">Bands worked</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">{bandRows.length}</span>
+        <span class="text-[13px] text-muted">HF, VHF, and UHF</span>
       </div>
 
-      <div class="card stat-tile">
-        <span class="stat-label">Modes tracked</span>
-        <span class="stat-value mono">
+      <div class="card px-5 py-4 flex flex-col gap-1">
+        <span class="text-sm font-medium text-muted">Modes tracked</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">
           {MODE_COLUMNS.filter((c) => modeTotals[c.key] > 0).length}
         </span>
-        <span class="stat-meta muted">Click matrix headers to filter</span>
+        <span class="text-[13px] text-muted">Click matrix headers to filter</span>
       </div>
 
-      <div class="card stat-tile">
-        <span class="stat-label">Longest path</span>
-        <span class="stat-value mono">
+      <div class="card px-5 py-4 flex flex-col gap-1">
+        <span class="text-sm font-medium text-muted">Longest path</span>
+        <span class="text-2xl font-bold leading-tight text-ink mono">
           {longestRecord ? `${longestRecord.distance_km.toLocaleString()} km` : '--'}
         </span>
-        <span class="stat-meta muted">
+        <span class="text-[13px] text-muted">
           {#if longestRecord}
-            <span class="callsign">{longestRecord.call}</span> on {longestRecord.band}
+            <span class="callsign text-ink">{longestRecord.call}</span> on {longestRecord.band}
           {:else}
             No distance records
           {/if}
@@ -333,8 +340,7 @@
       </div>
     </section>
 
-    <!-- Band x Mode interactive matrix -->
-    <section class="card" aria-label="Band and mode matrix">
+    <section class="card overflow-hidden" aria-label="Band and mode matrix">
       <div class="card-header">
         <div>
           <h2 class="card-title">Band and mode matrix</h2>
@@ -344,17 +350,19 @@
         </div>
       </div>
 
-      <div class="table-wrap matrix-table-wrap">
+      <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
         <table class="data-table">
           <thead>
             <tr>
               <th scope="col">Band</th>
               {#each MODE_COLUMNS as col}
+                {@const isActiveMode = drilldown?.type === 'mode' && drilldown.key === col.key}
                 <th scope="col" class="num">
                   <button
                     type="button"
-                    class="matrix-header-btn"
-                    class:active={drilldown?.type === 'mode' && drilldown.key === col.key}
+                    class="border rounded-sm px-1.5 py-0.5 font-semibold cursor-pointer transition-colors {isActiveMode
+                      ? 'bg-confirmed-bg border-confirmed text-confirmed'
+                      : 'bg-transparent border-transparent text-ink hover:bg-subtle hover:border-border'}"
                     onclick={() =>
                       (drilldown = { type: 'mode', key: col.key, label: col.label })}
                   >
@@ -367,12 +375,14 @@
           </thead>
           <tbody>
             {#each bandRows as row (row.band)}
+              {@const isActiveBand = drilldown?.type === 'band' && drilldown.band === row.band}
               <tr>
                 <th scope="row">
                   <button
                     type="button"
-                    class="matrix-band-btn mono"
-                    class:active={drilldown?.type === 'band' && drilldown.band === row.band}
+                    class="mono border rounded-sm px-1.5 py-0.5 font-semibold cursor-pointer transition-colors {isActiveBand
+                      ? 'bg-confirmed-bg border-confirmed text-confirmed'
+                      : 'bg-transparent border-transparent text-accent hover:bg-subtle hover:border-border'}"
                     onclick={() => (drilldown = { type: 'band', band: row.band })}
                   >
                     {row.band}
@@ -380,14 +390,17 @@
                 </th>
                 {#each MODE_COLUMNS as col}
                   {@const count = Number(row[col.key] || 0)}
+                  {@const isActiveCell =
+                    drilldown?.type === 'cell' &&
+                    drilldown.band === row.band &&
+                    drilldown.key === col.key}
                   <td class="num" style={cellTintStyle(count)}>
                     {#if count > 0}
                       <button
                         type="button"
-                        class="matrix-cell-btn mono"
-                        class:active={drilldown?.type === 'cell' &&
-                          drilldown.band === row.band &&
-                          drilldown.key === col.key}
+                        class="mono border rounded-sm px-1.5 py-0.5 cursor-pointer transition-colors {isActiveCell
+                          ? 'bg-confirmed-bg border-confirmed text-confirmed font-semibold'
+                          : 'bg-transparent border-transparent text-inherit hover:bg-subtle hover:border-border'}"
                         aria-label={`${row.band} ${col.label}: ${count} contacts`}
                         onclick={() =>
                           (drilldown = {
@@ -400,30 +413,29 @@
                         {count.toLocaleString()}
                       </button>
                     {:else}
-                      <span class="muted">0</span>
+                      <span class="text-muted">0</span>
                     {/if}
                   </td>
                 {/each}
-                <td class="num total-col">
+                <td class="num bg-subtle">
                   <strong>{Number(row.total || 0).toLocaleString()}</strong>
                 </td>
               </tr>
             {/each}
           </tbody>
           <tfoot>
-            <tr class="totals-row">
-              <th scope="row">Total</th>
+            <tr class="bg-subtle font-semibold">
+              <th scope="row" class="border-t border-border">Total</th>
               {#each MODE_COLUMNS as col}
-                <td class="num">{modeTotals[col.key].toLocaleString()}</td>
+                <td class="num border-t border-border">{modeTotals[col.key].toLocaleString()}</td>
               {/each}
-              <td class="num">{totalQsos.toLocaleString()}</td>
+              <td class="num border-t border-border">{totalQsos.toLocaleString()}</td>
             </tr>
           </tfoot>
         </table>
       </div>
     </section>
 
-    <!-- Yearly QSO chart -->
     <section class="card" aria-label="Contacts by year">
       <div class="card-header">
         <div>
@@ -432,16 +444,26 @@
         </div>
       </div>
       <div class="card-body">
-        <figure class="yearly-figure">
-          <div class="yearly-bars" role="list" aria-label="Yearly QSO bar chart">
+        <figure class="m-0">
+          <div
+            class="overflow-x-auto flex items-end gap-2 h-52 pt-2 pb-1"
+            role="list"
+            aria-label="Yearly QSO bar chart"
+          >
             {#each yearlyRows as item (item.year)}
               {@const pct = Math.max(4, (Number(item.qsos || 0) / maxYearly) * 100)}
-              <div class="year-col" role="listitem">
-                <span class="year-count mono">{Number(item.qsos || 0).toLocaleString()}</span>
-                <div class="year-track" aria-hidden="true">
-                  <div class="year-bar" style={`height: ${pct}%`}></div>
+              <div
+                class="shrink-0 w-14 sm:flex-1 sm:min-w-[56px] h-full flex flex-col items-center gap-1.5"
+                role="listitem"
+              >
+                <span class="text-xs text-muted mono">{Number(item.qsos || 0).toLocaleString()}</span>
+                <div class="flex-1 w-full max-w-12 flex items-end bg-subtle rounded-sm overflow-hidden" aria-hidden="true">
+                  <div
+                    class="w-full bg-confirmed rounded-t-sm transition-[height] duration-150"
+                    style={`height: ${pct}%`}
+                  ></div>
                 </div>
-                <span class="year-label mono">{item.year}</span>
+                <span class="text-sm font-semibold text-ink mono">{item.year}</span>
               </div>
             {/each}
           </div>
@@ -452,8 +474,7 @@
       </div>
     </section>
 
-    <!-- Continents + Top DXCC -->
-    <div class="two-col-grid">
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <section class="card" aria-label="Continents distribution">
         <div class="card-header">
           <div>
@@ -461,21 +482,23 @@
             <p class="card-subtitle">Share of contacts by continent.</p>
           </div>
         </div>
-        <div class="card-body bar-list">
+        <div class="card-body flex flex-col gap-3">
           {#each continentRows as item (item.continent)}
             {@const pct = (Number(item.qsos || 0) / totalContinents) * 100}
-            <div class="hbar-row">
-              <div class="hbar-head">
-                <span class="entity-inline">
-                  <span class="continent-code mono">{item.continent}</span>
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-2 text-sm">
+                <span class="inline-flex items-center gap-2">
+                  <span class="inline-flex items-center justify-center min-w-7 px-1.5 py-0.5 rounded-sm bg-subtle border border-border text-xs font-semibold mono">
+                    {item.continent}
+                  </span>
                   <span>{item.name}</span>
                 </span>
-                <span class="mono muted">
+                <span class="mono text-muted">
                   {Number(item.qsos || 0).toLocaleString()} ({pct.toFixed(1)}%)
                 </span>
               </div>
-              <div class="hbar-track" aria-hidden="true">
-                <div class="hbar-fill" style={`width: ${Math.max(2, pct)}%`}></div>
+              <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
+                <div class="h-full rounded-full bg-confirmed" style={`width: ${Math.max(2, pct)}%`}></div>
               </div>
             </div>
           {/each}
@@ -489,20 +512,20 @@
             <p class="card-subtitle">Most frequently worked DXCC entities.</p>
           </div>
         </div>
-        <div class="card-body bar-list">
+        <div class="card-body flex flex-col gap-3">
           {#each topDxccRows as item (item.dxcc)}
             {@const pct = (Number(item.qsos || 0) / maxDxcc) * 100}
-            <div class="hbar-row">
-              <div class="hbar-head">
-                <span class="entity-inline">
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-2 text-sm">
+                <span class="inline-flex items-center gap-2 min-w-0">
                   <FlagIcon code={item.country_code} name={item.entity} />
-                  <span>{item.entity}</span>
-                  <span class="mono muted">#{item.dxcc}</span>
+                  <span class="truncate">{item.entity}</span>
+                  <span class="mono text-muted">#{item.dxcc}</span>
                 </span>
-                <span class="mono">{Number(item.qsos || 0).toLocaleString()}</span>
+                <span class="mono shrink-0">{Number(item.qsos || 0).toLocaleString()}</span>
               </div>
-              <div class="hbar-track" aria-hidden="true">
-                <div class="hbar-fill hbar-secondary" style={`width: ${Math.max(3, pct)}%`}></div>
+              <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
+                <div class="h-full rounded-full bg-worked" style={`width: ${Math.max(3, pct)}%`}></div>
               </div>
             </div>
           {/each}
@@ -510,15 +533,14 @@
       </section>
     </div>
 
-    <!-- Distance records -->
-    <section class="card" aria-label="Distance records">
+    <section class="card overflow-hidden" aria-label="Distance records">
       <div class="card-header">
         <div>
           <h2 class="card-title">Distance records</h2>
           <p class="card-subtitle">Longest great-circle paths logged per band.</p>
         </div>
       </div>
-      <div class="table-wrap matrix-table-wrap">
+      <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
         <table class="data-table">
           <thead>
             <tr>
@@ -536,7 +558,7 @@
                 <td class="mono">{rec.band}</td>
                 <td class="callsign">{rec.call}</td>
                 <td>
-                  <span class="entity-inline">
+                  <span class="inline-flex items-center gap-2">
                     <FlagIcon code={rec.country_code} name={rec.country} />
                     <span>{rec.country}</span>
                   </span>
@@ -552,305 +574,3 @@
     </section>
   {/if}
 </div>
-
-<style>
-  .stats-page {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-  }
-
-  .breadcrumb-bar {
-    padding: var(--space-3) var(--space-4);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
-  .breadcrumb-trail {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3);
-  }
-
-  .crumb-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 0.875rem;
-    color: var(--text-secondary);
-  }
-
-  .crumb-link {
-    border: none;
-    background: transparent;
-    padding: 0;
-    color: var(--accent);
-    font: inherit;
-    cursor: pointer;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .crumb-current {
-    color: var(--text-primary);
-    font-weight: 600;
-  }
-
-  .drilldown-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-    gap: var(--space-5);
-  }
-
-  .section-subhead {
-    font-size: 0.875rem;
-    font-weight: 600;
-    margin-bottom: var(--space-3);
-  }
-
-  .mini-record-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .mini-record-list li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-md);
-    font-size: 0.875rem;
-  }
-
-  .record-call {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--space-4);
-  }
-
-  .stat-tile {
-    padding: var(--space-4) var(--space-5);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  .stat-label {
-    font-size: 0.875rem;
-    color: var(--text-secondary);
-    font-weight: 500;
-  }
-
-  .stat-value {
-    font-size: 1.625rem;
-    font-weight: 700;
-    line-height: 1.2;
-    color: var(--text-primary);
-  }
-
-  .stat-meta {
-    font-size: 0.8125rem;
-  }
-
-  .matrix-table-wrap {
-    border: none;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-  }
-
-  .matrix-header-btn,
-  .matrix-band-btn,
-  .matrix-cell-btn {
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    padding: 0.125rem 0.375rem;
-    transition: background-color var(--transition-fast), border-color var(--transition-fast);
-  }
-
-  .matrix-header-btn {
-    color: var(--text-primary);
-    font-weight: 600;
-  }
-
-  .matrix-band-btn {
-    font-weight: 600;
-    color: var(--accent);
-  }
-
-  .matrix-header-btn:hover,
-  .matrix-band-btn:hover,
-  .matrix-cell-btn:hover {
-    background-color: var(--bg-subtle);
-    border-color: var(--border-default);
-  }
-
-  .matrix-header-btn.active,
-  .matrix-band-btn.active,
-  .matrix-cell-btn.active {
-    background-color: var(--status-confirmed-bg);
-    border-color: var(--status-confirmed);
-    color: var(--status-confirmed);
-    font-weight: 600;
-  }
-
-  .totals-row th,
-  .totals-row td {
-    background-color: var(--bg-subtle);
-    border-top: 1px solid var(--border-default);
-    font-weight: 600;
-  }
-
-  .total-col {
-    background-color: var(--bg-subtle);
-  }
-
-  .yearly-figure {
-    margin: 0;
-  }
-
-  .yearly-bars {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
-    gap: var(--space-4);
-    align-items: end;
-    height: 210px;
-    padding-top: var(--space-2);
-  }
-
-  .year-col {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .year-count {
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .year-track {
-    flex: 1;
-    width: 100%;
-    max-width: 56px;
-    display: flex;
-    align-items: flex-end;
-    background-color: var(--bg-subtle);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-  }
-
-  .year-bar {
-    width: 100%;
-    background-color: var(--status-confirmed);
-    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-    transition: height var(--transition-fast);
-  }
-
-  .year-label {
-    font-size: 0.875rem;
-    font-weight: 600;
-  }
-
-  .two-col-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-5);
-  }
-
-  .bar-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .hbar-row {
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
-  }
-
-  .hbar-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font-size: 0.875rem;
-  }
-
-  .hbar-track {
-    height: 8px;
-    border-radius: 999px;
-    background-color: var(--bg-subtle);
-    overflow: hidden;
-  }
-
-  .hbar-fill {
-    height: 100%;
-    border-radius: 999px;
-    background-color: var(--status-confirmed);
-  }
-
-  .hbar-secondary {
-    background-color: var(--status-worked);
-  }
-
-  .entity-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .continent-code {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 28px;
-    padding: 0.0625rem 0.375rem;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-subtle);
-    border: 1px solid var(--border-default);
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-
-  @media (max-width: 960px) {
-    .summary-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .two-col-grid,
-    .drilldown-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  @media (max-width: 520px) {
-    .summary-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>
