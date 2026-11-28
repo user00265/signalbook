@@ -215,6 +215,7 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 }
 
 func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
+	tileURL, attribution := s.mapTileConfig()
 	if s.deps.DB == nil {
 		warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -228,6 +229,8 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			"active_location_id":      demoStationLocationID,
 			"untrusted_proxy_warning": warning,
 			"docs_url":                reverseProxyDocsPath,
+			"map_tile_url":            tileURL,
+			"map_attribution":         attribution,
 		})
 		return
 	}
@@ -275,6 +278,8 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"logbooks":                logbooks,
 		"untrusted_proxy_warning": warning,
 		"docs_url":                reverseProxyDocsPath,
+		"map_tile_url":            tileURL,
+		"map_attribution":         attribution,
 	})
 }
 

@@ -430,6 +430,20 @@ func extractAuthToken(r *http.Request) string {
 	return extractBearerToken(r)
 }
 
+func (s *server) mapTileConfig() (string, string) {
+	tileURL := config.DefaultMapTileURL
+	attribution := config.DefaultMapAttribution
+	if s.deps.Config != nil {
+		if u := strings.TrimSpace(s.deps.Config.Map.TileURL); u != "" {
+			tileURL = u
+		}
+		if a := strings.TrimSpace(s.deps.Config.Map.Attribution); a != "" {
+			attribution = a
+		}
+	}
+	return tileURL, attribution
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)

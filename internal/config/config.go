@@ -15,6 +15,11 @@ import (
 const (
 	appDirName     = "signalbook"
 	configFileName = "config.yaml"
+
+	// DefaultMapTileURL is the default raster tile URL template for maps.
+	DefaultMapTileURL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+	// DefaultMapAttribution is the default attribution string for map tiles.
+	DefaultMapAttribution = "© OpenStreetMap contributors"
 )
 
 // Config holds the runtime configuration for both frontend and worker roles.
@@ -28,6 +33,7 @@ type Config struct {
 	Proxy         ProxyConfig      `yaml:"proxy"`
 	Worker        WorkerConfig     `yaml:"worker"`
 	Log           LogConfig        `yaml:"log"`
+	Map           MapConfig        `yaml:"map"`
 	ClubLogAPIKey string           `yaml:"clublog_api_key"`
 }
 
@@ -118,6 +124,12 @@ type LogConfig struct {
 	Format string `yaml:"format"`
 }
 
+// MapConfig configures map tile rendering for the web UI.
+type MapConfig struct {
+	TileURL     string `yaml:"tile_url"`
+	Attribution string `yaml:"attribution"`
+}
+
 func defaults() *Config {
 	return &Config{
 		Server: ServerConfig{
@@ -162,6 +174,10 @@ func defaults() *Config {
 		Log: LogConfig{
 			Level:  "info",
 			Format: "json",
+		},
+		Map: MapConfig{
+			TileURL:     DefaultMapTileURL,
+			Attribution: DefaultMapAttribution,
 		},
 	}
 }
@@ -408,6 +424,9 @@ func applyEnv(cfg *Config) error {
 
 	envString("SIGNALBOOK_LOG_LEVEL", &cfg.Log.Level)
 	envString("SIGNALBOOK_LOG_FORMAT", &cfg.Log.Format)
+
+	envString("SIGNALBOOK_MAP_TILE_URL", &cfg.Map.TileURL)
+	envString("SIGNALBOOK_MAP_ATTRIBUTION", &cfg.Map.Attribution)
 
 	envString("SIGNALBOOK_CLUBLOG_API_KEY", &cfg.ClubLogAPIKey)
 

@@ -115,7 +115,14 @@ func (s *server) handleMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	tileURL, attribution := s.mapTileConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"station":         resp.Station,
+		"paths":           resp.Paths,
+		"grids":           resp.Grids,
+		"map_tile_url":    tileURL,
+		"map_attribution": attribution,
+	})
 }
 
 func (s *server) handleStats(w http.ResponseWriter, r *http.Request) {

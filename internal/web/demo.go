@@ -146,6 +146,7 @@ func (s *server) mountDemoRoutes(r chi.Router) {
 
 func (s *server) handleDemoBootstrap(w http.ResponseWriter, r *http.Request) {
 	warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
+	tileURL, attribution := s.mapTileConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"demo_mode":               true,
 		"version":                 s.deps.Version,
@@ -156,6 +157,8 @@ func (s *server) handleDemoBootstrap(w http.ResponseWriter, r *http.Request) {
 		"station_locations":       demoStationLocations(),
 		"untrusted_proxy_warning": warning,
 		"docs_url":                reverseProxyDocsPath,
+		"map_tile_url":            tileURL,
+		"map_attribution":         attribution,
 	})
 }
 
@@ -533,6 +536,7 @@ func (s *server) handleDemoStats(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) handleDemoMap(w http.ResponseWriter, _ *http.Request) {
+	tileURL, attribution := s.mapTileConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"station": map[string]any{
 			"call": "KF0ACN",
@@ -540,6 +544,8 @@ func (s *server) handleDemoMap(w http.ResponseWriter, _ *http.Request) {
 			"lat":  44.9778,
 			"lon":  -93.2650,
 		},
+		"map_tile_url":    tileURL,
+		"map_attribution": attribution,
 		"paths": []map[string]any{
 			{"call": "DL1ABC", "band": "40m", "mode": "CW", "grid": "JO62", "lat": 52.52, "lon": 13.405, "confirmed": true},
 			{"call": "JA1YVT", "band": "15m", "mode": "FT4", "grid": "PM95", "lat": 35.6762, "lon": 139.6503, "confirmed": true},
