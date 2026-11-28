@@ -1,0 +1,503 @@
+// Package syncer implements QSO upload, confirmation download, and eQSL card
+// image retrieval for external amateur radio logbook services.
+package syncer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/refdata"
+	"github.com/user00265/signalbook/internal/store/model"
+)
+
+// Supported external logbook sync providers.
+const (
+	ProviderQRZ     = "qrz"
+	ProviderClubLog = "clublog"
+	ProviderEQSL    = "eqsl"
+	ProviderHRDLog  = "hrdlog"
+	ProviderHamQTH  = "hamqth"
+	ProviderDxQSO   = "dxqso"
+	ProviderPOTACAT = "potacat"
+	ProviderDCL     = "dcl"
+	ProviderWebADIF = "webadif"
+)
+
+// Station-location-scoped credential provider keys in model.StationLocationCredential.
+const (
+	locCredQRZ     = "qrz_logbook"
+	locCredHRDLog  = "hrdlog"
+	locCredEQSLQTH = "eqsl_qth"
+	locCredWebADIF = "webadif"
+	locCredPOTACAT = "potacat"
+	locCredDxQSO   = "dxqso"
+	locCredDCL     = "dcl"
+	locCredHamQTH  = "hamqth"
+)
+
+const (
+	dedupeWindow     = 15 * time.Minute
+	maxResponseBytes = 16 << 20 // 16 MiB
+	maxImageBytes    = 10 << 20 // 10 MiB
+	adifProgramID    = "Signal Book"
+)
+
+var (
+	// ErrUnsupportedProvider reports an unrecognized external logbook provider.
+	ErrUnsupportedProvider = errors.New("syncer: unsupported provider")
+	// ErrInvalidInput reports missing or malformed arguments.
+	ErrInvalidInput = errors.New("syncer: invalid input")
+	// ErrNoCredentials reports that no credentials are configured for the requested provider.
+	ErrNoCredentials = errors.New("syncer: provider credentials not configured")
+	// ErrDownloadUnsupported reports that the provider does not support confirmation downloads.
+	ErrDownloadUnsupported = errors.New("syncer: provider does not support confirmation download")
+	// ErrMissingClubLogAPIKey reports that no ClubLog application API key is configured.
+	ErrMissingClubLogAPIKey = errors.New("syncer: clublog API key not configured")
+	// ErrQSONotFound reports that the requested QSO does not exist in the logbook.
+	ErrQSONotFound = errors.New("syncer: QSO not found")
+)
+
+// IsSupportedProvider reports whether p is one of the supported logbook sync providers.
+func IsSupportedProvider(p string) bool {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case ProviderQRZ, ProviderClubLog, ProviderEQSL, ProviderHRDLog,
+		ProviderHamQTH, ProviderDxQSO, ProviderPOTACAT, ProviderDCL, ProviderWebADIF:
+		return true
+	default:
+		return false
+	}
+}
+
+// SyncReport summarizes the result of a provider upload or confirmation download run.
+type SyncReport struct {
+	Provider  string `json:"provider"`
+	Direction string `json:"direction"`
+	Uploaded  int    `json:"uploaded"`
+	Confirmed int    `json:"confirmed"`
+	Skipped   int    `json:"skipped"`
+	Errors    int    `json:"errors"`
+	Message   string `json:"message"`
+}
+
+// Service coordinates QSO uploads and confirmation downloads across external logbook providers.
+type Service struct {
+	db            *gorm.DB
+	httpClient    *http.Client
+	blobs         blobstore.Store
+	clubLogAPIKey string
+	version       string
+	logger        *slog.Logger
+}
+
+// NewService constructs a syncer Service using injected shared dependencies.
+func NewService(
+	db *gorm.DB,
+	httpClient *http.Client,
+	blobs blobstore.Store,
+	clubLogAPIKey, version string,
+	logger *slog.Logger,
+) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{
+		db:            db,
+		httpClient:    httpClient,
+		blobs:         blobs,
+		clubLogAPIKey: strings.TrimSpace(clubLogAPIKey),
+		version:       strings.TrimSpace(version),
+		logger:        logger,
+	}
+}
+
+// Upload sends pending QSOs in logbookID to the specified external provider.
+func (s *Service) Upload(ctx context.Context, logbookID, provider string) (SyncReport, error) {
+	logbookID = strings.TrimSpace(logbookID)
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if logbookID == "" {
+		return SyncReport{Provider: p, Direction: "upload"}, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
+	}
+	if s.httpClient == nil {
+		return SyncReport{Provider: p, Direction: "upload"}, errors.New("syncer: http client is required")
+	}
+
+	switch p {
+	case ProviderQRZ:
+		return s.uploadQRZ(ctx, logbookID)
+	case ProviderClubLog:
+		return s.uploadClubLog(ctx, logbookID)
+	case ProviderEQSL:
+		return s.uploadEQSL(ctx, logbookID)
+	case ProviderHRDLog:
+		return s.uploadHRDLog(ctx, logbookID)
+	case ProviderHamQTH:
+		return s.uploadHamQTH(ctx, logbookID)
+	case ProviderDxQSO:
+		return s.uploadDxQSO(ctx, logbookID)
+	case ProviderPOTACAT:
+		return s.uploadPOTACAT(ctx, logbookID)
+	case ProviderDCL:
+		return s.uploadDCL(ctx, logbookID)
+	case ProviderWebADIF:
+		return s.uploadWebADIF(ctx, logbookID)
+	default:
+		return SyncReport{Provider: p, Direction: "upload"}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
+	}
+}
+
+// Download fetches QSL confirmations from the specified external provider for logbookID.
+func (s *Service) Download(ctx context.Context, logbookID, provider string) (SyncReport, error) {
+	logbookID = strings.TrimSpace(logbookID)
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if logbookID == "" {
+		return SyncReport{Provider: p, Direction: "download"}, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
+	}
+	if s.httpClient == nil {
+		return SyncReport{Provider: p, Direction: "download"}, errors.New("syncer: http client is required")
+	}
+
+	switch p {
+	case ProviderQRZ:
+		return s.downloadQRZ(ctx, logbookID)
+	case ProviderEQSL:
+		return s.downloadEQSL(ctx, logbookID)
+	case ProviderClubLog, ProviderHRDLog, ProviderHamQTH, ProviderDxQSO,
+		ProviderPOTACAT, ProviderDCL, ProviderWebADIF:
+		return SyncReport{
+			Provider:  p,
+			Direction: "download",
+			Message:   "confirmation download not supported for provider",
+		}, fmt.Errorf("%w: %s", ErrDownloadUnsupported, p)
+	default:
+		return SyncReport{Provider: p, Direction: "download"}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
+	}
+}
+
+func (s *Service) effectiveClubLogAPIKey() string {
+	if s.clubLogAPIKey != "" {
+		return s.clubLogAPIKey
+	}
+	return strings.TrimSpace(refdata.DefaultClubLogAPIKey)
+}
+
+func (s *Service) userAgent() string {
+	if s.version != "" {
+		return "SignalBook/" + s.version
+	}
+	return "SignalBook/dev"
+}
+
+func qsoToADIFFields(q model.QSO) map[string]string {
+	qsoDate, timeOn := adif.FormatDateTime(q.QSOStart)
+	fields := map[string]string{
+		"CALL":             strings.ToUpper(strings.TrimSpace(q.Call)),
+		"QSO_DATE":         qsoDate,
+		"TIME_ON":          timeOn,
+		"BAND":             strings.ToLower(strings.TrimSpace(q.Band)),
+		"MODE":             strings.ToUpper(strings.TrimSpace(q.Mode)),
+		"SUBMODE":          strings.ToUpper(strings.TrimSpace(q.Submode)),
+		"RST_SENT":         strings.TrimSpace(q.RSTSent),
+		"RST_RCVD":         strings.TrimSpace(q.RSTRcvd),
+		"NAME":             strings.TrimSpace(q.Name),
+		"QTH":              strings.TrimSpace(q.QTH),
+		"GRIDSQUARE":       strings.TrimSpace(q.Grid),
+		"STATE":            strings.TrimSpace(q.State),
+		"CNTY":             strings.TrimSpace(q.County),
+		"IOTA":             strings.TrimSpace(q.IOTA),
+		"SOTA_REF":         strings.TrimSpace(q.SOTARef),
+		"POTA_REF":         strings.TrimSpace(q.POTARef),
+		"WWFF_REF":         strings.TrimSpace(q.WWFFRef),
+		"DARC_DOK":         strings.TrimSpace(q.DOK),
+		"PROP_MODE":        strings.ToUpper(strings.TrimSpace(q.PropMode)),
+		"SAT_NAME":         strings.TrimSpace(q.SatName),
+		"SAT_MODE":         strings.TrimSpace(q.SatMode),
+		"COMMENT":          strings.TrimSpace(q.Comment),
+		"STATION_CALLSIGN": strings.ToUpper(strings.TrimSpace(q.StationCallsign)),
+		"OPERATOR":         strings.ToUpper(strings.TrimSpace(q.Operator)),
+		"MY_GRIDSQUARE":    strings.TrimSpace(q.MyGridsquare),
+		"MY_STATE":         strings.TrimSpace(q.MyState),
+		"MY_CNTY":          strings.TrimSpace(q.MyCounty),
+		"MY_IOTA":          strings.TrimSpace(q.MyIOTA),
+		"MY_SOTA_REF":      strings.TrimSpace(q.MySOTARef),
+		"MY_POTA_REF":      strings.TrimSpace(q.MyPOTARef),
+		"MY_WWFF_REF":      strings.TrimSpace(q.MyWWFFRef),
+	}
+
+	if q.QSOEnd != nil && !q.QSOEnd.IsZero() {
+		dateOff, timeOff := adif.FormatDateTime(*q.QSOEnd)
+		fields["QSO_DATE_OFF"] = dateOff
+		fields["TIME_OFF"] = timeOff
+	}
+	if q.FreqHz > 0 {
+		fields["FREQ"] = radio.FormatHzToMHz(q.FreqHz)
+	}
+	if q.RXBand != "" {
+		fields["BAND_RX"] = strings.ToLower(strings.TrimSpace(q.RXBand))
+	}
+	if q.RXFreqHz > 0 {
+		fields["FREQ_RX"] = radio.FormatHzToMHz(q.RXFreqHz)
+	}
+	if q.DXCC > 0 {
+		fields["DXCC"] = strconv.Itoa(q.DXCC)
+	}
+	if q.CQZone > 0 {
+		fields["CQZ"] = strconv.Itoa(q.CQZone)
+	}
+	if q.ITUZone > 0 {
+		fields["ITUZ"] = strconv.Itoa(q.ITUZone)
+	}
+	if q.MyDXCC > 0 {
+		fields["MY_DXCC"] = strconv.Itoa(q.MyDXCC)
+	}
+	return fields
+}
+
+// formatQSOAsADIF formats a single QSO as an ADIF 3.1.8 record using adif.NewWriter
+// and exact integer-Hz to MHz conversion via radio.FormatHzToMHz.
+func formatQSOAsADIF(q model.QSO) string {
+	var buf bytes.Buffer
+	w := adif.NewWriter(&buf)
+	_ = w.WriteRecord(qsoToADIFFields(q))
+	return buf.String()
+}
+
+func (s *Service) formatQSOsAsADIF(qsos []model.QSO, extraFields map[string]string) string {
+	var buf bytes.Buffer
+	w := adif.NewWriter(&buf)
+	_ = w.WriteHeader(adifProgramID, s.version)
+	for _, q := range qsos {
+		fields := qsoToADIFFields(q)
+		for k, v := range extraFields {
+			if strings.TrimSpace(v) != "" {
+				fields[k] = v
+			}
+		}
+		_ = w.WriteRecord(fields)
+	}
+	return buf.String()
+}
+
+// matchAndConfirmQSO finds a QSO in logbookID matching rec within +/-15 minutes on
+// (call, station_callsign, band, main_mode) and updates only the provider's QSL status
+// and date columns. User-entered QSO fields are never overwritten.
+func (s *Service) matchAndConfirmQSO(
+	ctx context.Context,
+	logbookID string,
+	rec adif.Record,
+	statusCol, dateCol string,
+	now time.Time,
+) (bool, error) {
+	call := radio.ParseCallsign(rec.Fields["CALL"]).Normalized
+	if call == "" {
+		return false, nil
+	}
+
+	band := radio.NormalizeBand(rec.Fields["BAND"])
+	if band == "" {
+		if freqRaw := strings.TrimSpace(rec.Fields["FREQ"]); freqRaw != "" {
+			if hz, err := radio.ParseMHzToHz(freqRaw); err == nil {
+				if inferred, ok := radio.BandFromFreqHz(hz); ok {
+					band = inferred
+				}
+			}
+		}
+	}
+	if band == "" {
+		return false, nil
+	}
+
+	mainMode := radio.MainMode(rec.Fields["MODE"], rec.Fields["SUBMODE"])
+	if mainMode == "" {
+		return false, nil
+	}
+
+	qsoTime, err := adif.ParseDateTime(rec.Fields["QSO_DATE"], rec.Fields["TIME_ON"])
+	if err != nil {
+		return false, nil
+	}
+
+	stationCall := radio.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
+	windowStart := qsoTime.Add(-dedupeWindow)
+	windowEnd := qsoTime.Add(dedupeWindow)
+
+	q := s.db.WithContext(ctx).
+		Where(
+			"logbook_id = ? AND call = ? AND band = ? AND main_mode = ? AND qso_start >= ? AND qso_start <= ?",
+			logbookID, call, band, mainMode, windowStart, windowEnd,
+		)
+	if stationCall != "" {
+		q = q.Where("station_callsign = ?", stationCall)
+	}
+	if strings.EqualFold(strings.TrimSpace(rec.Fields["PROP_MODE"]), "SAT") {
+		q = q.Where("prop_mode = ?", "SAT")
+		if satName := strings.ToUpper(strings.TrimSpace(rec.Fields["SAT_NAME"])); satName != "" {
+			q = q.Where("sat_name = ?", satName)
+		}
+	}
+
+	var existing model.QSO
+	if err := q.Order("qso_start ASC, id ASC").First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("syncer: match confirmation QSO: %w", err)
+	}
+
+	rcvdDate := parseConfirmationDate(rec, now)
+	updates := map[string]any{
+		statusCol:    radio.QSLRcvdYes,
+		"updated_at": now,
+	}
+	if dateCol != "" {
+		updates[dateCol] = &rcvdDate
+	}
+
+	if err := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("id = ? AND logbook_id = ?", existing.ID, logbookID).
+		Updates(updates).Error; err != nil {
+		return false, fmt.Errorf("syncer: update confirmation status: %w", err)
+	}
+	return true, nil
+}
+
+func parseConfirmationDate(rec adif.Record, fallback time.Time) time.Time {
+	for _, key := range []string{"QSLRDATE", "EQSL_QSLRDATE", "APP_QRZLOG_QSLDATE"} {
+		if t := parseFlexibleADIFDate(rec.Fields[key]); !t.IsZero() {
+			return t
+		}
+	}
+	return fallback
+}
+
+func parseFlexibleADIFDate(raw string) time.Time {
+	d := strings.TrimSpace(raw)
+	if len(d) == 8 {
+		if t, err := time.Parse("20060102", d); err == nil {
+			return t.UTC()
+		}
+	}
+	if t, err := time.Parse("2006-01-02", d); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func (s *Service) loadProviderAccount(
+	ctx context.Context,
+	logbookID, provider string,
+) (model.LogbookProviderLink, model.ProviderAccount, error) {
+	var link model.LogbookProviderLink
+	err := s.db.WithContext(ctx).
+		Where("logbook_id = ? AND provider = ?", logbookID, provider).
+		First(&link).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.LogbookProviderLink{}, model.ProviderAccount{}, ErrNoCredentials
+		}
+		return model.LogbookProviderLink{}, model.ProviderAccount{}, fmt.Errorf("syncer: load provider link: %w", err)
+	}
+
+	var acct model.ProviderAccount
+	err = s.db.WithContext(ctx).
+		Where("id = ?", link.ProviderAccountID).
+		First(&acct).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return link, model.ProviderAccount{}, ErrNoCredentials
+		}
+		return link, model.ProviderAccount{}, fmt.Errorf("syncer: load provider account: %w", err)
+	}
+	return link, acct, nil
+}
+
+func (s *Service) updateLinkSyncState(ctx context.Context, linkID, result string, now time.Time) {
+	if linkID == "" {
+		return
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.LogbookProviderLink{}).
+		Where("id = ?", linkID).
+		Updates(map[string]any{
+			"last_sync_at":     &now,
+			"last_sync_result": result,
+			"updated_at":       now,
+		}).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to update provider link sync state",
+			"link_id", linkID,
+			"error", err,
+		)
+	}
+}
+
+func (s *Service) loadStationLocationCredentials(
+	ctx context.Context,
+	logbookID, credProvider string,
+) ([]model.StationLocationCredential, error) {
+	var locs []model.StationLocation
+	if err := s.db.WithContext(ctx).
+		Select("id").
+		Where("logbook_id = ?", logbookID).
+		Find(&locs).Error; err != nil {
+		return nil, fmt.Errorf("syncer: load station locations: %w", err)
+	}
+	if len(locs) == 0 {
+		return nil, nil
+	}
+
+	locIDs := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		locIDs = append(locIDs, loc.ID)
+	}
+
+	var creds []model.StationLocationCredential
+	if err := s.db.WithContext(ctx).
+		Where("station_location_id IN ? AND provider = ?", locIDs, credProvider).
+		Order("station_location_id ASC").
+		Find(&creds).Error; err != nil {
+		return nil, fmt.Errorf("syncer: load station location credentials: %w", err)
+	}
+	return creds, nil
+}
+
+func (s *Service) doHTTPRequest(
+	ctx context.Context,
+	req *http.Request,
+	maxBytes int64,
+) (int, []byte, string, error) {
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", s.userAgent())
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			s.logger.WarnContext(ctx, "failed to close sync response body",
+				"url", req.URL.Redacted(),
+				"error", closeErr,
+			)
+		}
+	}()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return resp.StatusCode, nil, resp.Header.Get("Content-Type"), fmt.Errorf("read response body: %w", err)
+	}
+	return resp.StatusCode, body, resp.Header.Get("Content-Type"), nil
+}
