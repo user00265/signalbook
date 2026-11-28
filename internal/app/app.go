@@ -19,6 +19,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/analysis"
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/blobstore"
@@ -74,6 +75,7 @@ type App struct {
 	LoTW       *lotw.Service
 	Callbook   *callbook.Service
 	Syncer     *syncer.Service
+	Analysis   *analysis.Service
 	Leases     lease.Store
 	Sessions   session.Store
 	Queue      queue.Queue
@@ -223,6 +225,9 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, cfg.ClubLogAPIKey, Version, logger)
 	a.Syncer = syncerSvc
 
+	analysisSvc := analysis.NewService(gormDB)
+	a.Analysis = analysisSvc
+
 	hostname, _ := os.Hostname()
 	rt, err := worker.NewRuntime(a.Queue, a.Leases, worker.Options{
 		InstanceID:        instanceID,
@@ -250,6 +255,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		LoTW:       lotwSvc,
 		Callbook:   callbookSvc,
 		Syncer:     syncerSvc,
+		Analysis:   analysisSvc,
 		Sessions:   a.Sessions,
 		Leases:     a.Leases,
 		Queue:      a.Queue,
