@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/analysis"
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/callbook"
@@ -55,6 +56,7 @@ type Deps struct {
 	LoTW       *lotw.Service
 	Callbook   *callbook.Service
 	Syncer     *syncer.Service
+	Analysis   *analysis.Service
 	Sessions   session.Store
 	Leases     lease.Store
 	Queue      queue.Queue
@@ -174,7 +176,16 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/logbooks/{id}/qsos/{qsoId}/qsl-images/{imgId}", s.handleGetQSLImage)
 			authed.Delete("/logbooks/{id}/qsos/{qsoId}/qsl-images/{imgId}", s.handleDeleteQSLImage)
 			authed.Post("/logbooks/{id}/import/adif", s.handleImportADIF)
+			authed.Post("/logbooks/{id}/import/simplefle", s.handleImportSimpleFLE)
 			authed.Get("/logbooks/{id}/export/adif", s.handleExportADIF)
+			authed.Get("/logbooks/{id}/export/csv", s.handleExportCSV)
+			authed.Get("/logbooks/{id}/export/kml", s.handleExportKML)
+			authed.Get("/logbooks/{id}/export/qsl-labels", s.handleExportQSLLabels)
+
+			authed.Get("/map", s.handleMap)
+			authed.Get("/stats", s.handleStats)
+			authed.Get("/awards", s.handleAwards)
+			authed.Get("/satellites", s.handleSatellites)
 
 			authed.Get("/provider-accounts", s.handleListProviderAccounts)
 			authed.Post("/provider-accounts", s.handleCreateProviderAccount)
