@@ -890,7 +890,7 @@
 <!-- Wavelog-style QSL management modal -->
 <dialog
   bind:this={qslDialogEl}
-  class="sb-dialog qsl-dialog"
+  class="sb-dialog qsl-dialog m-auto"
   aria-labelledby="qsl-modal-title"
   onclick={handleQslBackdropClick}
   oncancel={() => {
@@ -1177,7 +1177,7 @@
 <!-- Edit QSO modal -->
 <dialog
   bind:this={editDialogEl}
-  class="sb-dialog"
+  class="sb-dialog m-auto"
   aria-labelledby="edit-modal-title"
   onclick={handleEditBackdropClick}
   oncancel={() => {
