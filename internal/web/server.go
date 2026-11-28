@@ -18,6 +18,7 @@ import (
 
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/callbook"
 	"github.com/user00265/signalbook/internal/config"
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/lease"
@@ -27,6 +28,7 @@ import (
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/syncer"
 	"github.com/user00265/signalbook/internal/webui"
 )
 
@@ -51,6 +53,8 @@ type Deps struct {
 	QSOs       *qso.Service
 	RefData    *refdata.Service
 	LoTW       *lotw.Service
+	Callbook   *callbook.Service
+	Syncer     *syncer.Service
 	Sessions   session.Store
 	Leases     lease.Store
 	Queue      queue.Queue
@@ -129,6 +133,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Use(s.requireAuth)
 			authed.Get("/dashboard", s.handleDashboard)
 			authed.Get("/activity/{call}", s.handleLookupActivity)
+			authed.Get("/callbook/{call}", s.handleLookupCallbook)
 			authed.Get("/system/status", s.handleSystemStatus)
 			authed.Get("/system/tasks", s.handleSystemTasks)
 			authed.Post("/system/tasks/{name}/run", s.handleRunSystemTask)
@@ -154,12 +159,20 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Post("/logbooks/{id}/locations", s.handleCreateLocation)
 			authed.Put("/logbooks/{id}/locations/{locId}", s.handleUpdateLocation)
 			authed.Post("/logbooks/{id}/locations/{locId}/reapply", s.handleReapplyLocation)
+			authed.Get("/logbooks/{id}/locations/{locId}/credentials", s.handleListLocationCredentials)
+			authed.Put("/logbooks/{id}/locations/{locId}/credentials", s.handleUpsertLocationCredential)
+			authed.Delete("/logbooks/{id}/locations/{locId}/credentials", s.handleDeleteLocationCredential)
 
 			authed.Get("/logbooks/{id}/qsos", s.handleListQSOs)
 			authed.Post("/logbooks/{id}/qsos", s.handleCreateQSO)
 			authed.Get("/logbooks/{id}/qsos/{qsoId}", s.handleGetQSO)
 			authed.Put("/logbooks/{id}/qsos/{qsoId}", s.handleUpdateQSO)
 			authed.Delete("/logbooks/{id}/qsos/{qsoId}", s.handleDeleteQSO)
+			authed.Get("/logbooks/{id}/qsos/{qsoId}/qsl-images", s.handleListQSLImages)
+			authed.Post("/logbooks/{id}/qsos/{qsoId}/qsl-images", s.handleUploadQSLImage)
+			authed.Post("/logbooks/{id}/qsos/{qsoId}/qsl-images/eqsl", s.handleFetchEQSLImage)
+			authed.Get("/logbooks/{id}/qsos/{qsoId}/qsl-images/{imgId}", s.handleGetQSLImage)
+			authed.Delete("/logbooks/{id}/qsos/{qsoId}/qsl-images/{imgId}", s.handleDeleteQSLImage)
 			authed.Post("/logbooks/{id}/import/adif", s.handleImportADIF)
 			authed.Get("/logbooks/{id}/export/adif", s.handleExportADIF)
 
@@ -176,6 +189,8 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 			authed.Post("/logbooks/{id}/lotw/upload", s.handleLoTWUpload)
 			authed.Post("/logbooks/{id}/lotw/download", s.handleLoTWDownload)
+			authed.Post("/logbooks/{id}/sync/{provider}/upload", s.handleSyncUpload)
+			authed.Post("/logbooks/{id}/sync/{provider}/download", s.handleSyncDownload)
 
 			authed.Route("/demo", s.mountDemoRoutes)
 		})

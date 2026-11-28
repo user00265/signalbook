@@ -1,0 +1,112 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+
+	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/syncer"
+)
+
+// Task type identifiers for background external logbook sync and eQSL image jobs.
+const (
+	TaskSyncUpload     = "sync.upload"
+	TaskSyncDownload   = "sync.download"
+	TaskEQSLFetchImage = "eqsl.fetch_image"
+)
+
+// SyncPayload carries the parameters for a background external logbook sync job.
+type SyncPayload struct {
+	LogbookID string `json:"logbook_id"`
+	Provider  string `json:"provider"`
+}
+
+// EQSLImagePayload carries the parameters for a background eQSL card image fetch job.
+type EQSLImagePayload struct {
+	LogbookID string `json:"logbook_id"`
+	QSOID     string `json:"qso_id"`
+}
+
+// RegisterSyncTasks registers the external logbook upload, confirmation download,
+// and eQSL card image fetch handlers on rt.
+func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, logger *slog.Logger) {
+	if rt == nil || svc == nil {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	rt.Register(TaskSyncUpload, func(ctx context.Context, job queue.Job) error {
+		var payload SyncPayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return fmt.Errorf("worker: decode sync upload payload: %w", err)
+		}
+
+		report, err := svc.Upload(ctx, payload.LogbookID, payload.Provider)
+		if err != nil {
+			return fmt.Errorf("worker: sync upload for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
+		}
+
+		logger.InfoContext(
+			ctx,
+			"sync upload completed",
+			"job_id", job.ID,
+			"logbook_id", payload.LogbookID,
+			"provider", report.Provider,
+			"uploaded", report.Uploaded,
+			"skipped", report.Skipped,
+			"errors", report.Errors,
+		)
+		return nil
+	})
+
+	rt.Register(TaskSyncDownload, func(ctx context.Context, job queue.Job) error {
+		var payload SyncPayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return fmt.Errorf("worker: decode sync download payload: %w", err)
+		}
+
+		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider)
+		if err != nil {
+			return fmt.Errorf("worker: sync download for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
+		}
+
+		logger.InfoContext(
+			ctx,
+			"sync download completed",
+			"job_id", job.ID,
+			"logbook_id", payload.LogbookID,
+			"provider", report.Provider,
+			"confirmed", report.Confirmed,
+			"skipped", report.Skipped,
+			"errors", report.Errors,
+		)
+		return nil
+	})
+
+	rt.Register(TaskEQSLFetchImage, func(ctx context.Context, job queue.Job) error {
+		var payload EQSLImagePayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return fmt.Errorf("worker: decode eqsl image payload: %w", err)
+		}
+
+		img, err := svc.FetchEQSLCardImage(ctx, payload.LogbookID, payload.QSOID)
+		if err != nil {
+			return fmt.Errorf("worker: fetch eqsl image for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err)
+		}
+
+		logger.InfoContext(
+			ctx,
+			"eqsl card image fetched",
+			"job_id", job.ID,
+			"logbook_id", payload.LogbookID,
+			"qso_id", payload.QSOID,
+			"image_id", img.ID,
+			"size", img.Size,
+		)
+		return nil
+	})
+}
