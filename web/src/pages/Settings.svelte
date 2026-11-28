@@ -90,7 +90,9 @@
     { value: 'lotw', label: 'ARRL LoTW' },
     { value: 'clublog', label: 'ClubLog' },
     { value: 'eqsl', label: 'eQSL.cc' },
-    { value: 'qrz', label: 'QRZ.com' },
+    { value: 'qrz', label: 'QRZ.com Logbook' },
+    { value: 'qrz_xml', label: 'QRZ.com XML Callbook' },
+    { value: 'qrzru_xml', label: 'QRZ.ru XML Callbook' },
     { value: 'hamqth', label: 'HamQTH' },
     { value: 'hrdlog', label: 'HRDlog' },
     { value: 'dxqso', label: 'DxQSO' },
@@ -98,6 +100,39 @@
     { value: 'dcl', label: 'DARC DCL' },
     { value: 'webadif', label: 'WebADIF / QO-100' }
   ];
+
+  const LOCATION_CRED_PROVIDERS = [
+    { value: 'qrz_logbook', label: 'QRZ.com Logbook', userLabel: 'Callsign (optional)', secretLabel: 'Logbook API key', supportsEndpoint: false },
+    { value: 'hrdlog', label: 'HRDlog', userLabel: 'Callsign', secretLabel: 'Upload code', supportsEndpoint: false },
+    { value: 'eqsl_qth', label: 'eQSL.cc QTH', userLabel: 'QTH nickname', secretLabel: 'Password override (optional)', supportsEndpoint: false },
+    { value: 'webadif', label: 'WebADIF / QO-100', userLabel: 'Station ID (optional)', secretLabel: 'API key', supportsEndpoint: true },
+    { value: 'potacat', label: 'POTACAT', userLabel: 'Username (optional)', secretLabel: 'API token', supportsEndpoint: true },
+    { value: 'dxqso', label: 'DxQSO', userLabel: 'Username (optional)', secretLabel: 'API token', supportsEndpoint: true },
+    { value: 'dcl', label: 'DARC DCL', userLabel: 'Username (optional)', secretLabel: 'API key', supportsEndpoint: true },
+    { value: 'hamqth', label: 'HamQTH', userLabel: 'Username', secretLabel: 'Password', supportsEndpoint: false }
+  ];
+
+  const EXTERNAL_SYNC_PROVIDERS = [
+    { value: 'qrz', label: 'QRZ.com Logbook', scope: 'Station location API key', supportsDownload: true },
+    { value: 'clublog', label: 'ClubLog', scope: 'Linked account', supportsDownload: false },
+    { value: 'eqsl', label: 'eQSL.cc', scope: 'Linked account + optional QTH nickname', supportsDownload: true },
+    { value: 'hrdlog', label: 'HRDlog', scope: 'Station location upload code', supportsDownload: false },
+    { value: 'hamqth', label: 'HamQTH', scope: 'Linked account or station location', supportsDownload: false },
+    { value: 'dxqso', label: 'DxQSO', scope: 'Station location or linked account', supportsDownload: false },
+    { value: 'potacat', label: 'POTACAT', scope: 'Station location or linked account', supportsDownload: false },
+    { value: 'dcl', label: 'DARC DCL', scope: 'Station location or linked account', supportsDownload: false },
+    { value: 'webadif', label: 'WebADIF / QO-100', scope: 'Station location API key', supportsDownload: false }
+  ];
+
+  // Station-location credentials state
+  let locationCreds = $state([]);
+  let locationCredsLoading = $state(false);
+  let locCredProvider = $state('qrz_logbook');
+  let locCredUsername = $state('');
+  let locCredSecret = $state('');
+  let locCredEndpoint = $state('');
+  let locCredRealtime = $state(false);
+  let deletingLocCredProvider = $state('');
 
   // Sync Providers & LoTW state
   let providersLoading = $state(false);
@@ -109,10 +144,11 @@
   let newProviderSecret = $state('');
   let deletingAccountId = $state('');
 
-  // LoTW Logbook Sync state
+  // LoTW & External Logbook Sync state
   let syncLogbookId = $state('');
   let linkAccountId = $state('');
   let syncingLoTWAction = $state(''); // 'upload' | 'download' | 'link' | ''
+  let syncingProviderAction = $state(''); // '{provider}:{upload|download}' | ''
 
   // LoTW Certificate Lifecycle (Callsign-scoped) state
   let lotwCerts = $state([]);
@@ -209,6 +245,18 @@
     }
     if (!scopedLocations.some((loc) => String(loc.id) === String(selectedLocationId))) {
       populateLocationForm(scopedLocations[0]);
+    }
+  });
+
+  let selectedLocCredSpec = $derived(
+    LOCATION_CRED_PROVIDERS.find((p) => p.value === locCredProvider) || LOCATION_CRED_PROVIDERS[0]
+  );
+
+  $effect(() => {
+    if (activeTab === 'locations' && !creatingLocation && selectedLocationsLogbook?.id && selectedLocationId) {
+      loadLocationCredentials(selectedLocationsLogbook.id, selectedLocationId);
+    } else if (creatingLocation || !selectedLocationId) {
+      locationCreds = [];
     }
   });
 
@@ -593,6 +641,137 @@
         err instanceof ApiError ? err.message : 'Could not reapply station location. Try again.';
     } finally {
       savingSection = '';
+    }
+  }
+
+  function locationCredProviderLabel(code) {
+    const key = String(code || '').toLowerCase();
+    const match = LOCATION_CRED_PROVIDERS.find((opt) => opt.value === key);
+    return match ? match.label : code || 'Unknown';
+  }
+
+  async function loadLocationCredentials(lbId, locId) {
+    if (!lbId || !locId) return;
+    locationCredsLoading = true;
+    try {
+      const res = await api.get(
+        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`
+      );
+      if (String(selectedLocationId) === String(locId)) {
+        locationCreds = Array.isArray(res?.credentials) ? res.credentials : [];
+      }
+    } catch (err) {
+      if (String(selectedLocationId) === String(locId)) {
+        sectionError =
+          err instanceof ApiError
+            ? err.message
+            : 'Could not load station-location credentials. Try again.';
+      }
+    } finally {
+      locationCredsLoading = false;
+    }
+  }
+
+  async function handleSaveLocationCredential(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lbId = selectedLocationsLogbook?.id;
+    const locId = selectedLocationId;
+    if (!lbId || !locId) {
+      sectionError = 'Select a saved station location before adding credentials.';
+      return;
+    }
+
+    const provider = locCredProvider.trim().toLowerCase();
+    const existing = locationCreds.find((c) => c.provider === provider);
+    if (!locCredUsername.trim() && !locCredSecret && !existing) {
+      sectionError = 'Enter a username/QTH nickname or credential secret.';
+      return;
+    }
+
+    savingSection = 'location-creds';
+    try {
+      const res = await api.put(
+        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`,
+        {
+          provider,
+          username: locCredUsername.trim(),
+          secret: locCredSecret,
+          endpoint_url: locCredEndpoint.trim(),
+          realtime_enabled: locCredRealtime
+        }
+      );
+      if (res?.credential) {
+        locationCreds = [
+          ...locationCreds.filter((c) => c.provider !== res.credential.provider),
+          res.credential
+        ].sort((a, b) => a.provider.localeCompare(b.provider));
+      } else {
+        await loadLocationCredentials(lbId, locId);
+      }
+      locCredUsername = '';
+      locCredSecret = '';
+      locCredEndpoint = '';
+      locCredRealtime = false;
+      sectionMessage = `Saved ${locationCredProviderLabel(provider)} credential for "${locName || 'this location'}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not save station-location credential. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteLocationCredential(cred) {
+    clearFeedback();
+    const lbId = selectedLocationsLogbook?.id;
+    const locId = selectedLocationId;
+    if (!lbId || !locId || !cred?.provider) return;
+
+    deletingLocCredProvider = cred.provider;
+    try {
+      await api.delete(
+        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`,
+        { query: { provider: cred.provider } }
+      );
+      locationCreds = locationCreds.filter((c) => c.provider !== cred.provider);
+      sectionMessage = `Removed ${locationCredProviderLabel(cred.provider)} credential from "${locName || 'this location'}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not remove station-location credential. Try again.';
+    } finally {
+      deletingLocCredProvider = '';
+    }
+  }
+
+  async function handleTriggerProviderSync(provider, direction) {
+    clearFeedback();
+    const lbId = selectedSyncLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook before triggering sync.';
+      return;
+    }
+
+    const actionKey = `${provider}:${direction}`;
+    syncingProviderAction = actionKey;
+    try {
+      const res = await api.post(
+        `/logbooks/${encodeURIComponent(lbId)}/sync/${encodeURIComponent(provider)}/${encodeURIComponent(direction)}`
+      );
+      const jobSuffix = res?.job_id ? ` (job ${res.job_id})` : '';
+      const verb = direction === 'download' ? 'confirmation download' : 'upload';
+      sectionMessage = `Queued ${providerLabel(provider)} ${verb} for "${selectedSyncLogbook.name}"${jobSuffix}.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : `Could not enqueue ${providerLabel(provider)} ${direction}. Try again.`;
+    } finally {
+      syncingProviderAction = '';
     }
   }
 
@@ -1579,6 +1758,139 @@
           <section class="card">
             <div class="card-header">
               <div>
+                <h2 class="card-title">Station-location sync credentials</h2>
+                <p class="card-subtitle">
+                  Scope QRZ Logbook API keys, HRDlog upload codes, eQSL QTH nicknames, and real-time endpoints to this specific location.
+                </p>
+              </div>
+              <StatusBadge variant="confirmed" label="Encrypted at rest" />
+            </div>
+
+            <div class="card-body form-grid">
+              {#if locationCredsLoading}
+                <p class="muted">Loading station-location credentials...</p>
+              {:else if locationCreds.length === 0}
+                <p class="muted">No provider credentials configured for this station location yet.</p>
+              {:else}
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Provider</th>
+                        <th>Username / QTH</th>
+                        <th>Secret</th>
+                        <th>Real-time</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each locationCreds as cred (cred.id || cred.provider)}
+                        <tr>
+                          <td>
+                            <strong>{locationCredProviderLabel(cred.provider)}</strong>
+                            {#if cred.endpoint_url}
+                              <div class="muted mono">{cred.endpoint_url}</div>
+                            {/if}
+                          </td>
+                          <td class="mono">{cred.username || '-'}</td>
+                          <td>
+                            <StatusBadge
+                              variant={cred.has_secret ? 'confirmed' : 'unworked'}
+                              label={cred.has_secret ? 'Stored' : 'None'}
+                            />
+                          </td>
+                          <td>
+                            <StatusBadge
+                              variant={cred.realtime_enabled ? 'confirmed' : 'unworked'}
+                              label={cred.realtime_enabled ? 'Enabled' : 'Manual'}
+                            />
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              disabled={deletingLocCredProvider === cred.provider}
+                              onclick={() => handleDeleteLocationCredential(cred)}
+                            >
+                              {deletingLocCredProvider === cred.provider ? 'Removing...' : 'Remove'}
+                            </button>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+
+              <form class="provider-block form-grid" onsubmit={handleSaveLocationCredential} novalidate>
+                <h3>Save location credential</h3>
+                <div class="form-row">
+                  <div class="field">
+                    <label for="loc-cred-provider">Provider</label>
+                    <select id="loc-cred-provider" class="select" bind:value={locCredProvider}>
+                      {#each LOCATION_CRED_PROVIDERS as opt}
+                        <option value={opt.value}>{opt.label}</option>
+                      {/each}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="loc-cred-username">{selectedLocCredSpec.userLabel}</label>
+                    <input
+                      id="loc-cred-username"
+                      type="text"
+                      class="input mono"
+                      bind:value={locCredUsername}
+                      placeholder={locCallsign || activeCallsign || 'KF0ACN'}
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
+                    <input
+                      id="loc-cred-secret"
+                      type="password"
+                      class="input"
+                      bind:value={locCredSecret}
+                      placeholder="Encrypted at rest"
+                      autocomplete="off"
+                    />
+                  </div>
+                </div>
+
+                {#if selectedLocCredSpec.supportsEndpoint}
+                  <div class="field">
+                    <label for="loc-cred-endpoint">Custom endpoint URL (optional)</label>
+                    <input
+                      id="loc-cred-endpoint"
+                      type="url"
+                      class="input mono"
+                      bind:value={locCredEndpoint}
+                      placeholder="Leave blank to use default service endpoint"
+                    />
+                  </div>
+                {/if}
+
+                <label class="checkbox-row">
+                  <input type="checkbox" bind:checked={locCredRealtime} />
+                  <span>Enable real-time QSO push for this location</span>
+                </label>
+
+                <div class="form-actions">
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    disabled={savingSection === 'location-creds'}
+                  >
+                    {savingSection === 'location-creds' ? 'Saving...' : 'Save location credential'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
                 <h2 class="card-title">Reapply station location to existing QSOs</h2>
                 <p class="card-subtitle">
                   Editing a station location never rewrites historical contacts automatically. Use this action to refresh snapshotted MY_* fields on existing QSOs linked to this location.
@@ -1836,6 +2148,75 @@
                 </div>
               </form>
             {/if}
+          {/if}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">External logbook sync</h2>
+            <p class="card-subtitle">
+              Queue background uploads or confirmation downloads for the selected logbook across external services.
+            </p>
+          </div>
+          {#if selectedSyncLogbook}
+            <span class="callsign">{selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}</span>
+          {/if}
+        </div>
+
+        <div class="card-body form-grid">
+          {#if logbooksList.length === 0}
+            <p class="muted">Create a logbook before triggering external sync jobs.</p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Credential scope</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each EXTERNAL_SYNC_PROVIDERS as svc (svc.value)}
+                    <tr>
+                      <td>
+                        <strong>{svc.label}</strong>
+                        <span class="muted mono"> ({svc.value})</span>
+                      </td>
+                      <td class="muted">{svc.scope}</td>
+                      <td>
+                        <div class="inline-actions">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            disabled={syncingProviderAction !== ''}
+                            onclick={() => handleTriggerProviderSync(svc.value, 'upload')}
+                          >
+                            {syncingProviderAction === `${svc.value}:upload`
+                              ? 'Queuing upload...'
+                              : 'Upload'}
+                          </button>
+                          {#if svc.supportsDownload}
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              disabled={syncingProviderAction !== ''}
+                              onclick={() => handleTriggerProviderSync(svc.value, 'download')}
+                            >
+                              {syncingProviderAction === `${svc.value}:download`
+                                ? 'Queuing download...'
+                                : 'Download'}
+                            </button>
+                          {/if}
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
           {/if}
         </div>
       </section>

@@ -1,5 +1,5 @@
 <script>
-  import { api } from '../lib/api.js';
+  import { api, ApiError } from '../lib/api.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
@@ -247,6 +247,8 @@
   let rstRcvd = $state(defaultRst('FT8', '', ''));
 
   let stationLocationId = $state('');
+  let operatorName = $state('');
+  let qth = $state('');
   let grid = $state('');
   let country = $state('');
   let dxcc = $state('');
@@ -264,6 +266,12 @@
   let submitSuccess = $state('');
   let sessionLogged = $state([]);
   let liveActivity = $state(null);
+
+  // Live callbook lookup state
+  let autoLookup = $state(false);
+  let callbookLoading = $state(false);
+  let callbookError = $state('');
+  let liveCallbook = $state(null);
 
   let availableSubmodes = $derived.by(() => {
     const entry = MODES.find((m) => m.mode === mode);
@@ -316,7 +324,13 @@
       effectiveStationCallsign.toUpperCase() !== effectiveOperator.toUpperCase()
   );
 
-  let callbookPreview = $derived(lookupDemoCallbook(call));
+  let callbookPreview = $derived.by(() => {
+    const clean = call.trim().toUpperCase();
+    if (liveCallbook && liveCallbook.query === clean) {
+      return liveCallbook;
+    }
+    return lookupDemoCallbook(call);
+  });
 
   let activityForCall = $derived.by(() => {
     const clean = call.trim().toUpperCase();
@@ -386,21 +400,92 @@
     }
   });
 
+  $effect(() => {
+    const clean = call.trim().toUpperCase();
+    if (clean.length < 3) {
+      liveCallbook = null;
+      callbookError = '';
+      return;
+    }
+    if (!autoLookup) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      lookupCallbook(clean, { populate: true, signal: controller.signal });
+    }, 500);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  });
+
   function handleCallInput(event) {
     call = event.currentTarget.value.toUpperCase().replace(/\s+/g, '');
+    if (liveCallbook && liveCallbook.query !== call.trim().toUpperCase()) {
+      liveCallbook = null;
+      callbookError = '';
+    }
     if (fieldErrors.call) {
       fieldErrors = { ...fieldErrors, call: '' };
     }
   }
 
-  function applyCallbookLookup() {
-    const info = lookupDemoCallbook(call);
+  function applyCallbookFields(info) {
     if (!info) return;
-    if (info.grid && !grid) grid = info.grid;
-    if (info.country && !country && info.dxcc) country = info.country;
-    if (info.dxcc && !dxcc) dxcc = String(info.dxcc);
-    if (info.state && !stateCode) stateCode = info.state;
-    if (info.iota && !iota) iota = info.iota;
+    if (info.name && !operatorName.trim()) operatorName = info.name;
+    if (info.qth && !qth.trim()) qth = info.qth;
+    if (info.grid && !grid.trim()) grid = info.grid;
+    if (info.state && !stateCode.trim()) stateCode = info.state;
+    if (info.country && !country.trim()) country = info.country;
+    if (info.dxcc && !String(dxcc).trim()) dxcc = String(info.dxcc);
+    if (info.iota && !iota.trim()) iota = info.iota;
+  }
+
+  async function lookupCallbook(rawCall = call, { populate = true, signal = undefined } = {}) {
+    const clean = String(rawCall || '').trim().toUpperCase();
+    if (clean.length < 3) return;
+
+    callbookLoading = true;
+    callbookError = '';
+    try {
+      const data = await api.get(`/callbook/${encodeURIComponent(clean)}`, { signal });
+      if (signal?.aborted) return;
+      const fallback = lookupDemoCallbook(clean);
+      const record = {
+        query: clean,
+        callsign: data?.callsign || clean,
+        name: data?.name || '',
+        qth: data?.qth || '',
+        grid: data?.grid || '',
+        state: data?.state || '',
+        county: data?.county || '',
+        country: data?.country || '',
+        country_code: data?.country_code || fallback?.country_code || '',
+        dxcc: Number(data?.dxcc) || 0,
+        cq_zone: Number(data?.cq_zone) || 0,
+        itu_zone: Number(data?.itu_zone) || 0,
+        qsl_info: data?.qsl_info || '',
+        source: data?.source || 'callbook'
+      };
+      liveCallbook = record;
+      if (populate) {
+        applyCallbookFields(record);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      liveCallbook = null;
+      if (err instanceof ApiError && err.status === 404) {
+        callbookError = `No callbook record found for ${clean}.`;
+      } else {
+        callbookError =
+          err instanceof Error ? err.message : 'Callbook lookup failed. Try again.';
+      }
+    } finally {
+      if (!signal?.aborted) {
+        callbookLoading = false;
+      }
+    }
   }
 
   function handleBandChange(event) {
@@ -534,6 +619,8 @@
       submode,
       rst_sent: rstSent.trim() || defaultRst(mode, submode, propMode),
       rst_rcvd: rstRcvd.trim() || defaultRst(mode, submode, propMode),
+      name: operatorName.trim(),
+      qth: qth.trim(),
       grid: grid.trim().toUpperCase(),
       country: country.trim() || preview?.country || '',
       country_code: preview?.country_code || '',
@@ -573,6 +660,8 @@
         submitSuccess = `Logged ${saved.call} on ${saved.band} ${saved.submode || saved.mode} (${formatHzToMHz(saved.freq_hz)} MHz).`;
       }
       call = '';
+      operatorName = '';
+      qth = '';
       grid = '';
       country = '';
       dxcc = '';
@@ -583,6 +672,8 @@
       wwffRef = '';
       comment = '';
       notes = '';
+      liveCallbook = null;
+      callbookError = '';
       syncDefaultRst(mode, submode, propMode);
       fieldErrors = {};
     } catch (err) {
@@ -604,6 +695,8 @@
     satName = '';
     satMode = 'FM';
     syncDefaultRst('FT8', '', '');
+    operatorName = '';
+    qth = '';
     grid = '';
     country = '';
     dxcc = '';
@@ -614,6 +707,8 @@
     wwffRef = '';
     comment = '';
     notes = '';
+    liveCallbook = null;
+    callbookError = '';
     fieldErrors = {};
     submitError = '';
     submitSuccess = '';
@@ -689,10 +784,10 @@
             <button
               type="button"
               class="btn"
-              onclick={applyCallbookLookup}
-              disabled={call.trim().length < 3}
+              onclick={() => lookupCallbook(call, { populate: true })}
+              disabled={call.trim().length < 3 || callbookLoading}
             >
-              Fill lookup
+              {callbookLoading ? 'Looking up...' : 'Lookup callsign'}
             </button>
           </div>
           {#if fieldErrors.call}
@@ -920,6 +1015,32 @@
         <legend>Contact QTH and award references</legend>
         <div class="form-row">
           <div class="field">
+            <label for="qso-name">Operator name</label>
+            <input
+              id="qso-name"
+              name="name"
+              type="text"
+              class="input"
+              placeholder="Operator name"
+              bind:value={operatorName}
+            />
+          </div>
+
+          <div class="field">
+            <label for="qso-qth">QTH</label>
+            <input
+              id="qso-qth"
+              name="qth"
+              type="text"
+              class="input"
+              placeholder="City or town"
+              bind:value={qth}
+            />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
             <label for="qso-grid">Grid square</label>
             <input
               id="qso-grid"
@@ -1063,9 +1184,19 @@
           <h2 id="callbook-heading" class="card-title">Callbook preview</h2>
           <p class="card-subtitle">Entity and QSL activity for the entered callsign.</p>
         </div>
+        <label class="auto-lookup-toggle">
+          <input type="checkbox" bind:checked={autoLookup} />
+          <span>Auto-lookup</span>
+        </label>
       </div>
 
       <div class="card-body">
+        {#if callbookError}
+          <div class="alert alert-warning callbook-alert" role="status">
+            <p>{callbookError}</p>
+          </div>
+        {/if}
+
         {#if !callbookPreview}
           <StateBox
             state="empty"
@@ -1077,7 +1208,7 @@
             <div class="callbook-head">
               <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
               <span class="callsign callbook-call">{call.trim().toUpperCase()}</span>
-              <span class="muted">{callbookPreview.country}</span>
+              <span class="muted">{callbookPreview.country || '--'}</span>
             </div>
 
             <div class="activity-row">
@@ -1096,8 +1227,16 @@
             <dl class="meta-kv">
               <div>
                 <dt>Operator name</dt>
-                <dd>{callbookPreview.name}</dd>
+                <dd>{callbookPreview.name || '--'}</dd>
               </div>
+              {#if callbookPreview.qth || callbookPreview.state}
+                <div>
+                  <dt>QTH</dt>
+                  <dd>
+                    {[callbookPreview.qth, callbookPreview.state].filter(Boolean).join(', ')}
+                  </dd>
+                </div>
+              {/if}
               <div>
                 <dt>Grid</dt>
                 <dd class="mono">{callbookPreview.grid || '--'}</dd>
@@ -1108,9 +1247,15 @@
                   {callbookPreview.dxcc || '--'} / {callbookPreview.cq_zone || '--'} / {callbookPreview.itu_zone || '--'}
                 </dd>
               </div>
+              {#if callbookPreview.qsl_info}
+                <div>
+                  <dt>QSL info</dt>
+                  <dd>{callbookPreview.qsl_info}</dd>
+                </div>
+              {/if}
               <div>
                 <dt>Source</dt>
-                <dd>{callbookPreview.source}</dd>
+                <dd>{callbookLoading ? 'Looking up...' : callbookPreview.source}</dd>
               </div>
             </dl>
           </div>
@@ -1264,6 +1409,25 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+
+  .auto-lookup-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .auto-lookup-toggle input {
+    accent-color: var(--accent);
+  }
+
+  .callbook-alert {
+    margin-bottom: var(--space-3);
   }
 
   .callbook-head {

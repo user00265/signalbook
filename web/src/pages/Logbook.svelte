@@ -65,7 +65,13 @@
   let qslActiveTab = $state('paper');
   let qslSaving = $state(false);
   let qslModalError = $state('');
-  let qslCardPreviews = $state({}); // { paper: { url, name }, eqsl: { url, name } }
+  let qslImages = $state([]);
+  let qslImagesLoading = $state(false);
+  let qslImageUploading = $state(false);
+  let qslImageSide = $state('front');
+  let qslFetchingEqsl = $state(false);
+  let qslDeletingImageId = $state('');
+  let qslImageNotice = $state('');
 
   // Edit Modal state
   let editDialogEl = $state(null);
@@ -98,14 +104,6 @@
     const controller = new AbortController();
     loadQsos(lbId, { search, band, mode, qsl_confirmed: qslConfirmed }, { append: false, signal: controller.signal });
     return () => controller.abort();
-  });
-
-  $effect(() => {
-    return () => {
-      for (const entry of Object.values(qslCardPreviews)) {
-        if (entry?.url) URL.revokeObjectURL(entry.url);
-      }
-    };
   });
 
   async function loadQsos(logbookId, params = {}, { append = false, signal = undefined } = {}) {
@@ -352,8 +350,14 @@
     qslDraft = normalizeQslSet(qso);
     qslActiveTab = 'paper';
     qslModalError = '';
+    qslImageNotice = '';
+    qslImageSide = 'front';
+    qslImages = [];
     if (qslDialogEl && !qslDialogEl.open) {
       qslDialogEl.showModal();
+    }
+    if (activeLogbook?.id && qso?.id) {
+      loadQslImages(activeLogbook.id, qso.id);
     }
   }
 
@@ -364,6 +368,8 @@
     qslTarget = null;
     qslDraft = null;
     qslModalError = '';
+    qslImageNotice = '';
+    qslImages = [];
   }
 
   function handleQslBackdropClick(event) {
@@ -372,26 +378,113 @@
     }
   }
 
-  function handleCardImageSelect(tabKey, event) {
-    const file = event.currentTarget.files?.[0];
-    if (!file) return;
-    if (qslCardPreviews[tabKey]?.url) {
-      URL.revokeObjectURL(qslCardPreviews[tabKey].url);
+  function imagesForTab(tabKey) {
+    if (tabKey === 'eqsl') {
+      return qslImages.filter((img) => String(img.source || '').toLowerCase() === 'eqsl');
     }
-    const url = URL.createObjectURL(file);
-    qslCardPreviews = {
-      ...qslCardPreviews,
-      [tabKey]: { url, name: file.name, sizeKb: Math.max(1, Math.round(file.size / 1024)) }
-    };
+    return qslImages.filter((img) => String(img.source || '').toLowerCase() !== 'eqsl');
   }
 
-  function removeCardImage(tabKey) {
-    if (qslCardPreviews[tabKey]?.url) {
-      URL.revokeObjectURL(qslCardPreviews[tabKey].url);
+  function qslImageUrl(img) {
+    if (!activeLogbook?.id || !qslTarget?.id || !img?.id) return '';
+    return `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qslTarget.id)}/qsl-images/${encodeURIComponent(img.id)}`;
+  }
+
+  async function loadQslImages(logbookId, qsoId) {
+    if (!logbookId || !qsoId) return;
+    qslImagesLoading = true;
+    try {
+      const res = await api.get(
+        `/logbooks/${encodeURIComponent(logbookId)}/qsos/${encodeURIComponent(qsoId)}/qsl-images`
+      );
+      if (qslTarget?.id === qsoId) {
+        qslImages = Array.isArray(res?.images) ? res.images : [];
+      }
+    } catch (err) {
+      if (qslTarget?.id === qsoId) {
+        qslModalError = err instanceof Error
+          ? err.message
+          : 'Could not load QSL card images. Try again.';
+      }
+    } finally {
+      qslImagesLoading = false;
     }
-    const next = { ...qslCardPreviews };
-    delete next[tabKey];
-    qslCardPreviews = next;
+  }
+
+  async function handleCardImageUpload(event) {
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
+    if (!file || !activeLogbook?.id || !qslTarget?.id) return;
+
+    qslImageUploading = true;
+    qslModalError = '';
+    qslImageNotice = '';
+
+    const form = new FormData();
+    form.append('file', file);
+    form.append('side', qslImageSide);
+
+    try {
+      const res = await api.post(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qslTarget.id)}/qsl-images`,
+        form
+      );
+      if (res?.image) {
+        qslImages = [...qslImages, res.image];
+      } else {
+        await loadQslImages(activeLogbook.id, qslTarget.id);
+      }
+      qslImageNotice = `Uploaded ${file.name} (${qslImageSide}).`;
+    } catch (err) {
+      qslModalError = err instanceof Error
+        ? err.message
+        : 'Could not upload QSL card image. Try again.';
+    } finally {
+      qslImageUploading = false;
+    }
+  }
+
+  async function handleFetchEqslImage() {
+    if (!activeLogbook?.id || !qslTarget?.id) return;
+    qslFetchingEqsl = true;
+    qslModalError = '';
+    qslImageNotice = '';
+
+    try {
+      const res = await api.post(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qslTarget.id)}/qsl-images/eqsl`
+      );
+      const jobSuffix = res?.job_id ? ` (job ${res.job_id})` : '';
+      qslImageNotice = `Queued eQSL card image download${jobSuffix}. Refresh in a moment to view it.`;
+    } catch (err) {
+      qslModalError = err instanceof Error
+        ? err.message
+        : 'Could not enqueue eQSL card image download. Try again.';
+    } finally {
+      qslFetchingEqsl = false;
+    }
+  }
+
+  async function handleDeleteQslImage(img) {
+    if (!activeLogbook?.id || !qslTarget?.id || !img?.id) return;
+    qslDeletingImageId = img.id;
+    qslModalError = '';
+    qslImageNotice = '';
+
+    try {
+      await api.delete(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qslTarget.id)}/qsl-images/${encodeURIComponent(img.id)}`
+      );
+      qslImages = qslImages.filter((item) => item.id !== img.id);
+      qslImageNotice = `Deleted QSL image ${img.filename || img.id}.`;
+    } catch (err) {
+      qslModalError = err instanceof Error
+        ? err.message
+        : 'Could not delete QSL image. Try again.';
+    } finally {
+      qslDeletingImageId = '';
+    }
   }
 
   async function saveQslChanges(event) {
@@ -795,6 +888,8 @@
     qslTarget = null;
     qslDraft = null;
     qslModalError = '';
+    qslImageNotice = '';
+    qslImages = [];
   }}
 >
   {#if qslTarget && qslDraft}
@@ -948,47 +1043,107 @@
               {/if}
 
               {#if tab.supportsImage}
+                {@const tabImages = imagesForTab(tab.key)}
                 <div class="qsl-image-box">
                   <div class="qsl-image-header">
                     <div>
-                      <h3 class="card-title">{tab.label} image</h3>
+                      <h3 class="card-title">{tab.label} images</h3>
                       <p class="field-hint">
                         {tab.key === 'paper'
-                          ? 'Upload a scan of the front or back of the paper QSL card.'
-                          : 'Attach or preview the electronic card image from eQSL.cc.'}
+                          ? 'Upload JPEG, PNG, GIF, or WebP scans of the front or back of the paper QSL card.'
+                          : 'Pull the electronic card image from eQSL.cc or refresh stored images.'}
                       </p>
                     </div>
-                    <label class="btn btn-sm file-trigger">
-                      <span>Choose image</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        class="sr-only"
-                        onchange={(e) => handleCardImageSelect(tab.key, e)}
-                      />
-                    </label>
-                  </div>
-
-                  {#if qslCardPreviews[tab.key]}
-                    <div class="qsl-image-preview">
-                      <img
-                        src={qslCardPreviews[tab.key].url}
-                        alt={`${tab.label} image for ${qslTarget.call}`}
-                      />
-                      <div class="qsl-image-meta">
-                        <span class="mono">{qslCardPreviews[tab.key].name} ({qslCardPreviews[tab.key].sizeKb} KB)</span>
+                    <div class="qsl-image-actions">
+                      {#if tab.key === 'paper'}
+                        <select
+                          class="select select-compact"
+                          aria-label="QSL card side"
+                          bind:value={qslImageSide}
+                          disabled={qslImageUploading}
+                        >
+                          <option value="front">Front</option>
+                          <option value="back">Back</option>
+                        </select>
+                        <label class="btn btn-sm file-trigger" class:is-disabled={qslImageUploading}>
+                          <span>{qslImageUploading ? 'Uploading...' : 'Upload image'}</span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/gif,image/webp"
+                            class="sr-only"
+                            disabled={qslImageUploading}
+                            onchange={handleCardImageUpload}
+                          />
+                        </label>
+                      {:else}
                         <button
                           type="button"
                           class="btn btn-sm"
-                          onclick={() => removeCardImage(tab.key)}
+                          disabled={qslFetchingEqsl}
+                          onclick={handleFetchEqslImage}
                         >
-                          Remove image
+                          {qslFetchingEqsl ? 'Queuing...' : 'Pull from eQSL'}
                         </button>
-                      </div>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={qslImagesLoading}
+                          onclick={() => loadQslImages(activeLogbook?.id, qslTarget?.id)}
+                        >
+                          {qslImagesLoading ? 'Refreshing...' : 'Refresh'}
+                        </button>
+                      {/if}
+                    </div>
+                  </div>
+
+                  {#if qslImageNotice}
+                    <div class="alert alert-info" role="status">
+                      <p>{qslImageNotice}</p>
+                    </div>
+                  {/if}
+
+                  {#if qslImagesLoading && tabImages.length === 0}
+                    <div class="qsl-image-empty">
+                      <span>Loading QSL images...</span>
+                    </div>
+                  {:else if tabImages.length > 0}
+                    <div class="qsl-image-grid">
+                      {#each tabImages as img (img.id)}
+                        <div class="qsl-image-preview">
+                          <img
+                            src={qslImageUrl(img)}
+                            alt={`${tab.label} ${img.side || 'front'} image for ${qslTarget.call}`}
+                            loading="lazy"
+                          />
+                          <div class="qsl-image-meta">
+                            <span class="mono">
+                              {img.filename || img.id}
+                              {#if img.side}
+                                ({img.side})
+                              {/if}
+                              {#if img.size}
+                                {Math.max(1, Math.round(img.size / 1024))} KB
+                              {/if}
+                            </span>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              disabled={qslDeletingImageId === img.id}
+                              onclick={() => handleDeleteQslImage(img)}
+                            >
+                              {qslDeletingImageId === img.id ? 'Deleting...' : 'Delete'}
+                            </button>
+                          </div>
+                        </div>
+                      {/each}
                     </div>
                   {:else}
                     <div class="qsl-image-empty">
-                      <span>No card image attached yet.</span>
+                      <span>
+                        {tab.key === 'paper'
+                          ? 'No paper QSL card images uploaded yet.'
+                          : 'No eQSL card image fetched yet.'}
+                      </span>
                     </div>
                   {/if}
                 </div>
@@ -1302,6 +1457,31 @@
   .file-trigger {
     position: relative;
     cursor: pointer;
+  }
+
+  .file-trigger.is-disabled {
+    opacity: 0.6;
+    pointer-events: none;
+  }
+
+  .qsl-image-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .select-compact {
+    width: auto;
+    min-height: 30px;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  .qsl-image-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--space-3);
   }
 
   .qsl-image-preview {
