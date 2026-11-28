@@ -86,35 +86,60 @@
   let showReapplyConfirm = $state(false);
   let reapplyConfirmed = $state(false);
 
-  // Sync Providers (Account-scoped) state
-  let lotwDownloadEnabled = $state(true);
-  let lotwUsername = $state('KF0ACN');
-  let lotwPassword = $state('');
-  let clublogEmail = $state('kf0acn@example.org');
-  let clublogCallsign = $state('KF0ACN');
-  let clublogPassword = $state('');
-  let eqslUsername = $state('KF0ACN');
-  let eqslPassword = $state('');
-  let eqslPullCards = $state(true);
-  let callbookProvider = $state('qrz'); // 'qrz' | 'hamqth'
-  let callbookUsername = $state('KF0ACN');
-  let callbookPassword = $state('');
-  let callookFallback = $state(true);
+  const PROVIDER_OPTIONS = [
+    { value: 'lotw', label: 'ARRL LoTW' },
+    { value: 'clublog', label: 'ClubLog' },
+    { value: 'eqsl', label: 'eQSL.cc' },
+    { value: 'qrz', label: 'QRZ.com' },
+    { value: 'hamqth', label: 'HamQTH' },
+    { value: 'hrdlog', label: 'HRDlog' },
+    { value: 'dxqso', label: 'DxQSO' },
+    { value: 'potacat', label: 'POTACAT' },
+    { value: 'dcl', label: 'DARC DCL' },
+    { value: 'webadif', label: 'WebADIF / QO-100' }
+  ];
+
+  // Sync Providers & LoTW state
+  let providersLoading = $state(false);
+  let providersLoaded = $state(false);
+  let providerAccounts = $state([]);
+  let newProviderType = $state('lotw');
+  let newProviderLabel = $state('');
+  let newProviderUsername = $state('');
+  let newProviderSecret = $state('');
+  let deletingAccountId = $state('');
+
+  // LoTW Logbook Sync state
+  let syncLogbookId = $state('');
+  let linkAccountId = $state('');
+  let syncingLoTWAction = $state(''); // 'upload' | 'download' | 'link' | ''
 
   // LoTW Certificate Lifecycle (Callsign-scoped) state
-  let p12FileName = $state('');
+  let lotwCerts = $state([]);
+  let lotwRenewalWarning = $state('');
+  let p12File = $state(null);
   let p12Passphrase = $state('');
-  let tq6FileName = $state('');
-  let showRenewalConfirm = $state(false);
+  let p12InputEl = $state(null);
+  let tq6File = $state(null);
+  let tq6InputEl = $state(null);
+  let renewingCertId = $state('');
+  let renewalEmail = $state('');
   let renewalAcknowledged = $state(false);
+  let deletingCertId = $state('');
 
-  const certExpiryDate = '2027-04-15T23:59:59Z';
-  let certDaysRemaining = $derived.by(() => {
-    const diffMs = new Date(certExpiryDate).getTime() - Date.now();
-    return Math.max(0, Math.ceil(diffMs / 86400000));
-  });
-  let certVariant = $derived(
-    certDaysRemaining <= 30 ? 'alert' : certDaysRemaining <= 90 ? 'worked' : 'confirmed'
+  let selectedSyncLogbook = $derived(
+    logbooksList.find((lb) => String(lb.id) === String(syncLogbookId)) ||
+      activeLogbook ||
+      logbooksList[0] ||
+      null
+  );
+
+  let lotwProviderAccounts = $derived(
+    providerAccounts.filter((acct) => String(acct.provider).toLowerCase() === 'lotw')
+  );
+
+  let renewingCert = $derived(
+    lotwCerts.find((c) => String(c.id) === String(renewingCertId)) || null
   );
 
   let selectedLocationsLogbook = $derived(
@@ -161,6 +186,12 @@
       ) {
         locationsLogbookId = String(activeLogbook?.id || logbooksList[0].id);
       }
+      if (
+        logbooksList.length > 0 &&
+        !logbooksList.some((lb) => String(lb.id) === String(syncLogbookId))
+      ) {
+        syncLogbookId = String(activeLogbook?.id || logbooksList[0].id);
+      }
     }
     const locs = Array.isArray(bootstrap.locations)
       ? bootstrap.locations
@@ -184,6 +215,23 @@
   $effect(() => {
     if (activeTab === 'api-keys' && !apiKeysLoaded && !apiKeysLoading) {
       loadApiKeys();
+    }
+  });
+
+  $effect(() => {
+    if (activeTab === 'providers' && !providersLoaded && !providersLoading) {
+      loadProvidersAndCerts();
+    }
+  });
+
+  $effect(() => {
+    if (
+      lotwProviderAccounts.length > 0 &&
+      !lotwProviderAccounts.some((acct) => String(acct.id) === String(linkAccountId))
+    ) {
+      linkAccountId = String(lotwProviderAccounts[0].id);
+    } else if (lotwProviderAccounts.length === 0) {
+      linkAccountId = '';
     }
   });
 
@@ -253,21 +301,6 @@
   async function refreshParent() {
     if (typeof onRefresh === 'function') {
       await onRefresh();
-    }
-  }
-
-  async function saveDemoSettings(section, payload, onSuccess) {
-    clearFeedback();
-    savingSection = section;
-    try {
-      const res = await api.post(`/demo/settings/${encodeURIComponent(section)}`, payload);
-      sectionMessage = res?.message || 'Settings saved.';
-      if (onSuccess) onSuccess(res);
-    } catch (err) {
-      sectionError =
-        err instanceof ApiError ? err.message : 'Could not save settings. Try again.';
-    } finally {
-      savingSection = '';
     }
   }
 
@@ -563,76 +596,326 @@
     }
   }
 
-  async function handleSaveProviders(event) {
+  function providerLabel(code) {
+    const key = String(code || '').toLowerCase();
+    const match = PROVIDER_OPTIONS.find((opt) => opt.value === key);
+    return match ? match.label : code || 'Unknown';
+  }
+
+  function certBadge(cert) {
+    if (cert.expired) {
+      return { variant: 'alert', label: 'Expired' };
+    }
+    if (cert.expiring_soon) {
+      return { variant: 'worked', label: `Expires in ${cert.days_until_expiry}d` };
+    }
+    return { variant: 'confirmed', label: `${cert.days_until_expiry} days left` };
+  }
+
+  async function loadProvidersAndCerts() {
+    providersLoading = true;
+    try {
+      const [accountsRes, certsRes] = await Promise.all([
+        api.get('/provider-accounts'),
+        api.get('/lotw/certs')
+      ]);
+      providerAccounts = Array.isArray(accountsRes?.accounts) ? accountsRes.accounts : [];
+      lotwCerts = Array.isArray(certsRes?.certs) ? certsRes.certs : [];
+      lotwRenewalWarning =
+        typeof certsRes?.renewal_warning === 'string' ? certsRes.renewal_warning : '';
+      providersLoaded = true;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not load sync providers and LoTW certificates. Try again.';
+    } finally {
+      providersLoading = false;
+    }
+  }
+
+  async function handleCreateProviderAccount(event) {
     event.preventDefault();
-    await saveDemoSettings('providers', {
-      lotw_download: {
-        enabled: lotwDownloadEnabled,
-        username: lotwUsername.trim(),
-        password_updated: Boolean(lotwPassword)
-      },
-      clublog: {
-        email: clublogEmail.trim(),
-        callsign: clublogCallsign.trim().toUpperCase(),
-        password_updated: Boolean(clublogPassword)
-      },
-      eqsl: {
-        username: eqslUsername.trim(),
-        pull_card_images: eqslPullCards,
-        password_updated: Boolean(eqslPassword)
-      },
-      callbook: {
-        provider: callbookProvider,
-        username: callbookUsername.trim(),
-        password_updated: Boolean(callbookPassword),
-        callook_fallback: callookFallback
+    clearFeedback();
+
+    const provider = newProviderType.trim().toLowerCase();
+    const label = newProviderLabel.trim();
+    const acctUsername = newProviderUsername.trim();
+    const secret = newProviderSecret;
+
+    if (!provider) {
+      sectionError = 'Choose a sync provider.';
+      return;
+    }
+    if (!acctUsername && !secret) {
+      sectionError = 'Enter a username or credential secret for the provider account.';
+      return;
+    }
+
+    savingSection = 'providers';
+    try {
+      const res = await api.post('/provider-accounts', {
+        owner_type: 'user',
+        provider,
+        label,
+        username: acctUsername,
+        secret
+      });
+      if (res?.account) {
+        providerAccounts = [...providerAccounts, res.account];
+      } else {
+        await loadProvidersAndCerts();
       }
-    });
+      newProviderLabel = '';
+      newProviderUsername = '';
+      newProviderSecret = '';
+      sectionMessage = `Saved ${providerLabel(provider)} account.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not save provider account. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteProviderAccount(account) {
+    clearFeedback();
+    deletingAccountId = account.id;
+    try {
+      await api.delete(`/provider-accounts/${encodeURIComponent(account.id)}`);
+      providerAccounts = providerAccounts.filter((item) => item.id !== account.id);
+      sectionMessage = `Deleted provider account "${account.label || providerLabel(account.provider)}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not delete provider account. Try again.';
+    } finally {
+      deletingAccountId = '';
+    }
+  }
+
+  async function handleLinkLoTWAccount(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lbId = selectedSyncLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook first.';
+      return;
+    }
+    if (!linkAccountId) {
+      sectionError = 'Add and select a LoTW provider account before linking.';
+      return;
+    }
+
+    syncingLoTWAction = 'link';
+    try {
+      await api.post(`/logbooks/${encodeURIComponent(lbId)}/providers`, {
+        provider: 'lotw',
+        provider_account_id: linkAccountId,
+        upload_enabled: true,
+        download_enabled: true
+      });
+      sectionMessage = `Linked LoTW account to "${selectedSyncLogbook.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not link LoTW account. Try again.';
+    } finally {
+      syncingLoTWAction = '';
+    }
+  }
+
+  async function handleTriggerLoTWUpload() {
+    clearFeedback();
+    const lbId = selectedSyncLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook before triggering a LoTW upload.';
+      return;
+    }
+
+    syncingLoTWAction = 'upload';
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(lbId)}/lotw/upload`);
+      const jobId = res?.job_id ? ` (job ${res.job_id})` : '';
+      sectionMessage = `LoTW upload queued for "${selectedSyncLogbook.name}"${jobId}.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not enqueue LoTW upload. Try again.';
+    } finally {
+      syncingLoTWAction = '';
+    }
+  }
+
+  async function handleTriggerLoTWDownload() {
+    clearFeedback();
+    const lbId = selectedSyncLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook before downloading LoTW confirmations.';
+      return;
+    }
+
+    syncingLoTWAction = 'download';
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(lbId)}/lotw/download`);
+      const jobId = res?.job_id ? ` (job ${res.job_id})` : '';
+      sectionMessage = `LoTW confirmation download queued for "${selectedSyncLogbook.name}"${jobId}.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not enqueue LoTW confirmation download. Try again.';
+    } finally {
+      syncingLoTWAction = '';
+    }
   }
 
   async function handleUploadP12(event) {
     event.preventDefault();
-    if (!p12FileName) {
+    clearFeedback();
+    if (!p12File) {
       sectionError = 'Choose a .p12 callsign certificate exported from TQSL.';
       return;
     }
-    await saveDemoSettings('lotw-cert', {
-      action: 'upload_p12',
-      callsign: activeCallsign,
-      filename: p12FileName,
-      has_passphrase: Boolean(p12Passphrase)
-    });
+
+    const form = new FormData();
+    form.append('file', p12File);
+    if (p12Passphrase) {
+      form.append('password', p12Passphrase);
+    }
+
+    savingSection = 'lotw-p12';
+    try {
+      const res = await api.post('/lotw/certs/p12', form);
+      const imported = res?.cert;
+      if (imported) {
+        lotwCerts = [imported, ...lotwCerts.filter((c) => c.id !== imported.id)];
+      } else {
+        await loadProvidersAndCerts();
+      }
+      p12File = null;
+      p12Passphrase = '';
+      if (p12InputEl) {
+        p12InputEl.value = '';
+      }
+      sectionMessage = imported?.callsign
+        ? `Imported LoTW certificate for ${imported.callsign}.`
+        : 'Imported LoTW .p12 certificate.';
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not import .p12 certificate. Try again.';
+    } finally {
+      savingSection = '';
+    }
   }
 
   async function handleUploadTq6(event) {
     event.preventDefault();
-    if (!tq6FileName) {
+    clearFeedback();
+    if (!tq6File) {
       sectionError = 'Choose the .tq6 file received from ARRL.';
       return;
     }
-    await saveDemoSettings('lotw-cert', {
-      action: 'upload_tq6',
-      callsign: activeCallsign,
-      filename: tq6FileName
-    });
+
+    const form = new FormData();
+    form.append('file', tq6File);
+
+    savingSection = 'lotw-tq6';
+    try {
+      const res = await api.post('/lotw/certs/tq6', form);
+      const paired = res?.cert;
+      if (paired) {
+        lotwCerts = [paired, ...lotwCerts.filter((c) => c.id !== paired.id)];
+      } else {
+        await loadProvidersAndCerts();
+      }
+      tq6File = null;
+      if (tq6InputEl) {
+        tq6InputEl.value = '';
+      }
+      sectionMessage = paired?.callsign
+        ? `Paired renewed LoTW certificate for ${paired.callsign}.`
+        : 'Paired LoTW .tq6 certificate.';
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not pair .tq6 certificate. Try again.';
+    } finally {
+      savingSection = '';
+    }
   }
 
-  async function handleRequestRenewal() {
-    if (!renewalAcknowledged) {
-      sectionError = 'Acknowledge that requesting a renewal immediately invalidates your current certificate.';
+  function startRenewalConfirm(cert) {
+    clearFeedback();
+    renewingCertId = String(cert.id);
+    renewalAcknowledged = false;
+    if (!renewalEmail) {
+      renewalEmail = email || '';
+    }
+  }
+
+  function cancelRenewalConfirm() {
+    renewingCertId = '';
+    renewalAcknowledged = false;
+  }
+
+  async function handleRequestRenewal(event) {
+    event?.preventDefault();
+    clearFeedback();
+    if (!renewingCert) {
+      sectionError = 'Select a certificate to renew.';
       return;
     }
-    await saveDemoSettings(
-      'lotw-cert',
-      {
-        action: 'request_renewal_tq5',
-        callsign: activeCallsign
-      },
-      () => {
-        showRenewalConfirm = false;
+    const cleanedEmail = renewalEmail.trim();
+    if (!cleanedEmail) {
+      sectionError = 'Enter the email address where ARRL should send the renewed .tq6 file.';
+      return;
+    }
+    if (!renewalAcknowledged) {
+      sectionError =
+        'Acknowledge that requesting a renewal immediately invalidates your current certificate.';
+      return;
+    }
+
+    savingSection = 'lotw-renew';
+    try {
+      await api.post(`/lotw/certs/${encodeURIComponent(renewingCert.id)}/renew`, {
+        confirm_invalidate: true,
+        email: cleanedEmail
+      });
+      const call = renewingCert.callsign;
+      renewingCertId = '';
+      renewalAcknowledged = false;
+      sectionMessage = `Submitted LoTW renewal request (.tq5) for ${call}. Upload the .tq6 response once ARRL emails it.`;
+      await loadProvidersAndCerts();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not submit renewal request. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteLoTWCert(cert) {
+    clearFeedback();
+    deletingCertId = cert.id;
+    try {
+      await api.delete(`/lotw/certs/${encodeURIComponent(cert.id)}`);
+      lotwCerts = lotwCerts.filter((item) => item.id !== cert.id);
+      if (String(renewingCertId) === String(cert.id)) {
+        renewingCertId = '';
         renewalAcknowledged = false;
       }
-    );
+      sectionMessage = `Deleted LoTW certificate for ${cert.callsign}.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not delete LoTW certificate. Try again.';
+    } finally {
+      deletingCertId = '';
+    }
+  }
+
+  function formatDateOnly(iso) {
+    if (!iso) return 'None';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toISOString().slice(0, 10);
   }
 
   function formatIsoDate(iso) {
@@ -1370,174 +1653,327 @@
           <div>
             <h2 class="card-title">Account-scoped sync providers</h2>
             <p class="card-subtitle">
-              Stored in encrypted provider accounts and linked explicitly to each logbook.
+              Credentials are encrypted at rest and linked explicitly to each logbook.
             </p>
           </div>
           <StatusBadge variant="confirmed" label="Encrypted at rest" />
         </div>
 
-        <form class="card-body form-grid" onsubmit={handleSaveProviders} novalidate>
-          <div class="provider-block">
-            <div class="provider-head">
-              <h3>LoTW confirmation download</h3>
-              <label class="checkbox-row">
-                <input type="checkbox" bind:checked={lotwDownloadEnabled} />
-                <span>Enable confirmation downloads</span>
-              </label>
+        <div class="card-body form-grid">
+          {#if providersLoading}
+            <p class="muted">Loading provider accounts...</p>
+          {:else if providerAccounts.length === 0}
+            <p class="muted">No provider accounts configured yet.</p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Label</th>
+                    <th>Username</th>
+                    <th>Secret</th>
+                    <th>Updated</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each providerAccounts as acct (acct.id)}
+                    <tr>
+                      <td>
+                        <strong>{providerLabel(acct.provider)}</strong>
+                        <span class="muted mono"> ({acct.provider})</span>
+                      </td>
+                      <td>{acct.label || providerLabel(acct.provider)}</td>
+                      <td class="mono">{acct.username || '-'}</td>
+                      <td>
+                        <StatusBadge
+                          variant={acct.has_secret ? 'confirmed' : 'unworked'}
+                          label={acct.has_secret ? 'Stored' : 'None'}
+                        />
+                      </td>
+                      <td class="mono">{formatIsoDate(acct.updated_at)}</td>
+                      <td>
+                        <button
+                          type="button"
+                          class="btn btn-danger btn-sm"
+                          disabled={deletingAccountId === acct.id}
+                          onclick={() => handleDeleteProviderAccount(acct)}
+                        >
+                          {deletingAccountId === acct.id ? 'Deleting...' : 'Delete'}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
             </div>
-            <p class="field-hint">
-              Independent from signing and uploading logs. Disable if you already pull LoTW confirmations through QRZ.com or HRDlog.
-            </p>
-            <div class="form-row">
-              <div class="field">
-                <label for="lotw-dl-user">LoTW username</label>
-                <input id="lotw-dl-user" type="text" class="input mono" bind:value={lotwUsername} disabled={!lotwDownloadEnabled} />
-              </div>
-              <div class="field">
-                <label for="lotw-dl-pass">LoTW password</label>
-                <input
-                  id="lotw-dl-pass"
-                  type="password"
-                  class="input"
-                  bind:value={lotwPassword}
-                  placeholder="Leave blank to keep stored password"
-                  disabled={!lotwDownloadEnabled}
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-          </div>
+          {/if}
 
-          <div class="provider-block">
-            <h3>ClubLog</h3>
-            <p class="field-hint">
-              Uses per-provider rate limiting and automatic backoff on 429 or 5xx responses.
-            </p>
+          <form class="provider-block form-grid" onsubmit={handleCreateProviderAccount} novalidate>
+            <h3>Add provider account</h3>
             <div class="form-row">
               <div class="field">
-                <label for="clublog-email">ClubLog email</label>
-                <input id="clublog-email" type="email" class="input" bind:value={clublogEmail} />
-              </div>
-              <div class="field">
-                <label for="clublog-call">ClubLog callsign</label>
-                <input id="clublog-call" type="text" class="input mono" bind:value={clublogCallsign} />
-              </div>
-              <div class="field">
-                <label for="clublog-pass">Application password</label>
-                <input
-                  id="clublog-pass"
-                  type="password"
-                  class="input"
-                  bind:value={clublogPassword}
-                  placeholder="Leave blank to keep stored password"
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="provider-block">
-            <div class="provider-head">
-              <h3>eQSL.cc</h3>
-              <label class="checkbox-row">
-                <input type="checkbox" bind:checked={eqslPullCards} />
-                <span>Fetch QSL card images</span>
-              </label>
-            </div>
-            <div class="form-row">
-              <div class="field">
-                <label for="eqsl-user">eQSL username</label>
-                <input id="eqsl-user" type="text" class="input mono" bind:value={eqslUsername} />
-              </div>
-              <div class="field">
-                <label for="eqsl-pass">eQSL password</label>
-                <input
-                  id="eqsl-pass"
-                  type="password"
-                  class="input"
-                  bind:value={eqslPassword}
-                  placeholder="Leave blank to keep stored password"
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="provider-block">
-            <div class="provider-head">
-              <h3>Callbook XML lookup</h3>
-              <label class="checkbox-row">
-                <input type="checkbox" bind:checked={callookFallback} />
-                <span>Use Callook.info as keyless US FCC fallback</span>
-              </label>
-            </div>
-            <div class="form-row">
-              <div class="field">
-                <label for="callbook-provider">Primary XML provider</label>
-                <select id="callbook-provider" class="select" bind:value={callbookProvider}>
-                  <option value="qrz">QRZ.com XML API</option>
-                  <option value="hamqth">HamQTH XML API</option>
+                <label for="provider-type">Provider</label>
+                <select id="provider-type" class="select" bind:value={newProviderType}>
+                  {#each PROVIDER_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
                 </select>
               </div>
               <div class="field">
-                <label for="callbook-user">Callbook username</label>
-                <input id="callbook-user" type="text" class="input mono" bind:value={callbookUsername} />
+                <label for="provider-label">Label (optional)</label>
+                <input
+                  id="provider-label"
+                  type="text"
+                  class="input"
+                  bind:value={newProviderLabel}
+                  placeholder="Personal LoTW download"
+                />
               </div>
               <div class="field">
-                <label for="callbook-pass">Callbook password</label>
+                <label for="provider-username">Username / email</label>
                 <input
-                  id="callbook-pass"
+                  id="provider-username"
+                  type="text"
+                  class="input mono"
+                  bind:value={newProviderUsername}
+                  placeholder={activeCallsign || 'KF0ACN'}
+                  autocomplete="off"
+                />
+              </div>
+              <div class="field">
+                <label for="provider-secret">Password / API secret</label>
+                <input
+                  id="provider-secret"
                   type="password"
                   class="input"
-                  bind:value={callbookPassword}
-                  placeholder="Leave blank to keep stored password"
+                  bind:value={newProviderSecret}
+                  placeholder="Encrypted at rest"
                   autocomplete="off"
                 />
               </div>
             </div>
-          </div>
-
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary" disabled={savingSection === 'providers'}>
-              {savingSection === 'providers' ? 'Saving...' : 'Save provider accounts'}
-            </button>
-          </div>
-        </form>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary" disabled={savingSection === 'providers'}>
+                {savingSection === 'providers' ? 'Saving...' : 'Add provider account'}
+              </button>
+            </div>
+          </form>
+        </div>
       </section>
 
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Callsign-scoped LoTW certificate lifecycle</h2>
+            <h2 class="card-title">LoTW logbook sync</h2>
             <p class="card-subtitle">
-              Certificates attach to callsign <span class="callsign">{activeCallsign}</span> and serve every logbook under it. Signing and renewals run in pure Go with no TQSL binary required.
+              Upload signed QSOs or download QSL confirmations for a logbook. Uploads use callsign certificates below; downloads use a linked LoTW account.
+            </p>
+          </div>
+          {#if selectedSyncLogbook}
+            <span class="callsign">{selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}</span>
+          {/if}
+        </div>
+
+        <div class="card-body form-grid">
+          {#if logbooksList.length === 0}
+            <p class="muted">Create a logbook before triggering LoTW sync jobs.</p>
+          {:else}
+            <div class="form-row">
+              <div class="field">
+                <label for="lotw-sync-logbook">Logbook</label>
+                <select id="lotw-sync-logbook" class="select" bind:value={syncLogbookId}>
+                  {#each logbooksList as lb}
+                    <option value={String(lb.id)}>
+                      {lb.name} ({lb.callsign || lb.station_callsign})
+                    </option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+
+            <div class="inline-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={syncingLoTWAction !== ''}
+                onclick={handleTriggerLoTWUpload}
+              >
+                {syncingLoTWAction === 'upload' ? 'Queuing upload...' : 'Upload QSOs to LoTW'}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                disabled={syncingLoTWAction !== ''}
+                onclick={handleTriggerLoTWDownload}
+              >
+                {syncingLoTWAction === 'download'
+                  ? 'Queuing download...'
+                  : 'Download LoTW confirmations'}
+              </button>
+            </div>
+
+            {#if lotwProviderAccounts.length > 0}
+              <form class="provider-block form-grid" onsubmit={handleLinkLoTWAccount} novalidate>
+                <h3>Link LoTW download account to logbook</h3>
+                <div class="prior-row">
+                  <select
+                    id="lotw-link-account"
+                    class="select"
+                    aria-label="LoTW provider account"
+                    bind:value={linkAccountId}
+                  >
+                    {#each lotwProviderAccounts as acct (acct.id)}
+                      <option value={String(acct.id)}>
+                        {acct.label || 'ARRL LoTW'} ({acct.username || acct.id})
+                      </option>
+                    {/each}
+                  </select>
+                  <button type="submit" class="btn" disabled={syncingLoTWAction !== ''}>
+                    {syncingLoTWAction === 'link' ? 'Linking...' : 'Link to logbook'}
+                  </button>
+                </div>
+              </form>
+            {/if}
+          {/if}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Callsign-scoped LoTW certificates</h2>
+            <p class="card-subtitle">
+              Certificates attach by callsign and serve every logbook under it. Signing and renewals run in pure Go with no TQSL binary required.
             </p>
           </div>
           <StatusBadge
-            variant={certVariant}
-            label={`${certDaysRemaining} days remaining`}
+            variant={lotwCerts.length > 0 ? 'confirmed' : 'unworked'}
+            label={`${lotwCerts.length} ${lotwCerts.length === 1 ? 'certificate' : 'certificates'}`}
           />
         </div>
 
         <div class="card-body form-grid">
-          <div class="cert-summary">
-            <div>
-              <span class="muted">Active certificate callsign</span>
-              <div class="callsign">{activeCallsign}</div>
+          {#if providersLoading}
+            <p class="muted">Loading LoTW certificates...</p>
+          {:else if lotwCerts.length === 0}
+            <p class="muted">
+              No LoTW callsign certificates uploaded yet. Export a .p12 file from TQSL and upload it below.
+            </p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Callsign</th>
+                    <th>Serial</th>
+                    <th>Status</th>
+                    <th>QSO date range</th>
+                    <th>Expires (UTC)</th>
+                    <th>Last upload</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each lotwCerts as cert (cert.id)}
+                    {@const badge = certBadge(cert)}
+                    <tr>
+                      <td>
+                        <span class="callsign">{cert.callsign}</span>
+                        {#if cert.dxcc}
+                          <div class="muted mono">DXCC {cert.dxcc}</div>
+                        {/if}
+                      </td>
+                      <td class="mono">{cert.serial || '-'}</td>
+                      <td>
+                        <StatusBadge variant={badge.variant} label={badge.label} />
+                      </td>
+                      <td class="mono">
+                        {formatDateOnly(cert.qso_start_date)} to {cert.qso_end_date ? formatDateOnly(cert.qso_end_date) : formatDateOnly(cert.not_after)}
+                      </td>
+                      <td class="mono">{formatIsoDate(cert.not_after)}</td>
+                      <td>
+                        <div class="mono">{formatIsoDate(cert.last_upload_at)}</div>
+                        {#if cert.last_upload_status}
+                          <div class="muted">{cert.last_upload_status}</div>
+                        {/if}
+                      </td>
+                      <td>
+                        <div class="inline-actions">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            disabled={cert.expired || savingSection === 'lotw-renew'}
+                            title={cert.expired ? 'Expired certificates cannot be renewed' : 'Request certificate renewal'}
+                            onclick={() => startRenewalConfirm(cert)}
+                          >
+                            Renew (.tq5)
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-danger btn-sm"
+                            disabled={deletingCertId === cert.id}
+                            onclick={() => handleDeleteLoTWCert(cert)}
+                          >
+                            {deletingCertId === cert.id ? 'Deleting...' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
             </div>
-            <div>
-              <span class="muted">QSO date range</span>
-              <div class="mono">2021-06-01 to 2027-04-15</div>
-            </div>
-            <div>
-              <span class="muted">Expires (UTC)</span>
-              <div class="mono">2027-04-15 23:59:59 UTC</div>
-            </div>
-            <div>
-              <span class="muted">Pending renewal key</span>
-              <div>None</div>
-            </div>
-          </div>
+          {/if}
+
+          {#if renewingCert}
+            <form class="alert alert-error renewal-box" role="alert" onsubmit={handleRequestRenewal} novalidate>
+              <div class="form-grid" style="width: 100%;">
+                <strong>
+                  Confirm certificate renewal for <span class="callsign">{renewingCert.callsign}</span>
+                </strong>
+                <p class="renewal-warning-text">
+                  {lotwRenewalWarning || 'Requesting a renewal immediately invalidates your current certificate.'}
+                </p>
+                <div class="field">
+                  <label for="lotw-renewal-email">Email address for ARRL .tq6 delivery</label>
+                  <input
+                    id="lotw-renewal-email"
+                    type="email"
+                    class="input"
+                    bind:value={renewalEmail}
+                    placeholder="operator@example.org"
+                    required
+                  />
+                </div>
+                <label class="checkbox-row">
+                  <input type="checkbox" bind:checked={renewalAcknowledged} />
+                  <span>
+                    I understand that requesting a renewal immediately invalidates my current certificate.
+                  </span>
+                </label>
+                <div class="inline-actions">
+                  <button
+                    type="submit"
+                    class="btn btn-danger"
+                    disabled={!renewalAcknowledged || !renewalEmail.trim() || savingSection === 'lotw-renew'}
+                  >
+                    {savingSection === 'lotw-renew'
+                      ? 'Submitting renewal...'
+                      : 'Confirm renewal request (.tq5)'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    onclick={cancelRenewalConfirm}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </form>
+          {/if}
 
           <div class="cert-forms">
             <form class="provider-block form-grid" onsubmit={handleUploadP12} novalidate>
@@ -1549,8 +1985,9 @@
                   type="file"
                   class="input file-input"
                   accept=".p12,.pfx"
+                  bind:this={p12InputEl}
                   onchange={(e) => {
-                    p12FileName = e.currentTarget.files?.[0]?.name || '';
+                    p12File = e.currentTarget.files?.[0] || null;
                   }}
                 />
               </div>
@@ -1566,8 +2003,12 @@
                 />
               </div>
               <div class="inline-actions">
-                <button type="submit" class="btn" disabled={savingSection === 'lotw-cert'}>
-                  Upload .p12 certificate
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  disabled={!p12File || savingSection === 'lotw-p12'}
+                >
+                  {savingSection === 'lotw-p12' ? 'Uploading...' : 'Upload .p12 certificate'}
                 </button>
               </div>
             </form>
@@ -1584,79 +2025,22 @@
                   type="file"
                   class="input file-input"
                   accept=".tq6"
+                  bind:this={tq6InputEl}
                   onchange={(e) => {
-                    tq6FileName = e.currentTarget.files?.[0]?.name || '';
+                    tq6File = e.currentTarget.files?.[0] || null;
                   }}
                 />
               </div>
               <div class="inline-actions">
-                <button type="submit" class="btn" disabled={savingSection === 'lotw-cert'}>
-                  Upload .tq6 response
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  disabled={!tq6File || savingSection === 'lotw-tq6'}
+                >
+                  {savingSection === 'lotw-tq6' ? 'Pairing...' : 'Upload .tq6 response'}
                 </button>
               </div>
             </form>
-          </div>
-
-          <div class="provider-block">
-            <div class="provider-head">
-              <div>
-                <h3>Renew callsign certificate (.tq5)</h3>
-                <p class="field-hint">
-                  Generates a new private key (stored encrypted) and uploads a signed renewal request to ARRL.
-                </p>
-              </div>
-              {#if !showRenewalConfirm}
-                <button
-                  type="button"
-                  class="btn btn-danger"
-                  onclick={() => {
-                    showRenewalConfirm = true;
-                    renewalAcknowledged = false;
-                    clearFeedback();
-                  }}
-                >
-                  Request renewal (.tq5)
-                </button>
-              {/if}
-            </div>
-
-            {#if showRenewalConfirm}
-              <div class="alert alert-error renewal-box" role="alert">
-                <div class="form-grid">
-                  <strong>Warning: requesting a renewal immediately invalidates your current certificate</strong>
-                  <p>
-                    Once submitted, your existing LoTW certificate for <span class="callsign">{activeCallsign}</span>
-                    stops working immediately. You cannot sign or upload logs until ARRL emails your
-                    new <span class="mono">.tq6</span> file (usually within one business day) and you
-                    pair it above. An expired certificate cannot be renewed and requires a new request.
-                  </p>
-                  <label class="checkbox-row">
-                    <input type="checkbox" bind:checked={renewalAcknowledged} />
-                    <span>I understand that requesting a renewal immediately invalidates my current certificate.</span>
-                  </label>
-                  <div class="inline-actions">
-                    <button
-                      type="button"
-                      class="btn btn-danger"
-                      disabled={!renewalAcknowledged || savingSection === 'lotw-cert'}
-                      onclick={handleRequestRenewal}
-                    >
-                      Confirm renewal request (.tq5)
-                    </button>
-                    <button
-                      type="button"
-                      class="btn"
-                      onclick={() => {
-                        showRenewalConfirm = false;
-                        renewalAcknowledged = false;
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </div>
-            {/if}
           </div>
         </div>
       </section>
@@ -1690,7 +2074,8 @@
     gap: var(--space-2);
   }
 
-  .prior-row .input {
+  .prior-row .input,
+  .prior-row .select {
     flex: 1 1 240px;
   }
 
@@ -1805,14 +2190,6 @@
     gap: var(--space-3);
   }
 
-  .provider-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-
   .checkbox-row {
     display: inline-flex;
     align-items: center;
@@ -1824,17 +2201,6 @@
 
   .checkbox-row input {
     accent-color: var(--accent);
-  }
-
-  .cert-summary {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-    gap: var(--space-4);
-    padding: var(--space-4);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-subtle);
-    font-size: 0.875rem;
   }
 
   .cert-forms {
@@ -1849,6 +2215,11 @@
 
   .renewal-box {
     margin-top: var(--space-2);
+  }
+
+  .renewal-warning-text {
+    white-space: pre-line;
+    margin: 0;
   }
 
   .form-actions {
