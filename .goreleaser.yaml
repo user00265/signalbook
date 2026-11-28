@@ -86,6 +86,32 @@ snapshot:
 nightly:
   version_template: '{{ incpatch .Version }}-next'
 
+changelog:
+  use: github
+  sort: asc
+  abbrev: 0
+  filters:
+    exclude:
+      - '^Merge pull request'
+      - '^Merge branch'
+      - '^docs(\(.+\))?:'
+      - '^chore(\(.+\))?:'
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Refactors
+      regexp: '^.*?refactor(\([[:word:]]+\))??!?:.+$'
+      order: 2
+    - title: Build & CI
+      regexp: '^.*?(build|ci)(\([[:word:]]+\))??!?:.+$'
+      order: 3
+    - title: Other Changes
+      order: 999
+
 release:
   disable: '{{ if eq (index .Env "BUILD_NEXT") "true" }}true{{ end }}'
   github:
@@ -99,3 +125,11 @@ release:
   make_latest: true
   mode: replace
   name_template: '{{ .Tag }}'
+  header: |
+    {{ with .TagContents }}{{ . }}{{ end }}
+  footer: |
+    ### Container image
+
+    ```sh
+    docker pull ghcr.io/user00265/signalbook:{{ .Tag }}
+    ```
