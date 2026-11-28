@@ -1,0 +1,565 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"gorm.io/gorm"
+
+	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/id"
+	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/refdata"
+	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/worker"
+)
+
+const (
+	qsoConfirmedSQL        = "(qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR club_log_qsl_rcvd = 'Y' OR dcl_qsl_rcvd = 'Y')"
+	dashboardRecentQSOLim  = 10
+	feedKeyDXpeditions     = "dxpeditions"
+	feedKeyContestCalendar = "contest_calendar"
+)
+
+type dashboardSummary struct {
+	QSOsToday      int64 `json:"qsos_today"`
+	QSOsMonth      int64 `json:"qsos_month"`
+	QSOsYear       int64 `json:"qsos_year"`
+	QSOsTotal      int64 `json:"qsos_total"`
+	DXCCWorked     int64 `json:"dxcc_worked"`
+	DXCCConfirmed  int64 `json:"dxcc_confirmed"`
+	GridsWorked    int64 `json:"grids_worked"`
+	GridsConfirmed int64 `json:"grids_confirmed"`
+}
+
+type dashboardBandRow struct {
+	Band      string `json:"band"`
+	QSOs      int64  `json:"qsos"`
+	Confirmed int64  `json:"confirmed"`
+}
+
+type dashboardModeRow struct {
+	Mode string `json:"mode"`
+	QSOs int64  `json:"qsos"`
+}
+
+type dashboardSolarBand struct {
+	Bands string `json:"bands"`
+	Day   string `json:"day"`
+	Night string `json:"night"`
+}
+
+type dashboardSolarResponse struct {
+	SFI            int                  `json:"sfi"`
+	SN             int                  `json:"sn"`
+	AIndex         int                  `json:"a_index"`
+	KIndex         int                  `json:"k_index"`
+	XRay           string               `json:"xray"`
+	SolarWind      string               `json:"solar_wind"`
+	Geomag         string               `json:"geomag"`
+	SignalNoise    string               `json:"signal_noise"`
+	Updated        string               `json:"updated"`
+	FetchedAt      *time.Time           `json:"fetched_at,omitempty"`
+	Stale          bool                 `json:"stale"`
+	Credit         string               `json:"credit"`
+	CreditURL      string               `json:"credit_url"`
+	BandConditions []dashboardSolarBand `json:"band_conditions"`
+}
+
+type systemTaskResponse struct {
+	Name          string     `json:"name"`
+	Label         string     `json:"label"`
+	Cadence       string     `json:"cadence"`
+	Enabled       bool       `json:"enabled"`
+	LastRun       *time.Time `json:"last_run"`
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	LastResult    string     `json:"last_result"`
+	LastError     string     `json:"last_error,omitempty"`
+}
+
+func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		s.handleDemoDashboard(w, r)
+		return
+	}
+
+	ctx := r.Context()
+	userID, ok := userIDFromContext(ctx)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var logbookIDs []string
+	if requestedID := strings.TrimSpace(r.URL.Query().Get("logbook_id")); requestedID != "" {
+		if _, _, allowed := s.requireLogbookRole(w, r, requestedID, authz.ActionViewLogbook); !allowed {
+			return
+		}
+		logbookIDs = []string{requestedID}
+	} else {
+		if err := s.deps.DB.WithContext(ctx).
+			Table("logbooks").
+			Select("logbooks.id").
+			Joins("JOIN logbook_members ON logbook_members.logbook_id = logbooks.id").
+			Where("logbook_members.user_id = ? AND logbooks.is_club = ?", userID, false).
+			Pluck("logbooks.id", &logbookIDs).Error; err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to load personal logbooks for dashboard", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load dashboard")
+			return
+		}
+	}
+
+	summary := dashboardSummary{}
+	byBand := make([]dashboardBandRow, 0)
+	byMode := make([]dashboardModeRow, 0)
+	recentQSOs := make([]model.QSO, 0)
+
+	if len(logbookIDs) > 0 {
+		var err error
+		summary, byBand, byMode, recentQSOs, err = s.computeDashboardMetrics(ctx, logbookIDs)
+		if err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to compute dashboard metrics", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load dashboard")
+			return
+		}
+	}
+
+	solar := s.loadDashboardSolar(ctx)
+	dxpeditions := s.loadCachedDXpeditions(ctx)
+	contests := s.loadCachedContests(ctx)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"summary":     summary,
+		"by_band":     byBand,
+		"by_mode":     byMode,
+		"solar":       solar,
+		"dxpeditions": dxpeditions,
+		"contests":    contests,
+		"recent_qsos": recentQSOs,
+	})
+}
+
+func (s *server) computeDashboardMetrics(
+	ctx context.Context,
+	logbookIDs []string,
+) (dashboardSummary, []dashboardBandRow, []dashboardModeRow, []model.QSO, error) {
+	var summary dashboardSummary
+
+	now := time.Now().UTC()
+	// Half-open UTC time ranges: Start inclusive, End exclusive.
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	todayEnd := todayStart.AddDate(0, 0, 1)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
+	yearStart := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+	yearEnd := yearStart.AddDate(1, 0, 0)
+
+	base := s.deps.DB.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id IN ?", logbookIDs)
+
+	if err := base.Session(&gorm.Session{}).Count(&summary.QSOsTotal).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+	if err := base.Session(&gorm.Session{}).
+		Where("qso_start >= ? AND qso_start < ?", todayStart, todayEnd).
+		Count(&summary.QSOsToday).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+	if err := base.Session(&gorm.Session{}).
+		Where("qso_start >= ? AND qso_start < ?", monthStart, monthEnd).
+		Count(&summary.QSOsMonth).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+	if err := base.Session(&gorm.Session{}).
+		Where("qso_start >= ? AND qso_start < ?", yearStart, yearEnd).
+		Count(&summary.QSOsYear).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+
+	if err := base.Session(&gorm.Session{}).
+		Where("dxcc > 0").
+		Distinct("dxcc").
+		Count(&summary.DXCCWorked).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+	if err := base.Session(&gorm.Session{}).
+		Where("dxcc > 0 AND " + qsoConfirmedSQL).
+		Distinct("dxcc").
+		Count(&summary.DXCCConfirmed).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+
+	if err := base.Session(&gorm.Session{}).
+		Select("COUNT(DISTINCT UPPER(SUBSTR(grid, 1, 4)))").
+		Where("grid <> ''").
+		Scan(&summary.GridsWorked).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+	if err := base.Session(&gorm.Session{}).
+		Select("COUNT(DISTINCT UPPER(SUBSTR(grid, 1, 4)))").
+		Where("grid <> '' AND " + qsoConfirmedSQL).
+		Scan(&summary.GridsConfirmed).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+
+	byBand := make([]dashboardBandRow, 0)
+	if err := base.Session(&gorm.Session{}).
+		Select("band, COUNT(*) AS qsos, SUM(CASE WHEN "+qsoConfirmedSQL+" THEN 1 ELSE 0 END) AS confirmed").
+		Where("band <> ''").
+		Group("band").
+		Order("qsos DESC, band ASC").
+		Scan(&byBand).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+
+	byMode := make([]dashboardModeRow, 0)
+	if err := base.Session(&gorm.Session{}).
+		Select("CASE WHEN submode <> '' THEN submode ELSE mode END AS mode, COUNT(*) AS qsos").
+		Where("mode <> ''").
+		Group("CASE WHEN submode <> '' THEN submode ELSE mode END").
+		Order("qsos DESC, mode ASC").
+		Scan(&byMode).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+
+	recentQSOs := make([]model.QSO, 0)
+	if err := base.Session(&gorm.Session{}).
+		Order("qso_start DESC, id DESC").
+		Limit(dashboardRecentQSOLim).
+		Find(&recentQSOs).Error; err != nil {
+		return summary, nil, nil, nil, err
+	}
+
+	return summary, byBand, byMode, recentQSOs, nil
+}
+
+func (s *server) loadDashboardSolar(ctx context.Context) dashboardSolarResponse {
+	resp := dashboardSolarResponse{
+		Stale:          true,
+		Credit:         demoHamQSLCredit,
+		CreditURL:      demoHamQSLCreditURL,
+		BandConditions: make([]dashboardSolarBand, 0),
+	}
+	if s.deps.RefData == nil {
+		return resp
+	}
+
+	snap, err := s.deps.RefData.GetSolar(ctx)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			s.deps.Logger.WarnContext(ctx, "failed to load cached solar snapshot", "error", err)
+		}
+		return resp
+	}
+
+	updated := strings.TrimSpace(snap.SourceUpdated)
+	if updated == "" && !snap.FetchedAt.IsZero() {
+		updated = snap.FetchedAt.UTC().Format(time.RFC3339)
+	}
+	fetchedAt := snap.FetchedAt.UTC()
+
+	resp.SFI = snap.SFI
+	resp.SN = snap.Sunspots
+	resp.AIndex = snap.AIndex
+	resp.KIndex = snap.KIndex
+	resp.XRay = snap.XRay
+	resp.SolarWind = snap.SolarWind
+	resp.Geomag = snap.GeomagneticField
+	resp.SignalNoise = snap.SignalNoise
+	resp.Updated = updated
+	resp.FetchedAt = &fetchedAt
+	resp.Stale = snap.Stale
+	resp.BandConditions = buildSolarBandConditions(snap.ConditionsJSON)
+	return resp
+}
+
+func buildSolarBandConditions(rawJSON string) []dashboardSolarBand {
+	if strings.TrimSpace(rawJSON) == "" {
+		return make([]dashboardSolarBand, 0)
+	}
+
+	var raw []refdata.SolarBandCondition
+	if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
+		return make([]dashboardSolarBand, 0)
+	}
+
+	order := make([]string, 0, len(raw))
+	byBand := make(map[string]*dashboardSolarBand, len(raw))
+	for _, item := range raw {
+		band := strings.TrimSpace(item.Band)
+		if band == "" {
+			continue
+		}
+		row, exists := byBand[band]
+		if !exists {
+			row = &dashboardSolarBand{Bands: band}
+			byBand[band] = row
+			order = append(order, band)
+		}
+		switch strings.ToLower(strings.TrimSpace(item.Time)) {
+		case "day":
+			row.Day = strings.TrimSpace(item.Condition)
+		case "night":
+			row.Night = strings.TrimSpace(item.Condition)
+		}
+	}
+
+	out := make([]dashboardSolarBand, 0, len(order))
+	for _, band := range order {
+		out = append(out, *byBand[band])
+	}
+	return out
+}
+
+func (s *server) loadCachedDXpeditions(ctx context.Context) []refdata.DXpeditionItem {
+	items := make([]refdata.DXpeditionItem, 0)
+	if s.deps.RefData == nil {
+		return items
+	}
+	cache, err := s.deps.RefData.GetFeedCache(ctx, feedKeyDXpeditions)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			s.deps.Logger.WarnContext(ctx, "failed to load cached DXpeditions feed", "error", err)
+		}
+		return items
+	}
+	if err := json.Unmarshal([]byte(cache.Payload), &items); err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to decode cached DXpeditions feed", "error", err)
+		return make([]refdata.DXpeditionItem, 0)
+	}
+	return items
+}
+
+func (s *server) loadCachedContests(ctx context.Context) []refdata.ContestItem {
+	items := make([]refdata.ContestItem, 0)
+	if s.deps.RefData == nil {
+		return items
+	}
+	cache, err := s.deps.RefData.GetFeedCache(ctx, feedKeyContestCalendar)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			s.deps.Logger.WarnContext(ctx, "failed to load cached contest calendar feed", "error", err)
+		}
+		return items
+	}
+	if err := json.Unmarshal([]byte(cache.Payload), &items); err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to decode cached contest calendar feed", "error", err)
+		return make([]refdata.ContestItem, 0)
+	}
+	return items
+}
+
+func (s *server) handleLookupActivity(w http.ResponseWriter, r *http.Request) {
+	call := strings.ToUpper(strings.TrimSpace(chi.URLParam(r, "call")))
+	if call == "" {
+		writeError(w, http.StatusBadRequest, "callsign is required")
+		return
+	}
+
+	if s.deps.RefData == nil {
+		lotwLast := "2026-11-26"
+		eqslLast := "2026-11-20"
+		eqslAG := true
+		for _, fixture := range demoQSOFixtures() {
+			if strings.EqualFold(fixture.Call, call) {
+				lotwLast = fixture.Activity.LoTWLastUpload
+				eqslLast = fixture.Activity.EQSLLastUpload
+				eqslAG = fixture.Activity.EQSLAG
+				break
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"callsign":         call,
+			"lotw_last_upload": lotwLast,
+			"eqsl_last_upload": eqslLast,
+			"eqsl_ag":          eqslAG,
+		})
+		return
+	}
+
+	records, err := s.deps.RefData.LookupActivity(r.Context(), call)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to look up service activity", "callsign", call, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to look up service activity")
+		return
+	}
+
+	var lotwLast string
+	if rec, ok := records["lotw"]; ok && rec.LastActivityAt != nil {
+		lotwLast = rec.LastActivityAt.UTC().Format(time.RFC3339)
+	}
+
+	var eqslLast string
+	var eqslAG bool
+	if rec, ok := records["eqsl"]; ok {
+		if rec.LastActivityAt != nil {
+			eqslLast = rec.LastActivityAt.UTC().Format(time.RFC3339)
+		}
+		eqslAG = rec.EQSLAG
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"callsign":         call,
+		"lotw_last_upload": lotwLast,
+		"eqsl_last_upload": eqslLast,
+		"eqsl_ag":          eqslAG,
+	})
+}
+
+func (s *server) handleSystemTasks(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		s.handleDemoSystem(w, r)
+		return
+	}
+
+	ctx := r.Context()
+
+	instances := make([]model.InstanceHeartbeat, 0)
+	if s.deps.Leases != nil {
+		list, err := s.deps.Leases.ListInstances(ctx)
+		if err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to list live instances", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load instance status")
+			return
+		}
+		if list != nil {
+			instances = list
+		}
+	}
+
+	stateByName := make(map[string]model.RefTaskState)
+	if s.deps.RefData != nil {
+		states, err := s.deps.RefData.ListTaskStates(ctx)
+		if err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to list reference data task states", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load scheduled tasks")
+			return
+		}
+		for _, st := range states {
+			stateByName[st.TaskName] = st
+		}
+	}
+
+	defs := worker.RefTaskDefs()
+	tasks := make([]systemTaskResponse, 0, len(defs))
+	for _, def := range defs {
+		item := systemTaskResponse{
+			Name:    def.Name,
+			Label:   def.Label,
+			Cadence: def.Cadence,
+			Enabled: true,
+		}
+		if st, ok := stateByName[def.Name]; ok {
+			item.Enabled = st.Enabled
+			if strings.TrimSpace(st.Cadence) != "" {
+				item.Cadence = st.Cadence
+			}
+			item.LastRun = st.LastRunAt
+			item.LastSuccessAt = st.LastSuccessAt
+			item.LastResult = st.LastResult
+			item.LastError = st.LastError
+		}
+		tasks = append(tasks, item)
+	}
+
+	jobs := make([]queue.Job, 0)
+	if s.deps.Queue != nil {
+		list, err := s.deps.Queue.List(ctx, defaultJobsListLimit)
+		if err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to list background jobs", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load background jobs")
+			return
+		}
+		if list != nil {
+			jobs = list
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"instances": instances,
+		"tasks":     tasks,
+		"jobs":      jobs,
+	})
+}
+
+func (s *server) handleRunSystemTask(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "task name is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		jobID, err := id.New()
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to generate demo task job ID", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to enqueue task")
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"task":    name,
+			"job_id":  jobID,
+			"status":  "queued",
+			"message": "Task run queued in demo mode",
+		})
+		return
+	}
+
+	if !isKnownRefTask(name) {
+		writeError(w, http.StatusBadRequest, "unknown reference data task")
+		return
+	}
+
+	ctx := r.Context()
+	userID, ok := userIDFromContext(ctx)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var user model.User
+	if err := s.deps.DB.WithContext(ctx).Where("id = ?", userID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		s.deps.Logger.ErrorContext(ctx, "failed to load user for task run authorization", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to authorize request")
+		return
+	}
+	if !user.IsAdmin {
+		writeError(w, http.StatusForbidden, "admin privileges required")
+		return
+	}
+
+	if s.deps.Queue == nil {
+		writeError(w, http.StatusServiceUnavailable, "background job queue is not configured")
+		return
+	}
+
+	jobID, err := s.deps.Queue.Enqueue(ctx, name, nil, queue.EnqueueOptions{})
+	if err != nil {
+		s.deps.Logger.ErrorContext(ctx, "failed to enqueue reference data task", "task", name, "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue task")
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"task":   name,
+		"job_id": jobID,
+		"status": "queued",
+	})
+}
+
+func isKnownRefTask(name string) bool {
+	for _, def := range worker.RefTaskDefs() {
+		if def.Name == name {
+			return true
+		}
+	}
+	return false
+}

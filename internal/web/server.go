@@ -23,6 +23,7 @@ import (
 	"github.com/user00265/signalbook/internal/lease"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/webui"
@@ -47,6 +48,7 @@ type Deps struct {
 	Keyring    *crypto.Keyring
 	Blobs      blobstore.Store
 	QSOs       *qso.Service
+	RefData    *refdata.Service
 	Sessions   session.Store
 	Leases     lease.Store
 	Queue      queue.Queue
@@ -123,7 +125,11 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
+			authed.Get("/dashboard", s.handleDashboard)
+			authed.Get("/activity/{call}", s.handleLookupActivity)
 			authed.Get("/system/status", s.handleSystemStatus)
+			authed.Get("/system/tasks", s.handleSystemTasks)
+			authed.Post("/system/tasks/{name}/run", s.handleRunSystemTask)
 			authed.Get("/jobs", s.handleListJobs)
 
 			authed.Get("/me", s.handleGetMe)
