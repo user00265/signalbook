@@ -12,6 +12,18 @@
   let runningTask = $state('');
   let runNotice = $state('');
   let runError = $state('');
+  let utcNow = $state(new Date());
+
+  $effect(() => {
+    const timer = setInterval(() => {
+      utcNow = new Date();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  let utcClockText = $derived(
+    `${utcNow.toISOString().replace('T', ' ').slice(0, 19)} UTC`
+  );
 
   let frontendCount = $derived(
     instances.filter((inst) => (inst.Role || inst.role) === 'frontend').length
@@ -22,6 +34,51 @@
   let enabledTaskCount = $derived(
     tasks.filter((task) => task.enabled).length
   );
+
+  function taskHealthMeta(task) {
+    if (!task?.enabled) {
+      return { key: 'disabled', variant: 'unworked', label: 'Disabled' };
+    }
+    const result = String(task.last_result || '').trim().toLowerCase();
+    if (
+      result.includes('fail') ||
+      result.includes('error') ||
+      result.includes('err:') ||
+      result.includes('stale')
+    ) {
+      return { key: 'failed', variant: 'alert', label: 'Failed' };
+    }
+    if (!task.last_run || !result || result === 'pending' || result === 'never') {
+      return { key: 'pending', variant: 'queued', label: 'Pending' };
+    }
+    return { key: 'healthy', variant: 'confirmed', label: 'Healthy' };
+  }
+
+  let taskHealthCounts = $derived.by(() => {
+    const counts = { healthy: 0, pending: 0, failed: 0, disabled: 0 };
+    for (const task of tasks) {
+      const h = taskHealthMeta(task);
+      counts[h.key] += 1;
+    }
+    return counts;
+  });
+
+  let jobQueueCounts = $derived.by(() => {
+    const counts = { pending: 0, running: 0, completed: 0, failed: 0 };
+    for (const raw of jobs) {
+      const st = String(raw.Status || raw.status || '').toLowerCase();
+      if (st === 'completed' || st === 'ok' || st === 'success') {
+        counts.completed += 1;
+      } else if (st === 'running' || st === 'in_progress') {
+        counts.running += 1;
+      } else if (st === 'failed' || st === 'error') {
+        counts.failed += 1;
+      } else if (st === 'queued' || st === 'pending') {
+        counts.pending += 1;
+      }
+    }
+    return counts;
+  });
 
   function formatUtc(value) {
     if (!value) return 'Never';
@@ -163,6 +220,67 @@
       onRetry={() => loadSystem()}
     />
   {:else}
+    <!-- 2-column Environment & Health Summary -->
+    <section
+      class="grid grid-cols-1 lg:grid-cols-2 gap-4"
+      aria-label="Environment and health summary"
+    >
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Environment & runtime</h2>
+            <p class="card-subtitle">Active replica roles, target interchange spec, and UTC clock.</p>
+          </div>
+          <span class="mono text-xs font-semibold text-ink px-2 py-1 rounded bg-subtle border border-border-muted">
+            {utcClockText}
+          </span>
+        </div>
+        <div class="card-body grid grid-cols-3 gap-3">
+          <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-1">
+            <span class="text-xs text-muted font-medium">Frontend</span>
+            <span class="mono text-lg font-semibold text-ink">{frontendCount}</span>
+          </div>
+          <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-1">
+            <span class="text-xs text-muted font-medium">Worker</span>
+            <span class="mono text-lg font-semibold text-ink">{workerCount}</span>
+          </div>
+          <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-1">
+            <span class="text-xs text-muted font-medium">ADIF spec</span>
+            <span class="mono text-lg font-semibold text-ink">3.1.8</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Tasks & job queue health</h2>
+            <p class="card-subtitle">Scheduled reference feeds and recent background job totals.</p>
+          </div>
+        </div>
+        <div class="card-body flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border-muted">
+            <span class="text-xs font-medium text-muted">Scheduled tasks</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <StatusBadge variant="confirmed" label={`Healthy ${taskHealthCounts.healthy}`} />
+              <StatusBadge variant="queued" label={`Pending ${taskHealthCounts.pending}`} />
+              <StatusBadge variant="alert" label={`Failed ${taskHealthCounts.failed}`} />
+              <StatusBadge variant="unworked" label={`Disabled ${taskHealthCounts.disabled}`} />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-medium text-muted">Job queue</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <StatusBadge variant="queued" label={`Pending ${jobQueueCounts.pending}`} />
+              <StatusBadge variant="worked" label={`Running ${jobQueueCounts.running}`} />
+              <StatusBadge variant="confirmed" label={`Completed ${jobQueueCounts.completed}`} />
+              <StatusBadge variant="alert" label={`Failed ${jobQueueCounts.failed}`} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="card" aria-labelledby="instances-heading">
       <div class="card-header">
         <div>
@@ -266,6 +384,7 @@
               </thead>
               <tbody>
                 {#each tasks as task (task.name)}
+                  {@const health = taskHealthMeta(task)}
                   <tr>
                     <td>
                       <div class="flex flex-col gap-0.5">
@@ -274,10 +393,7 @@
                       </div>
                     </td>
                     <td>
-                      <StatusBadge
-                        variant={task.enabled ? 'confirmed' : 'unworked'}
-                        label={task.enabled ? 'Enabled' : 'Disabled'}
-                      />
+                      <StatusBadge variant={health.variant} label={health.label} />
                     </td>
                     <td>{task.cadence}</td>
                     <td class="mono whitespace-nowrap">{formatUtc(task.last_run)}</td>

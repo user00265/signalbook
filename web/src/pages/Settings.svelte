@@ -127,6 +127,7 @@
   let locWwff = $state('');
   let locPowerWatts = $state('');
   let locIsDefault = $state(false);
+  let locatingGrid = $state(false);
   let showReapplyConfirm = $state(false);
   let reapplyConfirmed = $state(false);
 
@@ -174,6 +175,7 @@
   let locCredProvider = $state('qrz_logbook');
   let locCredUsername = $state('');
   let locCredSecret = $state('');
+  let showLocCredSecret = $state(false);
   let locCredEndpoint = $state('');
   let locCredRealtime = $state(false);
   let deletingLocCredProvider = $state('');
@@ -191,6 +193,7 @@
   // LoTW & External Logbook Sync state
   let syncLogbookId = $state('');
   let linkAccountId = $state('');
+  let downloadSinceDate = $state('');
   let syncingLoTWAction = $state(''); // 'upload' | 'download' | 'link' | ''
   let syncingProviderAction = $state(''); // '{provider}:{upload|download}' | ''
 
@@ -437,6 +440,66 @@
     showReapplyConfirm = false;
     reapplyConfirmed = false;
     clearFeedback();
+  }
+
+  function copyLocation(loc) {
+    if (!loc) return;
+    populateLocationForm(loc);
+    creatingLocation = true;
+    selectedLocationId = '';
+    locName = loc.name ? `${loc.name} (Copy)` : '';
+    locIsDefault = false;
+    clearFeedback();
+    sectionMessage = `Cloned "${loc.name || 'location'}" into a new draft. Adjust fields and save.`;
+  }
+
+  function latLonToMaidenhead(lat, lon) {
+    const clampedLat = Math.max(-89.9999, Math.min(89.9999, lat));
+    const adjLon = lon + 180;
+    const adjLat = clampedLat + 90;
+
+    const fieldLon = Math.floor(adjLon / 20);
+    const fieldLat = Math.floor(adjLat / 10);
+    const squareLon = Math.floor((adjLon % 20) / 2);
+    const squareLat = Math.floor(adjLat % 10);
+    const subLon = Math.floor(((adjLon % 2) * 60) / 5);
+    const subLat = Math.floor(((adjLat % 1) * 60) / 2.5);
+
+    const A = 'A'.charCodeAt(0);
+    const a = 'a'.charCodeAt(0);
+    return (
+      String.fromCharCode(A + fieldLon) +
+      String.fromCharCode(A + fieldLat) +
+      String(squareLon) +
+      String(squareLat) +
+      String.fromCharCode(a + subLon) +
+      String.fromCharCode(a + subLat)
+    );
+  }
+
+  function handleUseBrowserLocation() {
+    clearFeedback();
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      sectionError = 'Browser geolocation is not available in this environment.';
+      return;
+    }
+    locatingGrid = true;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        locatingGrid = false;
+        const grid = latLonToMaidenhead(pos.coords.latitude, pos.coords.longitude);
+        locGrid = grid;
+        sectionMessage = `Set Maidenhead grid to ${grid} from browser location.`;
+      },
+      (err) => {
+        locatingGrid = false;
+        sectionError =
+          err?.code === 1
+            ? 'Location permission was denied. Allow location access or enter the grid manually.'
+            : 'Could not read browser location. Enter your Maidenhead grid manually.';
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
   }
 
   function roleMeta(role) {
@@ -962,12 +1025,17 @@
     const actionKey = `${provider}:${direction}`;
     syncingProviderAction = actionKey;
     try {
+      const payload =
+        direction === 'download' && downloadSinceDate ? { since: downloadSinceDate } : undefined;
       const res = await api.post(
-        `/logbooks/${encodeURIComponent(lbId)}/sync/${encodeURIComponent(provider)}/${encodeURIComponent(direction)}`
+        `/logbooks/${encodeURIComponent(lbId)}/sync/${encodeURIComponent(provider)}/${encodeURIComponent(direction)}`,
+        payload
       );
       const jobSuffix = res?.job_id ? ` (job ${res.job_id})` : '';
+      const sinceSuffix =
+        direction === 'download' && downloadSinceDate ? ` from ${downloadSinceDate}` : '';
       const verb = direction === 'download' ? 'confirmation download' : 'upload';
-      sectionMessage = `Queued ${providerLabel(provider)} ${verb} for "${selectedSyncLogbook.name}"${jobSuffix}.`;
+      sectionMessage = `Queued ${providerLabel(provider)} ${verb}${sinceSuffix} for "${selectedSyncLogbook.name}"${jobSuffix}.`;
     } catch (err) {
       sectionError =
         err instanceof ApiError
@@ -1066,14 +1134,59 @@
     return match ? match.label : code || 'Unknown';
   }
 
+  function isCertSuperseded(cert) {
+    return Boolean(
+      cert?.superseded || String(cert?.status || '').toLowerCase() === 'superseded'
+    );
+  }
+
   function certBadge(cert) {
+    if (isCertSuperseded(cert)) {
+      return { variant: 'unworked', label: 'Superseded' };
+    }
     if (cert.expired) {
-      return { variant: 'alert', label: 'Expired' };
+      return { variant: 'alert', label: 'Cert expired' };
     }
     if (cert.expiring_soon) {
-      return { variant: 'worked', label: `Expires in ${cert.days_until_expiry}d` };
+      return { variant: 'worked', label: `Cert expires in ${cert.days_until_expiry}d` };
     }
-    return { variant: 'confirmed', label: `${cert.days_until_expiry} days left` };
+    return { variant: 'confirmed', label: `${cert.days_until_expiry}d left` };
+  }
+
+  function certQsoEndBadge(cert) {
+    const raw = cert?.qso_end_date;
+    if (!raw) return null;
+    const endMs = new Date(raw).getTime();
+    if (Number.isNaN(endMs)) return null;
+    const days = Math.ceil((endMs - Date.now()) / 86400000);
+    if (days < 0) {
+      return { variant: 'alert', label: 'QSO window ended' };
+    }
+    if (days <= 30) {
+      return { variant: 'worked', label: `QSO end in ${days}d` };
+    }
+    return null;
+  }
+
+  function uploadStatusBadge(status) {
+    const text = String(status || '').trim();
+    if (!text) return null;
+    const lower = text.toLowerCase();
+    if (
+      lower.includes('ok') ||
+      lower.includes('success') ||
+      lower.includes('accept') ||
+      lower.includes('complet')
+    ) {
+      return { variant: 'confirmed', label: text };
+    }
+    if (lower.includes('queue') || lower.includes('pend') || lower.includes('run')) {
+      return { variant: 'queued', label: text };
+    }
+    if (lower.includes('fail') || lower.includes('err') || lower.includes('reject')) {
+      return { variant: 'alert', label: text };
+    }
+    return { variant: 'worked', label: text };
   }
 
   async function loadProvidersAndCerts() {
@@ -1218,9 +1331,14 @@
 
     syncingLoTWAction = 'download';
     try {
-      const res = await api.post(`/logbooks/${encodeURIComponent(lbId)}/lotw/download`);
+      const payload = downloadSinceDate ? { since: downloadSinceDate } : undefined;
+      const res = await api.post(
+        `/logbooks/${encodeURIComponent(lbId)}/lotw/download`,
+        payload
+      );
       const jobId = res?.job_id ? ` (job ${res.job_id})` : '';
-      sectionMessage = `LoTW confirmation download queued for "${selectedSyncLogbook.name}"${jobId}.`;
+      const sinceSuffix = downloadSinceDate ? ` from ${downloadSinceDate}` : '';
+      sectionMessage = `LoTW confirmation download${sinceSuffix} queued for "${selectedSyncLogbook.name}"${jobId}.`;
     } catch (err) {
       sectionError =
         err instanceof ApiError
@@ -1762,10 +1880,16 @@
                 <tbody>
                   {#each logbooksList as lb (lb.id)}
                     {@const badge = roleMeta(lb.role)}
+                    {@const isActiveLb = activeLogbook && String(lb.id) === String(activeLogbook.id)}
                     {@const isSelected = String(lb.id) === String(selectedMembersLogbook?.id)}
-                    <tr class={isSelected ? 'bg-confirmed-bg/40' : ''}>
+                    <tr class={isActiveLb ? 'bg-confirmed-bg/35' : isSelected ? 'bg-subtle' : ''}>
                       <td>
-                        <strong>{lb.name}</strong>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <strong>{lb.name}</strong>
+                          {#if isActiveLb}
+                            <StatusBadge variant="confirmed" label="Active" />
+                          {/if}
+                        </div>
                         {#if lb.description}
                           <div class="text-xs text-muted">{lb.description}</div>
                         {/if}
@@ -2033,36 +2157,57 @@
                   {@const cty = loc.county || loc.my_county}
                   {@const pota = loc.pota_ref || loc.my_pota_ref}
                   {@const iota = loc.iota || loc.my_iota}
+                  {@const isActiveLoc = Boolean(loc.is_default) || String(loc.id) === String(selectedLocationsLogbook?.default_location_id)}
                   {@const isSelected = !creatingLocation && String(loc.id) === String(selectedLocationId)}
-                  <button
-                    type="button"
-                    class="flex flex-col gap-1 w-full p-3 border rounded-md text-left cursor-pointer transition-colors {isSelected
-                      ? 'border-accent bg-confirmed-bg text-ink'
-                      : 'border-border bg-surface hover:bg-subtle text-ink'}"
-                    onclick={() => selectLocation(loc)}
+                  <div
+                    class="flex flex-col gap-2 w-full p-3 border rounded-md transition-colors {isSelected
+                      ? 'border-accent bg-confirmed-bg/35 text-ink'
+                      : isActiveLoc
+                        ? 'border-confirmed/40 bg-confirmed-bg/35 text-ink'
+                        : 'border-border bg-surface hover:bg-subtle text-ink'}"
                   >
-                    <div class="flex items-baseline justify-between gap-2">
-                      <strong class="text-sm">{loc.name}{loc.is_default ? ' (Default)' : ''}</strong>
-                      <span class="callsign text-xs">{loc.station_callsign}</span>
+                    <button
+                      type="button"
+                      class="flex flex-col gap-1 w-full text-left bg-transparent border-0 p-0 cursor-pointer text-inherit"
+                      onclick={() => selectLocation(loc)}
+                    >
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="flex flex-wrap items-center gap-1.5">
+                          <strong class="text-sm">{loc.name}</strong>
+                          {#if isActiveLoc}
+                            <StatusBadge variant="confirmed" label="Active" />
+                          {/if}
+                        </span>
+                        <span class="callsign text-xs">{loc.station_callsign}</span>
+                      </div>
+                      <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
+                        {#if g}
+                          <span class="mono">{g}</span>
+                        {/if}
+                        {#if d}
+                          <span>DXCC <span class="mono">{d}</span></span>
+                        {/if}
+                        {#if st}
+                          <span>{st}{cty ? `, ${cty}` : ''}</span>
+                        {/if}
+                        {#if pota}
+                          <span class="mono">POTA {pota}</span>
+                        {/if}
+                        {#if iota}
+                          <span class="mono">IOTA {iota}</span>
+                        {/if}
+                      </div>
+                    </button>
+                    <div class="flex justify-end pt-1 border-t border-border-muted/70">
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onclick={() => copyLocation(loc)}
+                      >
+                        Copy location
+                      </button>
                     </div>
-                    <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
-                      {#if g}
-                        <span class="mono">{g}</span>
-                      {/if}
-                      {#if d}
-                        <span>DXCC <span class="mono">{d}</span></span>
-                      {/if}
-                      {#if st}
-                        <span>{st}{cty ? `, ${cty}` : ''}</span>
-                      {/if}
-                      {#if pota}
-                        <span class="mono">POTA {pota}</span>
-                      {/if}
-                      {#if iota}
-                        <span class="mono">IOTA {iota}</span>
-                      {/if}
-                    </div>
-                  </button>
+                  </div>
                 {/each}
               </div>
             {/if}
@@ -2071,87 +2216,134 @@
           <!-- Right: Location Editor + Credentials + Bulk Reapply -->
           <div class="lg:col-span-8 flex flex-col gap-4">
             <form
-              class="p-4 border border-border rounded-md bg-surface flex flex-col gap-4"
+              class="flex flex-col gap-4"
               onsubmit={handleSaveLocation}
               novalidate
             >
-              <div>
-                <h3 class="text-sm font-semibold text-ink">
-                  {creatingLocation || !selectedLocationId ? 'New station location' : 'Location details'}
-                </h3>
-                <p class="text-xs text-muted mt-0.5">
-                  Changes apply to future QSOs. Existing contacts keep their original snapshot unless you reapply below.
-                </p>
+              <!-- Sub-card 1: Identity & Callsign -->
+              <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-semibold text-ink">
+                      {creatingLocation || !selectedLocationId ? 'New location: identity & callsign' : 'Identity & callsign'}
+                    </h3>
+                    <p class="text-xs text-muted mt-0.5">
+                      Changes apply to future QSOs. Existing contacts keep their original snapshot unless you reapply below.
+                    </p>
+                  </div>
+                  {#if !creatingLocation && selectedLocationId}
+                    {@const currentLoc = scopedLocations.find((l) => String(l.id) === String(selectedLocationId))}
+                    {#if currentLoc}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onclick={() => copyLocation(currentLoc)}
+                      >
+                        Copy location
+                      </button>
+                    {/if}
+                  {/if}
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div class="field">
+                    <label for="loc-name">Location name</label>
+                    <input id="loc-name" type="text" class="input" bind:value={locName} required />
+                  </div>
+                  <div class="field">
+                    <label for="loc-callsign">Station callsign</label>
+                    <input id="loc-callsign" type="text" class="input mono" bind:value={locCallsign} required />
+                  </div>
+                  <div class="field">
+                    <label for="loc-power">Power (watts)</label>
+                    <input id="loc-power" type="text" inputmode="numeric" class="input mono" bind:value={locPowerWatts} />
+                  </div>
+                </div>
+
+                <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                  <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locIsDefault} />
+                  <span>Default station location for this logbook</span>
+                </label>
               </div>
 
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div class="field">
-                  <label for="loc-name">Location name</label>
-                  <input id="loc-name" type="text" class="input" bind:value={locName} required />
+              <!-- Sub-card 2: Location & Grid -->
+              <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-semibold text-ink">Location & grid</h3>
+                    <p class="text-xs text-muted mt-0.5">
+                      Maidenhead locator, DXCC entity, zones, and administrative subdivision.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={locatingGrid}
+                    onclick={handleUseBrowserLocation}
+                  >
+                    {locatingGrid ? 'Locating...' : 'Use browser location'}
+                  </button>
                 </div>
-                <div class="field">
-                  <label for="loc-callsign">Station callsign</label>
-                  <input id="loc-callsign" type="text" class="input mono" bind:value={locCallsign} required />
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div class="field">
+                    <label for="loc-grid">Maidenhead grid</label>
+                    <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} placeholder="EN34ab" />
+                  </div>
+                  <div class="field">
+                    <label for="loc-dxcc">DXCC entity</label>
+                    <input id="loc-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={locDxcc} placeholder="291" />
+                  </div>
+                  <div class="field">
+                    <label for="loc-cq">CQ zone</label>
+                    <input id="loc-cq" type="text" inputmode="numeric" class="input mono" bind:value={locCqZone} />
+                  </div>
+                  <div class="field">
+                    <label for="loc-itu">ITU zone</label>
+                    <input id="loc-itu" type="text" inputmode="numeric" class="input mono" bind:value={locItuZone} />
+                  </div>
                 </div>
-                <div class="field">
-                  <label for="loc-grid">Maidenhead grid</label>
-                  <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} placeholder="EN34" />
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div class="field">
+                    <label for="loc-state">State / primary subdivision</label>
+                    <input id="loc-state" type="text" class="input mono" bind:value={locState} />
+                  </div>
+                  <div class="field">
+                    <label for="loc-county">County</label>
+                    <input id="loc-county" type="text" class="input" bind:value={locCounty} />
+                  </div>
                 </div>
               </div>
 
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div class="field">
-                  <label for="loc-dxcc">DXCC entity</label>
-                  <input id="loc-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={locDxcc} placeholder="291" />
+              <!-- Sub-card 3: Award References -->
+              <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
+                <div>
+                  <h3 class="text-sm font-semibold text-ink">Award references</h3>
+                  <p class="text-xs text-muted mt-0.5">
+                    Snapshotted as MY_POTA_REF, MY_SOTA_REF, MY_IOTA, and MY_WWFF_REF on logged QSOs.
+                  </p>
                 </div>
-                <div class="field">
-                  <label for="loc-cq">CQ zone</label>
-                  <input id="loc-cq" type="text" inputmode="numeric" class="input mono" bind:value={locCqZone} />
-                </div>
-                <div class="field">
-                  <label for="loc-itu">ITU zone</label>
-                  <input id="loc-itu" type="text" inputmode="numeric" class="input mono" bind:value={locItuZone} />
-                </div>
-                <div class="field">
-                  <label for="loc-power">Power (watts)</label>
-                  <input id="loc-power" type="text" inputmode="numeric" class="input mono" bind:value={locPowerWatts} />
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div class="field">
+                    <label for="loc-pota">POTA reference</label>
+                    <input id="loc-pota" type="text" class="input mono" bind:value={locPota} placeholder="US-2485" />
+                  </div>
+                  <div class="field">
+                    <label for="loc-sota">SOTA reference</label>
+                    <input id="loc-sota" type="text" class="input mono" bind:value={locSota} placeholder="W0M/..." />
+                  </div>
+                  <div class="field">
+                    <label for="loc-iota">IOTA reference</label>
+                    <input id="loc-iota" type="text" class="input mono" bind:value={locIota} placeholder="NA-099" />
+                  </div>
+                  <div class="field">
+                    <label for="loc-wwff">WWFF reference</label>
+                    <input id="loc-wwff" type="text" class="input mono" bind:value={locWwff} placeholder="KFF-2485" />
+                  </div>
                 </div>
               </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div class="field">
-                  <label for="loc-state">State / primary subdivision</label>
-                  <input id="loc-state" type="text" class="input mono" bind:value={locState} />
-                </div>
-                <div class="field">
-                  <label for="loc-county">County</label>
-                  <input id="loc-county" type="text" class="input" bind:value={locCounty} />
-                </div>
-              </div>
-
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div class="field">
-                  <label for="loc-pota">POTA reference</label>
-                  <input id="loc-pota" type="text" class="input mono" bind:value={locPota} placeholder="US-2485" />
-                </div>
-                <div class="field">
-                  <label for="loc-sota">SOTA reference</label>
-                  <input id="loc-sota" type="text" class="input mono" bind:value={locSota} placeholder="W0M/..." />
-                </div>
-                <div class="field">
-                  <label for="loc-iota">IOTA reference</label>
-                  <input id="loc-iota" type="text" class="input mono" bind:value={locIota} placeholder="NA-099" />
-                </div>
-                <div class="field">
-                  <label for="loc-wwff">WWFF reference</label>
-                  <input id="loc-wwff" type="text" class="input mono" bind:value={locWwff} placeholder="KFF-2485" />
-                </div>
-              </div>
-
-              <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
-                <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locIsDefault} />
-                <span>Default station location for this logbook</span>
-              </label>
 
               <div class="flex justify-end gap-2">
                 {#if creatingLocation && scopedLocations.length > 0}
@@ -2270,14 +2462,26 @@
                     </div>
                     <div class="field">
                       <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
-                      <input
-                        id="loc-cred-secret"
-                        type="password"
-                        class="input"
-                        bind:value={locCredSecret}
-                        placeholder="Encrypted at rest"
-                        autocomplete="off"
-                      />
+                      <div class="flex items-center gap-1.5">
+                        <input
+                          id="loc-cred-secret"
+                          type={showLocCredSecret ? 'text' : 'password'}
+                          class="input flex-1"
+                          bind:value={locCredSecret}
+                          placeholder="Encrypted at rest"
+                          autocomplete="off"
+                        />
+                        <button
+                          type="button"
+                          class="btn btn-sm shrink-0"
+                          aria-pressed={showLocCredSecret}
+                          onclick={() => {
+                            showLocCredSecret = !showLocCredSecret;
+                          }}
+                        >
+                          {showLocCredSecret ? 'Hide' : 'Show'}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -2569,9 +2773,45 @@
                       Uploads use callsign certificates; downloads use a linked LoTW account.
                     </p>
                   </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge
+                      variant={lotwCerts.some((c) => !c.expired && !isCertSuperseded(c)) ? 'confirmed' : 'unworked'}
+                      label={lotwCerts.some((c) => !c.expired && !isCertSuperseded(c)) ? 'Cert ready' : 'No active cert'}
+                    />
+                    <StatusBadge
+                      variant={lotwProviderAccounts.length > 0 ? 'confirmed' : 'unworked'}
+                      label={lotwProviderAccounts.length > 0 ? 'Account available' : 'No download login'}
+                    />
+                  </div>
                 </div>
 
                 <div class="card-body flex flex-col gap-4">
+                  <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-wrap items-end gap-3">
+                    <div class="field flex-1 min-w-[180px]">
+                      <label for="sync-download-since">Download from date (optional)</label>
+                      <input
+                        id="sync-download-since"
+                        type="date"
+                        class="input mono"
+                        bind:value={downloadSinceDate}
+                      />
+                      <span class="field-hint">
+                        Leave blank to fetch confirmations since the last download. Applies to LoTW and external provider downloads.
+                      </span>
+                    </div>
+                    {#if downloadSinceDate}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onclick={() => {
+                          downloadSinceDate = '';
+                        }}
+                      >
+                        Reset to last sync
+                      </button>
+                    {/if}
+                  </div>
+
                   <div class="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -2589,7 +2829,9 @@
                     >
                       {syncingLoTWAction === 'download'
                         ? 'Queuing download...'
-                        : 'Download LoTW confirmations'}
+                        : downloadSinceDate
+                          ? `Download confirmations from ${downloadSinceDate}`
+                          : 'Download LoTW confirmations'}
                     </button>
                   </div>
 
@@ -2761,17 +3003,31 @@
                       <tr>
                         <th>Provider</th>
                         <th>Credential scope</th>
+                        <th>Schedule</th>
                         <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {#each EXTERNAL_SYNC_PROVIDERS as svc (svc.value)}
+                        {@const sched = syncSchedules.find((s) => String(s.provider).toLowerCase() === svc.value)}
                         <tr>
                           <td>
                             <strong>{svc.label}</strong>
                             <span class="text-xs text-muted mono"> ({svc.value})</span>
                           </td>
                           <td class="text-muted">{svc.scope}</td>
+                          <td>
+                            {#if sched?.enabled}
+                              <StatusBadge
+                                variant="confirmed"
+                                label={`Auto (${formatIntervalMinutes(sched.interval_minutes)})`}
+                              />
+                            {:else if sched}
+                              <StatusBadge variant="unworked" label="Paused" />
+                            {:else}
+                              <StatusBadge variant="unworked" label="Manual" />
+                            {/if}
+                          </td>
                           <td>
                             <div class="flex flex-wrap gap-2">
                               <button
@@ -2789,11 +3045,14 @@
                                   type="button"
                                   class="btn btn-sm"
                                   disabled={syncingProviderAction !== ''}
+                                  title={downloadSinceDate ? `Download confirmations from ${downloadSinceDate}` : 'Download confirmations since last sync'}
                                   onclick={() => handleTriggerProviderSync(svc.value, 'download')}
                                 >
                                   {syncingProviderAction === `${svc.value}:download`
                                     ? 'Queuing download...'
-                                    : 'Download'}
+                                    : downloadSinceDate
+                                      ? `Download (${downloadSinceDate})`
+                                      : 'Download'}
                                 </button>
                               {/if}
                             </div>
@@ -2842,8 +3101,8 @@
                       <th>Callsign</th>
                       <th>Serial</th>
                       <th>Status</th>
-                      <th>QSO date range</th>
-                      <th>Expires (UTC)</th>
+                      <th>QSO end date</th>
+                      <th>Certificate expiry</th>
                       <th>Last upload</th>
                       <th>Actions</th>
                     </tr>
@@ -2851,9 +3110,17 @@
                   <tbody>
                     {#each lotwCerts as cert (cert.id)}
                       {@const badge = certBadge(cert)}
-                      <tr>
+                      {@const qsoEndWarn = certQsoEndBadge(cert)}
+                      {@const uploadBadge = uploadStatusBadge(cert.last_upload_status)}
+                      {@const superseded = isCertSuperseded(cert)}
+                      <tr class={superseded ? 'opacity-70 bg-subtle/60' : ''}>
                         <td>
-                          <span class="callsign">{cert.callsign}</span>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="callsign">{cert.callsign}</span>
+                            {#if superseded}
+                              <StatusBadge variant="unworked" label="Superseded" />
+                            {/if}
+                          </div>
                           {#if cert.dxcc}
                             <div class="text-xs text-muted mono">DXCC {cert.dxcc}</div>
                           {/if}
@@ -2862,23 +3129,52 @@
                         <td>
                           <StatusBadge variant={badge.variant} label={badge.label} />
                         </td>
-                        <td class="mono whitespace-nowrap">
-                          {formatDateOnly(cert.qso_start_date)} to {cert.qso_end_date ? formatDateOnly(cert.qso_end_date) : formatDateOnly(cert.not_after)}
-                        </td>
-                        <td class="mono whitespace-nowrap">{formatIsoDate(cert.not_after)}</td>
                         <td>
-                          <div class="mono whitespace-nowrap">{formatIsoDate(cert.last_upload_at)}</div>
-                          {#if cert.last_upload_status}
-                            <div class="text-xs text-muted">{cert.last_upload_status}</div>
-                          {/if}
+                          <div class="flex flex-col gap-1">
+                            <span class="mono whitespace-nowrap text-xs">
+                              {formatDateOnly(cert.qso_start_date)} to {cert.qso_end_date ? formatDateOnly(cert.qso_end_date) : formatDateOnly(cert.not_after)}
+                            </span>
+                            {#if qsoEndWarn && !superseded}
+                              <div>
+                                <StatusBadge variant={qsoEndWarn.variant} label={qsoEndWarn.label} />
+                              </div>
+                            {/if}
+                          </div>
+                        </td>
+                        <td>
+                          <div class="flex flex-col gap-1">
+                            <span class="mono whitespace-nowrap">{formatIsoDate(cert.not_after)}</span>
+                            {#if !superseded && (cert.expired || cert.expiring_soon)}
+                              <div>
+                                <StatusBadge
+                                  variant={cert.expired ? 'alert' : 'worked'}
+                                  label={cert.expired ? 'NotAfter passed' : `NotAfter in ${cert.days_until_expiry}d`}
+                                />
+                              </div>
+                            {/if}
+                          </div>
+                        </td>
+                        <td>
+                          <div class="flex flex-col gap-1">
+                            <span class="mono whitespace-nowrap">{formatIsoDate(cert.last_upload_at)}</span>
+                            {#if uploadBadge}
+                              <div>
+                                <StatusBadge variant={uploadBadge.variant} label={uploadBadge.label} />
+                              </div>
+                            {:else if !cert.last_upload_at}
+                              <div>
+                                <StatusBadge variant="unworked" label="Never uploaded" />
+                              </div>
+                            {/if}
+                          </div>
                         </td>
                         <td>
                           <div class="flex flex-wrap gap-2">
                             <button
                               type="button"
                               class="btn btn-sm"
-                              disabled={cert.expired || savingSection === 'lotw-renew'}
-                              title={cert.expired ? 'Expired certificates cannot be renewed' : 'Request certificate renewal'}
+                              disabled={cert.expired || superseded || savingSection === 'lotw-renew'}
+                              title={superseded ? 'Superseded certificates cannot be renewed' : cert.expired ? 'Expired certificates cannot be renewed' : 'Request certificate renewal'}
                               onclick={() => startRenewalConfirm(cert)}
                             >
                               Renew (.tq5)
