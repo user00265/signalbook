@@ -1,6 +1,7 @@
 <script>
   import { api, ApiError } from '../lib/api.js';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import TabBar from '../lib/components/TabBar.svelte';
 
   let {
     bootstrap = null,
@@ -9,6 +10,19 @@
     initialTab = 'profile',
     navigationNonce = 0
   } = $props();
+
+  const MAIN_TABS = [
+    { id: 'profile', label: 'Profile & callsigns' },
+    { id: 'api-keys', label: 'API keys' },
+    { id: 'station', label: 'Station setup' },
+    { id: 'providers', label: 'Sync & LoTW' }
+  ];
+
+  const SYNC_SUB_TABS = [
+    { id: 'accounts', label: 'Accounts' },
+    { id: 'sync', label: 'Sync & schedules' },
+    { id: 'certs', label: 'LoTW certificates' }
+  ];
 
   const TIMEZONES = [
     'UTC',
@@ -24,6 +38,13 @@
     'Australia/Sydney'
   ];
 
+  const ROLE_OPTIONS = [
+    { value: 'officer', label: 'Officer' },
+    { value: 'editor', label: 'Editor' },
+    { value: 'operator', label: 'Operator' },
+    { value: 'viewer', label: 'Viewer' }
+  ];
+
   const ROLE_BADGE_MAP = {
     officer: { variant: 'confirmed', label: 'Officer' },
     editor: { variant: 'queued', label: 'Editor' },
@@ -31,16 +52,21 @@
     viewer: { variant: 'unworked', label: 'Viewer' }
   };
 
-  let activeTab = $state('profile'); // 'profile' | 'api-keys' | 'logbooks' | 'locations' | 'providers'
+  function mapInitialTab(tab) {
+    if (tab === 'logbooks' || tab === 'locations' || tab === 'station') return 'station';
+    if (tab === 'profile' || tab === 'api-keys' || tab === 'providers') return tab;
+    return 'profile';
+  }
+
+  let activeTab = $state('profile'); // 'profile' | 'api-keys' | 'station' | 'providers'
+  let syncSubTab = $state('accounts'); // 'accounts' | 'sync' | 'certs'
 
   $effect(() => {
     const _n = navigationNonce;
-    if (['profile', 'api-keys', 'logbooks', 'locations', 'providers'].includes(initialTab)) {
-      activeTab = initialTab;
-    }
+    activeTab = mapInitialTab(initialTab);
   });
 
-  // Section feedback
+  // Sticky section feedback
   let savingSection = $state('');
   let sectionMessage = $state('');
   let sectionError = $state('');
@@ -72,6 +98,15 @@
   let newLogbookCallsign = $state('');
   let newLogbookKind = $state('personal');
   let newLogbookDescription = $state('');
+
+  // Club Member / Role Manager state
+  let membersLogbookId = $state('');
+  let logbookMembers = $state([]);
+  let membersLoading = $state(false);
+  let newMemberUsername = $state('');
+  let newMemberRole = $state('operator');
+  let updatingMemberUserId = $state('');
+  let removingMemberUserId = $state('');
 
   // Station Locations state
   let locationsLogbookId = $state('');
@@ -193,6 +228,17 @@
   let renewalAcknowledged = $state(false);
   let deletingCertId = $state('');
 
+  let selectedMembersLogbook = $derived(
+    logbooksList.find((lb) => String(lb.id) === String(membersLogbookId)) ||
+      activeLogbook ||
+      logbooksList[0] ||
+      null
+  );
+
+  let canManageSelectedMembers = $derived(
+    String(selectedMembersLogbook?.role || '').toLowerCase() === 'officer'
+  );
+
   let selectedSyncLogbook = $derived(
     logbooksList.find((lb) => String(lb.id) === String(syncLogbookId)) ||
       activeLogbook ||
@@ -248,6 +294,12 @@
       logbooksList = bootstrap.logbooks;
       if (
         logbooksList.length > 0 &&
+        !logbooksList.some((lb) => String(lb.id) === String(membersLogbookId))
+      ) {
+        membersLogbookId = String(activeLogbook?.id || logbooksList[0].id);
+      }
+      if (
+        logbooksList.length > 0 &&
         !logbooksList.some((lb) => String(lb.id) === String(locationsLogbookId))
       ) {
         locationsLogbookId = String(activeLogbook?.id || logbooksList[0].id);
@@ -283,7 +335,15 @@
   );
 
   $effect(() => {
-    if (activeTab === 'locations' && !creatingLocation && selectedLocationsLogbook?.id && selectedLocationId) {
+    if (activeTab === 'station' && selectedMembersLogbook?.id) {
+      loadLogbookMembers(selectedMembersLogbook.id);
+    } else if (!selectedMembersLogbook?.id) {
+      logbookMembers = [];
+    }
+  });
+
+  $effect(() => {
+    if (activeTab === 'station' && !creatingLocation && selectedLocationsLogbook?.id && selectedLocationId) {
       loadLocationCredentials(selectedLocationsLogbook.id, selectedLocationId);
     } else if (creatingLocation || !selectedLocationId) {
       locationCreds = [];
@@ -583,6 +643,7 @@
           locations: Array.isArray(res.locations) ? res.locations : []
         };
         logbooksList = [...logbooksList, created];
+        membersLogbookId = String(created.id);
       }
       newLogbookName = '';
       newLogbookCallsign = '';
@@ -595,6 +656,110 @@
         err instanceof ApiError ? err.message : 'Could not create logbook. Try again.';
     } finally {
       savingSection = '';
+    }
+  }
+
+  async function loadLogbookMembers(lbId) {
+    if (!lbId) return;
+    membersLoading = true;
+    try {
+      const res = await api.get(`/logbooks/${encodeURIComponent(lbId)}/members`);
+      if (String(selectedMembersLogbook?.id) === String(lbId)) {
+        logbookMembers = Array.isArray(res?.members) ? res.members : [];
+      }
+    } catch (err) {
+      if (String(selectedMembersLogbook?.id) === String(lbId)) {
+        logbookMembers = [];
+        sectionError =
+          err instanceof ApiError ? err.message : 'Could not load logbook members. Try again.';
+      }
+    } finally {
+      membersLoading = false;
+    }
+  }
+
+  async function handleAddMember(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lbId = selectedMembersLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook before managing members.';
+      return;
+    }
+    const targetUsername = newMemberUsername.trim();
+    if (!targetUsername) {
+      sectionError = 'Enter a username to add or update.';
+      return;
+    }
+
+    savingSection = 'members';
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(lbId)}/members`, {
+        username: targetUsername,
+        role: newMemberRole
+      });
+      if (res?.member) {
+        logbookMembers = [
+          ...logbookMembers.filter((m) => String(m.user_id) !== String(res.member.user_id)),
+          res.member
+        ];
+      } else {
+        await loadLogbookMembers(lbId);
+      }
+      newMemberUsername = '';
+      sectionMessage = `Saved ${targetUsername} as ${roleMeta(newMemberRole).label.toLowerCase()} for "${selectedMembersLogbook.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not save member role. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleUpdateMemberRole(member, nextRole) {
+    clearFeedback();
+    const lbId = selectedMembersLogbook?.id;
+    if (!lbId || !member?.user_id || member.role === nextRole) return;
+
+    updatingMemberUserId = member.user_id;
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(lbId)}/members`, {
+        user_id: member.user_id,
+        role: nextRole
+      });
+      if (res?.member) {
+        logbookMembers = logbookMembers.map((m) =>
+          String(m.user_id) === String(member.user_id) ? res.member : m
+        );
+      } else {
+        await loadLogbookMembers(lbId);
+      }
+      sectionMessage = `Updated ${member.username || member.user_id} to ${roleMeta(nextRole).label.toLowerCase()}.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not update member role. Try again.';
+    } finally {
+      updatingMemberUserId = '';
+    }
+  }
+
+  async function handleRemoveMember(member) {
+    clearFeedback();
+    const lbId = selectedMembersLogbook?.id;
+    if (!lbId || !member?.user_id) return;
+
+    removingMemberUserId = member.user_id;
+    try {
+      await api.delete(
+        `/logbooks/${encodeURIComponent(lbId)}/members/${encodeURIComponent(member.user_id)}`
+      );
+      logbookMembers = logbookMembers.filter((m) => String(m.user_id) !== String(member.user_id));
+      sectionMessage = `Removed ${member.username || member.user_id} from "${selectedMembersLogbook.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not remove member. Try again.';
+    } finally {
+      removingMemberUserId = '';
     }
   }
 
@@ -1225,83 +1390,72 @@
   }
 </script>
 
-<div class="settings-wrap">
-  <div class="tabs settings-tabs" role="tablist" aria-label="Settings sections">
-    <button
-      type="button"
-      role="tab"
-      id="settings-tab-profile"
-      aria-selected={activeTab === 'profile'}
-      aria-controls="settings-panel-profile"
-      class="tab-btn"
-      onclick={() => switchTab('profile')}
-    >
-      Profile & callsigns
-    </button>
-    <button
-      type="button"
-      role="tab"
-      id="settings-tab-api-keys"
-      aria-selected={activeTab === 'api-keys'}
-      aria-controls="settings-panel-api-keys"
-      class="tab-btn"
-      onclick={() => switchTab('api-keys')}
-    >
-      API keys
-    </button>
-    <button
-      type="button"
-      role="tab"
-      id="settings-tab-logbooks"
-      aria-selected={activeTab === 'logbooks'}
-      aria-controls="settings-panel-logbooks"
-      class="tab-btn"
-      onclick={() => switchTab('logbooks')}
-    >
-      Logbooks & club roles
-    </button>
-    <button
-      type="button"
-      role="tab"
-      id="settings-tab-locations"
-      aria-selected={activeTab === 'locations'}
-      aria-controls="settings-panel-locations"
-      class="tab-btn"
-      onclick={() => switchTab('locations')}
-    >
-      Station locations
-    </button>
-    <button
-      type="button"
-      role="tab"
-      id="settings-tab-providers"
-      aria-selected={activeTab === 'providers'}
-      aria-controls="settings-panel-providers"
-      class="tab-btn"
-      onclick={() => switchTab('providers')}
-    >
-      Sync providers & LoTW
-    </button>
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-xl font-semibold tracking-tight text-ink">Settings</h1>
+    {#if activeCallsign}
+      <StatusBadge variant="confirmed" label={activeCallsign} />
+    {/if}
   </div>
 
-  {#if sectionError}
-    <div class="alert alert-error" role="alert">
-      <span>{sectionError}</span>
-    </div>
-  {/if}
+  <div class="bg-surface border border-border rounded-lg px-3 pt-1">
+    <TabBar
+      tabs={MAIN_TABS}
+      active={activeTab}
+      ariaLabel="Settings sections"
+      onSelect={switchTab}
+    />
+  </div>
 
-  {#if sectionMessage}
-    <div class="alert alert-info" role="status" aria-live="polite">
-      <span>{sectionMessage}</span>
+  {#if sectionError || sectionMessage}
+    <div class="sticky top-16 z-20 flex flex-col gap-2">
+      {#if sectionError}
+        <div
+          class="alert alert-error justify-between items-center shadow-[var(--shadow-md)]"
+          role="alert"
+        >
+          <span>{sectionError}</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm shrink-0"
+            aria-label="Dismiss error"
+            onclick={() => {
+              sectionError = '';
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      {/if}
+
+      {#if sectionMessage}
+        <div
+          class="alert alert-info justify-between items-center shadow-[var(--shadow-md)]"
+          role="status"
+          aria-live="polite"
+        >
+          <span>{sectionMessage}</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm shrink-0"
+            aria-label="Dismiss notice"
+            onclick={() => {
+              sectionMessage = '';
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      {/if}
     </div>
   {/if}
 
   {#if activeTab === 'profile'}
     <div
-      id="settings-panel-profile"
+      id="panel-profile"
       role="tabpanel"
-      aria-labelledby="settings-tab-profile"
-      class="split-stack"
+      aria-labelledby="tab-profile"
+      class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start"
     >
       <section class="card">
         <div class="card-header">
@@ -1317,7 +1471,7 @@
         </div>
 
         <form class="card-body form-grid" onsubmit={handleSaveProfile} novalidate>
-          <div class="form-row">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="field">
               <label for="profile-callsign">Active operator callsign</label>
               <input
@@ -1327,18 +1481,6 @@
                 bind:value={activeCallsign}
                 required
               />
-            </div>
-
-            <div class="field">
-              <label for="profile-email">Email address</label>
-              <input
-                id="profile-email"
-                type="email"
-                class="input"
-                bind:value={email}
-                required
-              />
-              <span class="field-hint">Encrypted at rest in the database.</span>
             </div>
 
             <div class="field">
@@ -1354,36 +1496,47 @@
             </div>
           </div>
 
-          <div class="subdivider">
-            <h3>Change password (optional)</h3>
+          <div class="field">
+            <label for="profile-email">Email address</label>
+            <input
+              id="profile-email"
+              type="email"
+              class="input"
+              bind:value={email}
+              required
+            />
+            <span class="field-hint">Encrypted at rest in the database.</span>
           </div>
 
-          <div class="form-row">
-            <div class="field">
-              <label for="profile-current-password">Current password</label>
-              <input
-                id="profile-current-password"
-                type="password"
-                class="input"
-                autocomplete="current-password"
-                bind:value={currentPassword}
-              />
-            </div>
+          <div class="border-t border-border-muted pt-4 flex flex-col gap-3">
+            <h3 class="text-sm font-semibold text-ink">Change password (optional)</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="field">
+                <label for="profile-current-password">Current password</label>
+                <input
+                  id="profile-current-password"
+                  type="password"
+                  class="input"
+                  autocomplete="current-password"
+                  bind:value={currentPassword}
+                />
+              </div>
 
-            <div class="field">
-              <label for="profile-new-password">New password</label>
-              <input
-                id="profile-new-password"
-                type="password"
-                class="input"
-                autocomplete="new-password"
-                bind:value={newPassword}
-              />
-              <span class="field-hint">At least 8 characters. Leave blank to keep current password.</span>
+              <div class="field">
+                <label for="profile-new-password">New password</label>
+                <input
+                  id="profile-new-password"
+                  type="password"
+                  class="input"
+                  autocomplete="new-password"
+                  bind:value={newPassword}
+                />
+                <span class="field-hint">At least 8 characters. Leave blank to keep current password.</span>
+              </div>
             </div>
           </div>
 
-          <div class="form-actions">
+          <div class="flex justify-end gap-2">
             <button type="submit" class="btn btn-primary" disabled={savingSection === 'profile'}>
               {savingSection === 'profile' ? 'Saving...' : 'Save profile'}
             </button>
@@ -1402,17 +1555,17 @@
         </div>
 
         <form class="card-body form-grid" onsubmit={handleAddCallsign} novalidate>
-          <div class="prior-row">
+          <div class="flex flex-wrap items-center gap-2">
             <input
               id="new-prior-callsign"
               type="text"
-              class="input mono"
+              class="input mono flex-1 min-w-[180px]"
               aria-label="New callsign"
               bind:value={newCallsign}
               placeholder="Add callsign (for example N0QKG)"
             />
-            <label class="checkbox-row">
-              <input type="checkbox" bind:checked={newCallsignActive} />
+            <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+              <input type="checkbox" class="accent-[var(--accent)]" bind:checked={newCallsignActive} />
               <span>Set as active</span>
             </label>
             <button type="submit" class="btn" disabled={savingSection === 'callsigns'}>
@@ -1421,16 +1574,16 @@
           </div>
 
           {#if callsignsList.length > 0}
-            <ul class="chip-list" aria-label="Recorded callsigns">
+            <ul class="list-none m-0 p-0 flex flex-wrap gap-2" aria-label="Recorded callsigns">
               {#each callsignsList as item (item.id || item.callsign)}
-                <li class="call-chip">
-                  <span class="mono">{item.callsign}</span>
+                <li class="inline-flex items-center gap-2 px-2.5 py-1 border border-border rounded-full bg-subtle text-xs">
+                  <span class="mono font-semibold text-ink">{item.callsign}</span>
                   {#if item.is_active}
                     <StatusBadge variant="confirmed" label="Active" />
                   {:else}
                     <button
                       type="button"
-                      class="chip-action"
+                      class="border-0 bg-transparent text-accent text-xs font-medium cursor-pointer px-0.5 hover:underline"
                       disabled={savingSection === 'callsigns'}
                       onclick={() => handleActivateCallsign(item.callsign)}
                     >
@@ -1448,17 +1601,17 @@
     </div>
   {:else if activeTab === 'api-keys'}
     <div
-      id="settings-panel-api-keys"
+      id="panel-api-keys"
       role="tabpanel"
-      aria-labelledby="settings-tab-api-keys"
-      class="split-stack"
+      aria-labelledby="tab-api-keys"
+      class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start"
     >
       <section class="card">
         <div class="card-header">
           <div>
             <h2 class="card-title">Create API key</h2>
             <p class="card-subtitle">
-              Generate a scoped bearer token for CLI tools, scripts, or future remote station agents.
+              Generate a scoped bearer token for CLI tools, scripts, or remote station agents.
             </p>
           </div>
         </div>
@@ -1466,27 +1619,29 @@
         <form class="card-body form-grid" onsubmit={handleCreateApiKey} novalidate>
           {#if createdRawKey}
             <div class="alert alert-warning" role="status">
-              <div class="form-grid" style="width: 100%;">
+              <div class="flex flex-col gap-2 w-full">
                 <strong>Copy your new API key now</strong>
-                <p>This token is hashed before storage and cannot be viewed again.</p>
-                <code class="mono key-reveal">{createdRawKey}</code>
+                <p class="text-sm text-muted">This token is hashed before storage and cannot be viewed again.</p>
+                <code class="mono block px-3 py-2 border border-border rounded-sm bg-surface break-all select-all text-xs">
+                  {createdRawKey}
+                </code>
               </div>
             </div>
           {/if}
 
-          <div class="form-row">
-            <div class="field">
-              <label for="api-key-name">Key name</label>
-              <input
-                id="api-key-name"
-                type="text"
-                class="input"
-                bind:value={newKeyName}
-                placeholder="Shack logger script"
-                required
-              />
-            </div>
+          <div class="field">
+            <label for="api-key-name">Key name</label>
+            <input
+              id="api-key-name"
+              type="text"
+              class="input"
+              bind:value={newKeyName}
+              placeholder="Shack logger script"
+              required
+            />
+          </div>
 
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="field">
               <label for="api-key-scopes">Scopes</label>
               <input
@@ -1509,7 +1664,7 @@
             </div>
           </div>
 
-          <div class="form-actions">
+          <div class="flex justify-end gap-2">
             <button type="submit" class="btn btn-primary" disabled={savingSection === 'api-keys'}>
               {savingSection === 'api-keys' ? 'Creating...' : 'Create API key'}
             </button>
@@ -1527,9 +1682,9 @@
 
         <div class="card-body">
           {#if apiKeysLoading}
-            <p class="muted">Loading API keys...</p>
+            <p class="text-sm text-muted">Loading API keys...</p>
           {:else if apiKeys.length === 0}
-            <p class="muted">No API keys created yet.</p>
+            <p class="text-sm text-muted">No API keys created yet.</p>
           {:else}
             <div class="table-wrap">
               <table class="data-table">
@@ -1548,9 +1703,9 @@
                     <tr>
                       <td><strong>{key.name}</strong></td>
                       <td class="mono">{key.scopes}</td>
-                      <td class="mono">{formatIsoDate(key.created_at)}</td>
-                      <td class="mono">{formatIsoDate(key.last_used_at)}</td>
-                      <td class="mono">{key.expires_at ? formatIsoDate(key.expires_at) : 'Never'}</td>
+                      <td class="mono whitespace-nowrap">{formatIsoDate(key.created_at)}</td>
+                      <td class="mono whitespace-nowrap">{formatIsoDate(key.last_used_at)}</td>
+                      <td class="mono whitespace-nowrap">{key.expires_at ? formatIsoDate(key.expires_at) : 'Never'}</td>
                       <td>
                         <button
                           type="button"
@@ -1570,569 +1725,67 @@
         </div>
       </section>
     </div>
-  {:else if activeTab === 'logbooks'}
+  {:else if activeTab === 'station'}
     <div
-      id="settings-panel-logbooks"
+      id="panel-station"
       role="tabpanel"
-      aria-labelledby="settings-tab-logbooks"
-      class="split-stack"
+      aria-labelledby="tab-station"
+      class="flex flex-col gap-5"
     >
+      <!-- Top card: Logbooks & Club Roles -->
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Personal and club logbooks</h2>
+            <h2 class="card-title">Logbooks and club roles</h2>
             <p class="card-subtitle">
               Each logbook is tied 1:1 to a station callsign and owns its QSOs, station locations, and member roles.
             </p>
           </div>
         </div>
 
-        <div class="card-body">
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Logbook</th>
-                  <th>Station callsign</th>
-                  <th>Type</th>
-                  <th>Your role</th>
-                  <th>Locations</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each logbooksList as lb (lb.id)}
-                  {@const badge = roleMeta(lb.role)}
-                  <tr>
-                    <td>
-                      <strong>{lb.name}</strong>
-                      {#if lb.description}
-                        <div class="muted">{lb.description}</div>
-                      {/if}
-                    </td>
-                    <td><span class="callsign">{lb.callsign || lb.station_callsign}</span></td>
-                    <td>{lb.is_club || lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
-                    <td>
-                      <StatusBadge variant={badge.variant} label={badge.label} />
-                    </td>
-                    <td class="mono">{Array.isArray(lb.locations) ? lb.locations.length : 0}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Create logbook</h2>
-            <p class="card-subtitle">
-              Create a new personal logbook under your callsign or a shared club station logbook.
-            </p>
-          </div>
-        </div>
-
-        <form class="card-body form-grid" onsubmit={handleCreateLogbook} novalidate>
-          <div class="form-row">
-            <div class="field">
-              <label for="new-lb-name">Logbook name</label>
-              <input
-                id="new-lb-name"
-                type="text"
-                class="input"
-                bind:value={newLogbookName}
-                placeholder="Portable POTA"
-                required
-              />
-            </div>
-
-            <div class="field">
-              <label for="new-lb-call">Station callsign</label>
-              <input
-                id="new-lb-call"
-                type="text"
-                class="input mono"
-                bind:value={newLogbookCallsign}
-                placeholder="KF0ACN"
-                required
-              />
-            </div>
-
-            <div class="field">
-              <label for="new-lb-kind">Ownership type</label>
-              <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
-                <option value="personal">Personal logbook</option>
-                <option value="club">Club station logbook</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="field">
-            <label for="new-lb-desc">Description (optional)</label>
-            <input
-              id="new-lb-desc"
-              type="text"
-              class="input"
-              bind:value={newLogbookDescription}
-              placeholder="Portable activations and field operations"
-            />
-          </div>
-
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary" disabled={savingSection === 'logbooks'}>
-              {savingSection === 'logbooks' ? 'Creating...' : 'Create logbook'}
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
-  {:else if activeTab === 'locations'}
-    <div
-      id="settings-panel-locations"
-      role="tabpanel"
-      aria-labelledby="settings-tab-locations"
-      class="locations-grid"
-    >
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Station locations</h2>
-            <p class="card-subtitle">Select a location to edit or add a new operating site.</p>
-          </div>
-          <button type="button" class="btn btn-sm" onclick={startNewLocation}>
-            New location
-          </button>
-        </div>
-
-        <div class="card-body location-list">
-          {#if logbooksList.length > 1}
-            <div class="field">
-              <label for="loc-logbook-select">Logbook</label>
-              <select
-                id="loc-logbook-select"
-                class="select"
-                bind:value={locationsLogbookId}
-                onchange={() => {
-                  creatingLocation = false;
-                  selectedLocationId = '';
-                }}
-              >
-                {#each logbooksList as lb}
-                  <option value={String(lb.id)}>{lb.name} ({lb.callsign})</option>
-                {/each}
-              </select>
-            </div>
-          {/if}
-
-          {#if scopedLocations.length === 0}
-            <p class="muted">No station locations configured for this logbook yet.</p>
-          {:else}
-            {#each scopedLocations as loc (loc.id)}
-              {@const g = loc.gridsquare || loc.my_gridsquare}
-              {@const d = loc.dxcc ?? loc.my_dxcc}
-              {@const st = loc.state || loc.my_state}
-              {@const cty = loc.county || loc.my_county}
-              {@const pota = loc.pota_ref || loc.my_pota_ref}
-              {@const iota = loc.iota || loc.my_iota}
-              <button
-                type="button"
-                class="location-item"
-                class:selected={!creatingLocation && String(loc.id) === String(selectedLocationId)}
-                onclick={() => selectLocation(loc)}
-              >
-                <div class="location-item-head">
-                  <strong>{loc.name}{loc.is_default ? ' (Default)' : ''}</strong>
-                  <span class="callsign">{loc.station_callsign}</span>
-                </div>
-                <div class="location-item-meta">
-                  {#if g}
-                    <span class="mono">{g}</span>
-                  {/if}
-                  {#if d}
-                    <span>DXCC <span class="mono">{d}</span></span>
-                  {/if}
-                  {#if st}
-                    <span>{st}{cty ? `, ${cty}` : ''}</span>
-                  {/if}
-                  {#if pota}
-                    <span class="mono">POTA {pota}</span>
-                  {/if}
-                  {#if iota}
-                    <span class="mono">IOTA {iota}</span>
-                  {/if}
-                </div>
-              </button>
-            {/each}
-          {/if}
-        </div>
-      </section>
-
-      <div class="split-stack">
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">
-                {creatingLocation || !selectedLocationId ? 'New station location' : 'Location details'}
-              </h2>
-              <p class="card-subtitle">
-                Snapshotted onto every QSO logged or imported under this station location.
-              </p>
-            </div>
-          </div>
-
-          <form class="card-body form-grid" onsubmit={handleSaveLocation} novalidate>
-            <div class="form-row">
-              <div class="field">
-                <label for="loc-name">Location name</label>
-                <input id="loc-name" type="text" class="input" bind:value={locName} required />
-              </div>
-              <div class="field">
-                <label for="loc-callsign">Station callsign</label>
-                <input id="loc-callsign" type="text" class="input mono" bind:value={locCallsign} required />
-              </div>
-              <div class="field">
-                <label for="loc-grid">Maidenhead grid</label>
-                <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} placeholder="EN34" />
-              </div>
-            </div>
-
-            <div class="form-row">
-              <div class="field">
-                <label for="loc-dxcc">DXCC entity</label>
-                <input id="loc-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={locDxcc} placeholder="291" />
-              </div>
-              <div class="field">
-                <label for="loc-cq">CQ zone</label>
-                <input id="loc-cq" type="text" inputmode="numeric" class="input mono" bind:value={locCqZone} />
-              </div>
-              <div class="field">
-                <label for="loc-itu">ITU zone</label>
-                <input id="loc-itu" type="text" inputmode="numeric" class="input mono" bind:value={locItuZone} />
-              </div>
-              <div class="field">
-                <label for="loc-power">Power (watts)</label>
-                <input id="loc-power" type="text" inputmode="numeric" class="input mono" bind:value={locPowerWatts} />
-              </div>
-            </div>
-
-            <div class="form-row">
-              <div class="field">
-                <label for="loc-state">State / primary subdivision</label>
-                <input id="loc-state" type="text" class="input mono" bind:value={locState} />
-              </div>
-              <div class="field">
-                <label for="loc-county">County</label>
-                <input id="loc-county" type="text" class="input" bind:value={locCounty} />
-              </div>
-            </div>
-
-            <div class="form-row">
-              <div class="field">
-                <label for="loc-pota">POTA reference</label>
-                <input id="loc-pota" type="text" class="input mono" bind:value={locPota} placeholder="US-2485" />
-              </div>
-              <div class="field">
-                <label for="loc-sota">SOTA reference</label>
-                <input id="loc-sota" type="text" class="input mono" bind:value={locSota} placeholder="W0M/..." />
-              </div>
-              <div class="field">
-                <label for="loc-iota">IOTA reference</label>
-                <input id="loc-iota" type="text" class="input mono" bind:value={locIota} placeholder="NA-099" />
-              </div>
-              <div class="field">
-                <label for="loc-wwff">WWFF reference</label>
-                <input id="loc-wwff" type="text" class="input mono" bind:value={locWwff} placeholder="KFF-2485" />
-              </div>
-            </div>
-
-            <label class="checkbox-row">
-              <input type="checkbox" bind:checked={locIsDefault} />
-              <span>Default station location for this logbook</span>
-            </label>
-
-            <div class="form-actions">
-              {#if creatingLocation && scopedLocations.length > 0}
-                <button
-                  type="button"
-                  class="btn"
-                  onclick={() => selectLocation(scopedLocations[0])}
-                >
-                  Cancel
-                </button>
-              {/if}
-              <button type="submit" class="btn btn-primary" disabled={savingSection === 'locations'}>
-                {#if savingSection === 'locations'}
-                  Saving...
-                {:else if creatingLocation || !selectedLocationId}
-                  Create station location
-                {:else}
-                  Save station location
-                {/if}
-              </button>
-            </div>
-          </form>
-        </section>
-
-        {#if !creatingLocation && selectedLocationId}
-          <section class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Station-location sync credentials</h2>
-                <p class="card-subtitle">
-                  Scope QRZ Logbook API keys, HRDlog upload codes, eQSL QTH nicknames, and real-time endpoints to this specific location.
-                </p>
-              </div>
-              <StatusBadge variant="confirmed" label="Encrypted at rest" />
-            </div>
-
-            <div class="card-body form-grid">
-              {#if locationCredsLoading}
-                <p class="muted">Loading station-location credentials...</p>
-              {:else if locationCreds.length === 0}
-                <p class="muted">No provider credentials configured for this station location yet.</p>
-              {:else}
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>Provider</th>
-                        <th>Username / QTH</th>
-                        <th>Secret</th>
-                        <th>Real-time</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {#each locationCreds as cred (cred.id || cred.provider)}
-                        <tr>
-                          <td>
-                            <strong>{locationCredProviderLabel(cred.provider)}</strong>
-                            {#if cred.endpoint_url}
-                              <div class="muted mono">{cred.endpoint_url}</div>
-                            {/if}
-                          </td>
-                          <td class="mono">{cred.username || '-'}</td>
-                          <td>
-                            <StatusBadge
-                              variant={cred.has_secret ? 'confirmed' : 'unworked'}
-                              label={cred.has_secret ? 'Stored' : 'None'}
-                            />
-                          </td>
-                          <td>
-                            <StatusBadge
-                              variant={cred.realtime_enabled ? 'confirmed' : 'unworked'}
-                              label={cred.realtime_enabled ? 'Enabled' : 'Manual'}
-                            />
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              class="btn btn-danger btn-sm"
-                              disabled={deletingLocCredProvider === cred.provider}
-                              onclick={() => handleDeleteLocationCredential(cred)}
-                            >
-                              {deletingLocCredProvider === cred.provider ? 'Removing...' : 'Remove'}
-                            </button>
-                          </td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-
-              <form class="provider-block form-grid" onsubmit={handleSaveLocationCredential} novalidate>
-                <h3>Save location credential</h3>
-                <div class="form-row">
-                  <div class="field">
-                    <label for="loc-cred-provider">Provider</label>
-                    <select id="loc-cred-provider" class="select" bind:value={locCredProvider}>
-                      {#each LOCATION_CRED_PROVIDERS as opt}
-                        <option value={opt.value}>{opt.label}</option>
-                      {/each}
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="loc-cred-username">{selectedLocCredSpec.userLabel}</label>
-                    <input
-                      id="loc-cred-username"
-                      type="text"
-                      class="input mono"
-                      bind:value={locCredUsername}
-                      placeholder={locCallsign || activeCallsign || 'KF0ACN'}
-                      autocomplete="off"
-                    />
-                  </div>
-                  <div class="field">
-                    <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
-                    <input
-                      id="loc-cred-secret"
-                      type="password"
-                      class="input"
-                      bind:value={locCredSecret}
-                      placeholder="Encrypted at rest"
-                      autocomplete="off"
-                    />
-                  </div>
-                </div>
-
-                {#if selectedLocCredSpec.supportsEndpoint}
-                  <div class="field">
-                    <label for="loc-cred-endpoint">Custom endpoint URL (optional)</label>
-                    <input
-                      id="loc-cred-endpoint"
-                      type="url"
-                      class="input mono"
-                      bind:value={locCredEndpoint}
-                      placeholder="Leave blank to use default service endpoint"
-                    />
-                  </div>
-                {/if}
-
-                <label class="checkbox-row">
-                  <input type="checkbox" bind:checked={locCredRealtime} />
-                  <span>Enable real-time QSO push for this location</span>
-                </label>
-
-                <div class="form-actions">
-                  <button
-                    type="submit"
-                    class="btn btn-primary"
-                    disabled={savingSection === 'location-creds'}
-                  >
-                    {savingSection === 'location-creds' ? 'Saving...' : 'Save location credential'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Reapply station location to existing QSOs</h2>
-                <p class="card-subtitle">
-                  Editing a station location never rewrites historical contacts automatically. Use this action to refresh snapshotted MY_* fields on existing QSOs linked to this location.
-                </p>
-              </div>
-            </div>
-
-            <div class="card-body form-grid">
-              {#if !showReapplyConfirm}
-                <div>
-                  <button
-                    type="button"
-                    class="btn"
-                    onclick={() => {
-                      showReapplyConfirm = true;
-                      reapplyConfirmed = false;
-                    }}
-                  >
-                    Reapply station location to existing QSOs
-                  </button>
-                </div>
-              {:else}
-                <div class="alert alert-warning" role="note">
-                  <div class="form-grid">
-                    <strong>Confirm bulk snapshot update</strong>
-                    <p>
-                      This updates snapshotted station callsign, gridsquare, DXCC, state, county, and
-                      POTA/SOTA/IOTA/WWFF fields on every existing QSO linked to
-                      <strong>{locName || 'this location'}</strong>.
-                    </p>
-                    <label class="checkbox-row">
-                      <input type="checkbox" bind:checked={reapplyConfirmed} />
-                      <span>I want to update historical QSO snapshots for this station location.</span>
-                    </label>
-                    <div class="inline-actions">
-                      <button
-                        type="button"
-                        class="btn btn-primary"
-                        disabled={!reapplyConfirmed || savingSection === 'locations'}
-                        onclick={handleReapplyLocation}
-                      >
-                        Confirm reapply
-                      </button>
-                      <button
-                        type="button"
-                        class="btn"
-                        onclick={() => {
-                          showReapplyConfirm = false;
-                          reapplyConfirmed = false;
-                        }}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              {/if}
-            </div>
-          </section>
-        {/if}
-      </div>
-    </div>
-  {:else}
-    <div
-      id="settings-panel-providers"
-      role="tabpanel"
-      aria-labelledby="settings-tab-providers"
-      class="split-stack"
-    >
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Account-scoped sync providers</h2>
-            <p class="card-subtitle">
-              Credentials are encrypted at rest and linked explicitly to each logbook.
-            </p>
-          </div>
-          <StatusBadge variant="confirmed" label="Encrypted at rest" />
-        </div>
-
-        <div class="card-body form-grid">
-          {#if providersLoading}
-            <p class="muted">Loading provider accounts...</p>
-          {:else if providerAccounts.length === 0}
-            <p class="muted">No provider accounts configured yet.</p>
+        <div class="card-body flex flex-col gap-5">
+          {#if logbooksList.length === 0}
+            <p class="text-sm text-muted">No logbooks created yet.</p>
           {:else}
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Provider</th>
-                    <th>Label</th>
-                    <th>Username</th>
-                    <th>Secret</th>
-                    <th>Updated</th>
-                    <th>Actions</th>
+                    <th>Logbook</th>
+                    <th>Station callsign</th>
+                    <th>Type</th>
+                    <th>Your role</th>
+                    <th class="num">Locations</th>
+                    <th class="num">Roles</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {#each providerAccounts as acct (acct.id)}
-                    <tr>
+                  {#each logbooksList as lb (lb.id)}
+                    {@const badge = roleMeta(lb.role)}
+                    {@const isSelected = String(lb.id) === String(selectedMembersLogbook?.id)}
+                    <tr class={isSelected ? 'bg-confirmed-bg/40' : ''}>
                       <td>
-                        <strong>{providerLabel(acct.provider)}</strong>
-                        <span class="muted mono"> ({acct.provider})</span>
+                        <strong>{lb.name}</strong>
+                        {#if lb.description}
+                          <div class="text-xs text-muted">{lb.description}</div>
+                        {/if}
                       </td>
-                      <td>{acct.label || providerLabel(acct.provider)}</td>
-                      <td class="mono">{acct.username || '-'}</td>
+                      <td><span class="callsign">{lb.callsign || lb.station_callsign}</span></td>
+                      <td>{lb.is_club || lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
                       <td>
-                        <StatusBadge
-                          variant={acct.has_secret ? 'confirmed' : 'unworked'}
-                          label={acct.has_secret ? 'Stored' : 'None'}
-                        />
+                        <StatusBadge variant={badge.variant} label={badge.label} />
                       </td>
-                      <td class="mono">{formatIsoDate(acct.updated_at)}</td>
-                      <td>
+                      <td class="num">{Array.isArray(lb.locations) ? lb.locations.length : 0}</td>
+                      <td class="num">
                         <button
                           type="button"
-                          class="btn btn-danger btn-sm"
-                          disabled={deletingAccountId === acct.id}
-                          onclick={() => handleDeleteProviderAccount(acct)}
+                          class="btn btn-sm {isSelected ? 'btn-primary' : ''}"
+                          onclick={() => {
+                            membersLogbookId = String(lb.id);
+                            clearFeedback();
+                          }}
                         >
-                          {deletingAccountId === acct.id ? 'Deleting...' : 'Delete'}
+                          {isSelected ? 'Managing roles' : 'Manage roles'}
                         </button>
                       </td>
                     </tr>
@@ -2142,264 +1795,664 @@
             </div>
           {/if}
 
-          <form class="provider-block form-grid" onsubmit={handleCreateProviderAccount} novalidate>
-            <h3>Add provider account</h3>
-            <div class="form-row">
-              <div class="field">
-                <label for="provider-type">Provider</label>
-                <select id="provider-type" class="select" bind:value={newProviderType}>
-                  {#each PROVIDER_OPTIONS as opt}
-                    <option value={opt.value}>{opt.label}</option>
-                  {/each}
-                </select>
-              </div>
-              <div class="field">
-                <label for="provider-label">Label (optional)</label>
-                <input
-                  id="provider-label"
-                  type="text"
-                  class="input"
-                  bind:value={newProviderLabel}
-                  placeholder="Personal LoTW download"
-                />
-              </div>
-              <div class="field">
-                <label for="provider-username">Username / email</label>
-                <input
-                  id="provider-username"
-                  type="text"
-                  class="input mono"
-                  bind:value={newProviderUsername}
-                  placeholder={activeCallsign || 'KF0ACN'}
-                  autocomplete="off"
-                />
-              </div>
-              <div class="field">
-                <label for="provider-secret">Password / API secret</label>
-                <input
-                  id="provider-secret"
-                  type="password"
-                  class="input"
-                  bind:value={newProviderSecret}
-                  placeholder="Encrypted at rest"
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="submit" class="btn btn-primary" disabled={savingSection === 'providers'}>
-                {savingSection === 'providers' ? 'Saving...' : 'Add provider account'}
-              </button>
-            </div>
-          </form>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">LoTW logbook sync</h2>
-            <p class="card-subtitle">
-              Upload signed QSOs or download QSL confirmations for a logbook. Uploads use callsign certificates below; downloads use a linked LoTW account.
-            </p>
-          </div>
-          {#if selectedSyncLogbook}
-            <span class="callsign">{selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}</span>
-          {/if}
-        </div>
-
-        <div class="card-body form-grid">
-          {#if logbooksList.length === 0}
-            <p class="muted">Create a logbook before triggering LoTW sync jobs.</p>
-          {:else}
-            <div class="form-row">
-              <div class="field">
-                <label for="lotw-sync-logbook">Logbook</label>
-                <select id="lotw-sync-logbook" class="select" bind:value={syncLogbookId}>
-                  {#each logbooksList as lb}
-                    <option value={String(lb.id)}>
-                      {lb.name} ({lb.callsign || lb.station_callsign})
-                    </option>
-                  {/each}
-                </select>
-              </div>
-            </div>
-
-            <div class="inline-actions">
-              <button
-                type="button"
-                class="btn btn-primary"
-                disabled={syncingLoTWAction !== ''}
-                onclick={handleTriggerLoTWUpload}
-              >
-                {syncingLoTWAction === 'upload' ? 'Queuing upload...' : 'Upload QSOs to LoTW'}
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={syncingLoTWAction !== ''}
-                onclick={handleTriggerLoTWDownload}
-              >
-                {syncingLoTWAction === 'download'
-                  ? 'Queuing download...'
-                  : 'Download LoTW confirmations'}
-              </button>
-            </div>
-
-            {#if lotwProviderAccounts.length > 0}
-              <form class="provider-block form-grid" onsubmit={handleLinkLoTWAccount} novalidate>
-                <h3>Link LoTW download account to logbook</h3>
-                <div class="prior-row">
-                  <select
-                    id="lotw-link-account"
-                    class="select"
-                    aria-label="LoTW provider account"
-                    bind:value={linkAccountId}
-                  >
-                    {#each lotwProviderAccounts as acct (acct.id)}
-                      <option value={String(acct.id)}>
-                        {acct.label || 'ARRL LoTW'} ({acct.username || acct.id})
-                      </option>
-                    {/each}
-                  </select>
-                  <button type="submit" class="btn" disabled={syncingLoTWAction !== ''}>
-                    {syncingLoTWAction === 'link' ? 'Linking...' : 'Link to logbook'}
-                  </button>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <!-- Inline Club Member / Role Manager -->
+            <div class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-ink">
+                    Club members and roles{selectedMembersLogbook ? `: ${selectedMembersLogbook.name}` : ''}
+                  </h3>
+                  <p class="text-xs text-muted mt-0.5">
+                    Assign officer, editor, operator, or viewer permissions on this logbook.
+                  </p>
                 </div>
-              </form>
-            {/if}
-          {/if}
-        </div>
-      </section>
+                {#if selectedMembersLogbook}
+                  <span class="callsign text-xs">
+                    {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
+                  </span>
+                {/if}
+              </div>
 
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">External logbook sync</h2>
-            <p class="card-subtitle">
-              Queue background uploads or confirmation downloads for the selected logbook across external services.
-            </p>
-          </div>
-          {#if selectedSyncLogbook}
-            <span class="callsign">{selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}</span>
-          {/if}
-        </div>
+              {#if !selectedMembersLogbook}
+                <p class="text-sm text-muted">Select a logbook above to view or edit members.</p>
+              {:else}
+                {#if membersLoading}
+                  <p class="text-sm text-muted">Loading members...</p>
+                {:else if logbookMembers.length === 0}
+                  <p class="text-sm text-muted">No members returned for this logbook.</p>
+                {:else}
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>Member</th>
+                          <th>Role</th>
+                          <th class="num">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each logbookMembers as member (member.user_id || member.id)}
+                          {@const badge = roleMeta(member.role)}
+                          <tr>
+                            <td>
+                              <strong class="text-ink">{member.username || member.user_id}</strong>
+                              {#if member.active_callsign}
+                                <div class="mono text-xs text-muted">{member.active_callsign}</div>
+                              {/if}
+                            </td>
+                            <td>
+                              {#if canManageSelectedMembers}
+                                <select
+                                  class="select py-1 text-xs min-h-[30px]"
+                                  aria-label={`Role for ${member.username || member.user_id}`}
+                                  value={member.role}
+                                  disabled={updatingMemberUserId === member.user_id}
+                                  onchange={(e) => handleUpdateMemberRole(member, e.currentTarget.value)}
+                                >
+                                  {#each ROLE_OPTIONS as opt}
+                                    <option value={opt.value}>{opt.label}</option>
+                                  {/each}
+                                </select>
+                              {:else}
+                                <StatusBadge variant={badge.variant} label={badge.label} />
+                              {/if}
+                            </td>
+                            <td class="num">
+                              {#if canManageSelectedMembers}
+                                <button
+                                  type="button"
+                                  class="btn btn-danger btn-sm"
+                                  disabled={removingMemberUserId === member.user_id}
+                                  onclick={() => handleRemoveMember(member)}
+                                >
+                                  {removingMemberUserId === member.user_id ? 'Removing...' : 'Remove'}
+                                </button>
+                              {:else}
+                                <span class="text-xs text-muted">Read only</span>
+                              {/if}
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
 
-        <div class="card-body form-grid">
-          {#if logbooksList.length === 0}
-            <p class="muted">Create a logbook before triggering external sync jobs.</p>
-          {:else}
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Provider</th>
-                    <th>Credential scope</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each EXTERNAL_SYNC_PROVIDERS as svc (svc.value)}
-                    <tr>
-                      <td>
-                        <strong>{svc.label}</strong>
-                        <span class="muted mono"> ({svc.value})</span>
-                      </td>
-                      <td class="muted">{svc.scope}</td>
-                      <td>
-                        <div class="inline-actions">
-                          <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled={syncingProviderAction !== ''}
-                            onclick={() => handleTriggerProviderSync(svc.value, 'upload')}
-                          >
-                            {syncingProviderAction === `${svc.value}:upload`
-                              ? 'Queuing upload...'
-                              : 'Upload'}
-                          </button>
-                          {#if svc.supportsDownload}
-                            <button
-                              type="button"
-                              class="btn btn-sm"
-                              disabled={syncingProviderAction !== ''}
-                              onclick={() => handleTriggerProviderSync(svc.value, 'download')}
-                            >
-                              {syncingProviderAction === `${svc.value}:download`
-                                ? 'Queuing download...'
-                                : 'Download'}
-                            </button>
-                          {/if}
-                        </div>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+                {#if canManageSelectedMembers}
+                  <form class="flex flex-wrap items-end gap-2 pt-1" onsubmit={handleAddMember} novalidate>
+                    <div class="field flex-1 min-w-[150px]">
+                      <label for="member-username">Username</label>
+                      <input
+                        id="member-username"
+                        type="text"
+                        class="input"
+                        bind:value={newMemberUsername}
+                        placeholder="k6wx"
+                        required
+                      />
+                    </div>
+                    <div class="field w-32">
+                      <label for="member-role">Role</label>
+                      <select id="member-role" class="select" bind:value={newMemberRole}>
+                        {#each ROLE_OPTIONS as opt}
+                          <option value={opt.value}>{opt.label}</option>
+                        {/each}
+                      </select>
+                    </div>
+                    <button
+                      type="submit"
+                      class="btn btn-primary"
+                      disabled={savingSection === 'members'}
+                    >
+                      {savingSection === 'members' ? 'Saving...' : 'Add member'}
+                    </button>
+                  </form>
+                {:else}
+                  <p class="text-xs text-muted">
+                    Only logbook officers can add, change, or remove members.
+                  </p>
+                {/if}
+              {/if}
             </div>
-          {/if}
+
+            <!-- Create Logbook Form -->
+            <form
+              class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+              onsubmit={handleCreateLogbook}
+              novalidate
+            >
+              <div>
+                <h3 class="text-sm font-semibold text-ink">Create logbook</h3>
+                <p class="text-xs text-muted mt-0.5">
+                  Start a personal logbook under your callsign or a shared club station logbook.
+                </p>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="field">
+                  <label for="new-lb-name">Logbook name</label>
+                  <input
+                    id="new-lb-name"
+                    type="text"
+                    class="input"
+                    bind:value={newLogbookName}
+                    placeholder="Portable POTA"
+                    required
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="new-lb-call">Station callsign</label>
+                  <input
+                    id="new-lb-call"
+                    type="text"
+                    class="input mono"
+                    bind:value={newLogbookCallsign}
+                    placeholder="KF0ACN"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="field">
+                  <label for="new-lb-kind">Ownership type</label>
+                  <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
+                    <option value="personal">Personal logbook</option>
+                    <option value="club">Club station logbook</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="new-lb-desc">Description (optional)</label>
+                  <input
+                    id="new-lb-desc"
+                    type="text"
+                    class="input"
+                    bind:value={newLogbookDescription}
+                    placeholder="Portable activations"
+                  />
+                </div>
+              </div>
+
+              <div class="flex justify-end pt-1">
+                <button type="submit" class="btn btn-primary" disabled={savingSection === 'logbooks'}>
+                  {savingSection === 'logbooks' ? 'Creating...' : 'Create logbook'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       </section>
 
+      <!-- Bottom card: Station Locations Master-Detail -->
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Scheduled exports & sync</h2>
+            <h2 class="card-title">Station locations</h2>
             <p class="card-subtitle">
-              Configure periodic background uploads and confirmation downloads for the selected logbook.
+              Snapshotted onto every QSO logged or imported under the selected operating site.
             </p>
           </div>
-          {#if selectedSyncLogbook}
-            <span class="callsign">{selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}</span>
-          {/if}
+          <button type="button" class="btn btn-sm" onclick={startNewLocation}>
+            New location
+          </button>
         </div>
 
-        <div class="card-body form-grid">
-          {#if logbooksList.length === 0}
-            <p class="muted">Create a logbook before configuring scheduled sync jobs.</p>
-          {:else}
-            {#if syncSchedulesLoading}
-              <p class="muted">Loading sync schedules...</p>
-            {:else if syncSchedules.length === 0}
-              <p class="muted">No scheduled sync rules configured for this logbook yet.</p>
+        <div class="card-body grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <!-- Left: Location Selector -->
+          <div class="lg:col-span-4 flex flex-col gap-3">
+            {#if logbooksList.length > 1}
+              <div class="field">
+                <label for="loc-logbook-select">Logbook</label>
+                <select
+                  id="loc-logbook-select"
+                  class="select"
+                  bind:value={locationsLogbookId}
+                  onchange={() => {
+                    creatingLocation = false;
+                    selectedLocationId = '';
+                  }}
+                >
+                  {#each logbooksList as lb}
+                    <option value={String(lb.id)}>{lb.name} ({lb.callsign})</option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+
+            {#if scopedLocations.length === 0}
+              <p class="text-sm text-muted">No station locations configured for this logbook yet.</p>
+            {:else}
+              <div class="flex flex-col gap-2">
+                {#each scopedLocations as loc (loc.id)}
+                  {@const g = loc.gridsquare || loc.my_gridsquare}
+                  {@const d = loc.dxcc ?? loc.my_dxcc}
+                  {@const st = loc.state || loc.my_state}
+                  {@const cty = loc.county || loc.my_county}
+                  {@const pota = loc.pota_ref || loc.my_pota_ref}
+                  {@const iota = loc.iota || loc.my_iota}
+                  {@const isSelected = !creatingLocation && String(loc.id) === String(selectedLocationId)}
+                  <button
+                    type="button"
+                    class="flex flex-col gap-1 w-full p-3 border rounded-md text-left cursor-pointer transition-colors {isSelected
+                      ? 'border-accent bg-confirmed-bg text-ink'
+                      : 'border-border bg-surface hover:bg-subtle text-ink'}"
+                    onclick={() => selectLocation(loc)}
+                  >
+                    <div class="flex items-baseline justify-between gap-2">
+                      <strong class="text-sm">{loc.name}{loc.is_default ? ' (Default)' : ''}</strong>
+                      <span class="callsign text-xs">{loc.station_callsign}</span>
+                    </div>
+                    <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
+                      {#if g}
+                        <span class="mono">{g}</span>
+                      {/if}
+                      {#if d}
+                        <span>DXCC <span class="mono">{d}</span></span>
+                      {/if}
+                      {#if st}
+                        <span>{st}{cty ? `, ${cty}` : ''}</span>
+                      {/if}
+                      {#if pota}
+                        <span class="mono">POTA {pota}</span>
+                      {/if}
+                      {#if iota}
+                        <span class="mono">IOTA {iota}</span>
+                      {/if}
+                    </div>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+          <!-- Right: Location Editor + Credentials + Bulk Reapply -->
+          <div class="lg:col-span-8 flex flex-col gap-4">
+            <form
+              class="p-4 border border-border rounded-md bg-surface flex flex-col gap-4"
+              onsubmit={handleSaveLocation}
+              novalidate
+            >
+              <div>
+                <h3 class="text-sm font-semibold text-ink">
+                  {creatingLocation || !selectedLocationId ? 'New station location' : 'Location details'}
+                </h3>
+                <p class="text-xs text-muted mt-0.5">
+                  Changes apply to future QSOs. Existing contacts keep their original snapshot unless you reapply below.
+                </p>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="field">
+                  <label for="loc-name">Location name</label>
+                  <input id="loc-name" type="text" class="input" bind:value={locName} required />
+                </div>
+                <div class="field">
+                  <label for="loc-callsign">Station callsign</label>
+                  <input id="loc-callsign" type="text" class="input mono" bind:value={locCallsign} required />
+                </div>
+                <div class="field">
+                  <label for="loc-grid">Maidenhead grid</label>
+                  <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} placeholder="EN34" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="field">
+                  <label for="loc-dxcc">DXCC entity</label>
+                  <input id="loc-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={locDxcc} placeholder="291" />
+                </div>
+                <div class="field">
+                  <label for="loc-cq">CQ zone</label>
+                  <input id="loc-cq" type="text" inputmode="numeric" class="input mono" bind:value={locCqZone} />
+                </div>
+                <div class="field">
+                  <label for="loc-itu">ITU zone</label>
+                  <input id="loc-itu" type="text" inputmode="numeric" class="input mono" bind:value={locItuZone} />
+                </div>
+                <div class="field">
+                  <label for="loc-power">Power (watts)</label>
+                  <input id="loc-power" type="text" inputmode="numeric" class="input mono" bind:value={locPowerWatts} />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="field">
+                  <label for="loc-state">State / primary subdivision</label>
+                  <input id="loc-state" type="text" class="input mono" bind:value={locState} />
+                </div>
+                <div class="field">
+                  <label for="loc-county">County</label>
+                  <input id="loc-county" type="text" class="input" bind:value={locCounty} />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="field">
+                  <label for="loc-pota">POTA reference</label>
+                  <input id="loc-pota" type="text" class="input mono" bind:value={locPota} placeholder="US-2485" />
+                </div>
+                <div class="field">
+                  <label for="loc-sota">SOTA reference</label>
+                  <input id="loc-sota" type="text" class="input mono" bind:value={locSota} placeholder="W0M/..." />
+                </div>
+                <div class="field">
+                  <label for="loc-iota">IOTA reference</label>
+                  <input id="loc-iota" type="text" class="input mono" bind:value={locIota} placeholder="NA-099" />
+                </div>
+                <div class="field">
+                  <label for="loc-wwff">WWFF reference</label>
+                  <input id="loc-wwff" type="text" class="input mono" bind:value={locWwff} placeholder="KFF-2485" />
+                </div>
+              </div>
+
+              <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locIsDefault} />
+                <span>Default station location for this logbook</span>
+              </label>
+
+              <div class="flex justify-end gap-2">
+                {#if creatingLocation && scopedLocations.length > 0}
+                  <button
+                    type="button"
+                    class="btn"
+                    onclick={() => selectLocation(scopedLocations[0])}
+                  >
+                    Cancel
+                  </button>
+                {/if}
+                <button type="submit" class="btn btn-primary" disabled={savingSection === 'locations'}>
+                  {#if savingSection === 'locations'}
+                    Saving...
+                  {:else if creatingLocation || !selectedLocationId}
+                    Create station location
+                  {:else}
+                    Save station location
+                  {/if}
+                </button>
+              </div>
+            </form>
+
+            {#if !creatingLocation && selectedLocationId}
+              <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-semibold text-ink">Station-location sync credentials</h3>
+                    <p class="text-xs text-muted mt-0.5">
+                      Scope QRZ Logbook API keys, HRDlog upload codes, eQSL QTH nicknames, and real-time endpoints to this location.
+                    </p>
+                  </div>
+                  <StatusBadge variant="confirmed" label="Encrypted at rest" />
+                </div>
+
+                {#if locationCredsLoading}
+                  <p class="text-sm text-muted">Loading station-location credentials...</p>
+                {:else if locationCreds.length === 0}
+                  <p class="text-sm text-muted">No provider credentials configured for this station location yet.</p>
+                {:else}
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>Provider</th>
+                          <th>Username / QTH</th>
+                          <th>Secret</th>
+                          <th>Real-time</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each locationCreds as cred (cred.id || cred.provider)}
+                          <tr>
+                            <td>
+                              <strong>{locationCredProviderLabel(cred.provider)}</strong>
+                              {#if cred.endpoint_url}
+                                <div class="text-xs text-muted mono">{cred.endpoint_url}</div>
+                              {/if}
+                            </td>
+                            <td class="mono">{cred.username || '-'}</td>
+                            <td>
+                              <StatusBadge
+                                variant={cred.has_secret ? 'confirmed' : 'unworked'}
+                                label={cred.has_secret ? 'Stored' : 'None'}
+                              />
+                            </td>
+                            <td>
+                              <StatusBadge
+                                variant={cred.realtime_enabled ? 'confirmed' : 'unworked'}
+                                label={cred.realtime_enabled ? 'Enabled' : 'Manual'}
+                              />
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                class="btn btn-danger btn-sm"
+                                disabled={deletingLocCredProvider === cred.provider}
+                                onclick={() => handleDeleteLocationCredential(cred)}
+                              >
+                                {deletingLocCredProvider === cred.provider ? 'Removing...' : 'Remove'}
+                              </button>
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
+
+                <form
+                  class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                  onsubmit={handleSaveLocationCredential}
+                  novalidate
+                >
+                  <h4 class="text-sm font-semibold text-ink">Save location credential</h4>
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div class="field">
+                      <label for="loc-cred-provider">Provider</label>
+                      <select id="loc-cred-provider" class="select" bind:value={locCredProvider}>
+                        {#each LOCATION_CRED_PROVIDERS as opt}
+                          <option value={opt.value}>{opt.label}</option>
+                        {/each}
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="loc-cred-username">{selectedLocCredSpec.userLabel}</label>
+                      <input
+                        id="loc-cred-username"
+                        type="text"
+                        class="input mono"
+                        bind:value={locCredUsername}
+                        placeholder={locCallsign || activeCallsign || 'KF0ACN'}
+                        autocomplete="off"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
+                      <input
+                        id="loc-cred-secret"
+                        type="password"
+                        class="input"
+                        bind:value={locCredSecret}
+                        placeholder="Encrypted at rest"
+                        autocomplete="off"
+                      />
+                    </div>
+                  </div>
+
+                  {#if selectedLocCredSpec.supportsEndpoint}
+                    <div class="field">
+                      <label for="loc-cred-endpoint">Custom endpoint URL (optional)</label>
+                      <input
+                        id="loc-cred-endpoint"
+                        type="url"
+                        class="input mono"
+                        bind:value={locCredEndpoint}
+                        placeholder="Leave blank to use default service endpoint"
+                      />
+                    </div>
+                  {/if}
+
+                  <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                    <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locCredRealtime} />
+                    <span>Enable real-time QSO push for this location</span>
+                  </label>
+
+                  <div class="flex justify-end">
+                    <button
+                      type="submit"
+                      class="btn btn-primary"
+                      disabled={savingSection === 'location-creds'}
+                    >
+                      {savingSection === 'location-creds' ? 'Saving...' : 'Save location credential'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
+                <div>
+                  <h3 class="text-sm font-semibold text-ink">Reapply station location to existing QSOs</h3>
+                  <p class="text-xs text-muted mt-0.5">
+                    Editing a station location never rewrites historical contacts automatically. Use this action to refresh snapshotted MY_* fields on existing QSOs linked to this location.
+                  </p>
+                </div>
+
+                {#if !showReapplyConfirm}
+                  <div>
+                    <button
+                      type="button"
+                      class="btn"
+                      onclick={() => {
+                        showReapplyConfirm = true;
+                        reapplyConfirmed = false;
+                      }}
+                    >
+                      Reapply station location to existing QSOs
+                    </button>
+                  </div>
+                {:else}
+                  <div class="alert alert-warning" role="note">
+                    <div class="flex flex-col gap-3 w-full">
+                      <strong>Confirm bulk snapshot update</strong>
+                      <p class="text-sm text-muted">
+                        This updates snapshotted station callsign, gridsquare, DXCC, state, county, and
+                        POTA/SOTA/IOTA/WWFF fields on every existing QSO linked to
+                        <strong class="text-ink">{locName || 'this location'}</strong>.
+                      </p>
+                      <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                        <input type="checkbox" class="accent-[var(--accent)]" bind:checked={reapplyConfirmed} />
+                        <span>I want to update historical QSO snapshots for this station location.</span>
+                      </label>
+                      <div class="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          class="btn btn-primary"
+                          disabled={!reapplyConfirmed || savingSection === 'locations'}
+                          onclick={handleReapplyLocation}
+                        >
+                          Confirm reapply
+                        </button>
+                        <button
+                          type="button"
+                          class="btn"
+                          onclick={() => {
+                            showReapplyConfirm = false;
+                            reapplyConfirmed = false;
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </div>
+      </section>
+    </div>
+  {:else}
+    <div
+      id="panel-providers"
+      role="tabpanel"
+      aria-labelledby="tab-providers"
+      class="flex flex-col gap-4"
+    >
+      <div class="bg-surface border border-border rounded-lg px-3 pt-1">
+        <TabBar
+          tabs={SYNC_SUB_TABS}
+          active={syncSubTab}
+          ariaLabel="Sync and LoTW sections"
+          compact={true}
+          onSelect={(id) => {
+            syncSubTab = id;
+            clearFeedback();
+          }}
+        />
+      </div>
+
+      {#if syncSubTab === 'accounts'}
+        <div
+          id="panel-accounts"
+          role="tabpanel"
+          aria-labelledby="tab-accounts"
+        >
+          <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Account-scoped sync providers</h2>
+              <p class="card-subtitle">
+                Credentials are encrypted at rest and linked explicitly to each logbook.
+              </p>
+            </div>
+            <StatusBadge variant="confirmed" label="Encrypted at rest" />
+          </div>
+
+          <div class="card-body flex flex-col gap-5">
+            {#if providersLoading}
+              <p class="text-sm text-muted">Loading provider accounts...</p>
+            {:else if providerAccounts.length === 0}
+              <p class="text-sm text-muted">No provider accounts configured yet.</p>
             {:else}
               <div class="table-wrap">
                 <table class="data-table">
                   <thead>
                     <tr>
                       <th>Provider</th>
-                      <th>Status</th>
-                      <th>Direction</th>
-                      <th>Interval</th>
-                      <th>Last run (UTC)</th>
-                      <th>Last result</th>
+                      <th>Label</th>
+                      <th>Username</th>
+                      <th>Secret</th>
+                      <th>Updated</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {#each syncSchedules as sched (sched.id || sched.provider)}
+                    {#each providerAccounts as acct (acct.id)}
                       <tr>
                         <td>
-                          <strong>{providerLabel(sched.provider)}</strong>
-                          <span class="muted mono"> ({sched.provider})</span>
+                          <strong>{providerLabel(acct.provider)}</strong>
+                          <span class="text-xs text-muted mono"> ({acct.provider})</span>
                         </td>
+                        <td>{acct.label || providerLabel(acct.provider)}</td>
+                        <td class="mono">{acct.username || '-'}</td>
                         <td>
                           <StatusBadge
-                            variant={sched.enabled ? 'confirmed' : 'unworked'}
-                            label={sched.enabled ? 'Enabled' : 'Paused'}
+                            variant={acct.has_secret ? 'confirmed' : 'unworked'}
+                            label={acct.has_secret ? 'Stored' : 'None'}
                           />
                         </td>
-                        <td class="mono">{sched.direction || 'upload'}</td>
-                        <td class="mono">{formatIntervalMinutes(sched.interval_minutes)}</td>
-                        <td class="mono">{formatIsoDate(sched.last_run_at)}</td>
-                        <td class="muted">{sched.last_result || '-'}</td>
+                        <td class="mono whitespace-nowrap">{formatIsoDate(acct.updated_at)}</td>
                         <td>
                           <button
                             type="button"
-                            class="btn btn-sm"
-                            onclick={() => populateScheduleForm(sched)}
+                            class="btn btn-danger btn-sm"
+                            disabled={deletingAccountId === acct.id}
+                            onclick={() => handleDeleteProviderAccount(acct)}
                           >
-                            Edit
+                            {deletingAccountId === acct.id ? 'Deleting...' : 'Delete'}
                           </button>
                         </td>
                       </tr>
@@ -2409,457 +2462,576 @@
               </div>
             {/if}
 
-            <form class="provider-block form-grid" onsubmit={handleSaveSyncSchedule} novalidate>
-              <h3>Save sync schedule</h3>
-              <div class="form-row">
+            <form
+              class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+              onsubmit={handleCreateProviderAccount}
+              novalidate
+            >
+              <h3 class="text-sm font-semibold text-ink">Add provider account</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div class="field">
-                  <label for="sched-provider">Provider</label>
-                  <select id="sched-provider" class="select" bind:value={schedProvider}>
-                    {#each SCHEDULE_PROVIDERS as opt}
+                  <label for="provider-type">Provider</label>
+                  <select id="provider-type" class="select" bind:value={newProviderType}>
+                    {#each PROVIDER_OPTIONS as opt}
                       <option value={opt.value}>{opt.label}</option>
                     {/each}
                   </select>
                 </div>
                 <div class="field">
-                  <label for="sched-direction">Direction</label>
-                  <select id="sched-direction" class="select" bind:value={schedDirection}>
-                    <option value="upload">Upload QSOs</option>
-                    <option value="download">Download confirmations</option>
-                    <option value="both">Upload and download</option>
+                  <label for="provider-label">Label (optional)</label>
+                  <input
+                    id="provider-label"
+                    type="text"
+                    class="input"
+                    bind:value={newProviderLabel}
+                    placeholder="Personal LoTW download"
+                  />
+                </div>
+                <div class="field">
+                  <label for="provider-username">Username / email</label>
+                  <input
+                    id="provider-username"
+                    type="text"
+                    class="input mono"
+                    bind:value={newProviderUsername}
+                    placeholder={activeCallsign || 'KF0ACN'}
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="field">
+                  <label for="provider-secret">Password / API secret</label>
+                  <input
+                    id="provider-secret"
+                    type="password"
+                    class="input"
+                    bind:value={newProviderSecret}
+                    placeholder="Encrypted at rest"
+                    autocomplete="off"
+                  />
+                </div>
+              </div>
+              <div class="flex justify-end">
+                <button type="submit" class="btn btn-primary" disabled={savingSection === 'providers'}>
+                  {savingSection === 'providers' ? 'Saving...' : 'Add provider account'}
+                </button>
+              </div>
+            </form>
+          </div>
+          </section>
+        </div>
+      {:else if syncSubTab === 'sync'}
+        <div
+          id="panel-sync"
+          role="tabpanel"
+          aria-labelledby="tab-sync"
+          class="flex flex-col gap-4"
+        >
+          {#if logbooksList.length === 0}
+            <section class="card">
+              <div class="card-body">
+                <p class="text-sm text-muted">Create a logbook before triggering sync jobs or configuring schedules.</p>
+              </div>
+            </section>
+          {:else}
+            <div class="card">
+              <div class="card-body py-3 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                  <label for="lotw-sync-logbook" class="text-sm font-medium text-ink">
+                    Target logbook
+                  </label>
+                  <select
+                    id="lotw-sync-logbook"
+                    class="select w-auto min-w-[220px]"
+                    bind:value={syncLogbookId}
+                  >
+                    {#each logbooksList as lb}
+                      <option value={String(lb.id)}>
+                        {lb.name} ({lb.callsign || lb.station_callsign})
+                      </option>
+                    {/each}
                   </select>
                 </div>
-                <div class="field">
-                  <label for="sched-interval">Interval (minutes)</label>
-                  <input
-                    id="sched-interval"
-                    type="number"
-                    min="5"
-                    max="10080"
-                    step="5"
-                    class="input mono"
-                    bind:value={schedIntervalMinutes}
-                    required
-                  />
-                  <span class="field-hint">5 to 10080 minutes (7 days).</span>
-                </div>
-              </div>
-
-              <label class="checkbox-row">
-                <input type="checkbox" bind:checked={schedEnabled} />
-                <span>Enable automatic background sync for this provider</span>
-              </label>
-
-              <div class="form-actions">
-                <button
-                  type="submit"
-                  class="btn btn-primary"
-                  disabled={savingSection === 'sync-schedules'}
-                >
-                  {savingSection === 'sync-schedules' ? 'Saving...' : 'Save schedule'}
-                </button>
-              </div>
-            </form>
-          {/if}
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Callsign-scoped LoTW certificates</h2>
-            <p class="card-subtitle">
-              Certificates attach by callsign and serve every logbook under it. Signing and renewals run in pure Go with no TQSL binary required.
-            </p>
-          </div>
-          <StatusBadge
-            variant={lotwCerts.length > 0 ? 'confirmed' : 'unworked'}
-            label={`${lotwCerts.length} ${lotwCerts.length === 1 ? 'certificate' : 'certificates'}`}
-          />
-        </div>
-
-        <div class="card-body form-grid">
-          {#if providersLoading}
-            <p class="muted">Loading LoTW certificates...</p>
-          {:else if lotwCerts.length === 0}
-            <p class="muted">
-              No LoTW callsign certificates uploaded yet. Export a .p12 file from TQSL and upload it below.
-            </p>
-          {:else}
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Callsign</th>
-                    <th>Serial</th>
-                    <th>Status</th>
-                    <th>QSO date range</th>
-                    <th>Expires (UTC)</th>
-                    <th>Last upload</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each lotwCerts as cert (cert.id)}
-                    {@const badge = certBadge(cert)}
-                    <tr>
-                      <td>
-                        <span class="callsign">{cert.callsign}</span>
-                        {#if cert.dxcc}
-                          <div class="muted mono">DXCC {cert.dxcc}</div>
-                        {/if}
-                      </td>
-                      <td class="mono">{cert.serial || '-'}</td>
-                      <td>
-                        <StatusBadge variant={badge.variant} label={badge.label} />
-                      </td>
-                      <td class="mono">
-                        {formatDateOnly(cert.qso_start_date)} to {cert.qso_end_date ? formatDateOnly(cert.qso_end_date) : formatDateOnly(cert.not_after)}
-                      </td>
-                      <td class="mono">{formatIsoDate(cert.not_after)}</td>
-                      <td>
-                        <div class="mono">{formatIsoDate(cert.last_upload_at)}</div>
-                        {#if cert.last_upload_status}
-                          <div class="muted">{cert.last_upload_status}</div>
-                        {/if}
-                      </td>
-                      <td>
-                        <div class="inline-actions">
-                          <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled={cert.expired || savingSection === 'lotw-renew'}
-                            title={cert.expired ? 'Expired certificates cannot be renewed' : 'Request certificate renewal'}
-                            onclick={() => startRenewalConfirm(cert)}
-                          >
-                            Renew (.tq5)
-                          </button>
-                          <button
-                            type="button"
-                            class="btn btn-danger btn-sm"
-                            disabled={deletingCertId === cert.id}
-                            onclick={() => handleDeleteLoTWCert(cert)}
-                          >
-                            {deletingCertId === cert.id ? 'Deleting...' : 'Delete'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-
-          {#if renewingCert}
-            <form class="alert alert-error renewal-box" role="alert" onsubmit={handleRequestRenewal} novalidate>
-              <div class="form-grid" style="width: 100%;">
-                <strong>
-                  Confirm certificate renewal for <span class="callsign">{renewingCert.callsign}</span>
-                </strong>
-                <p class="renewal-warning-text">
-                  {lotwRenewalWarning || 'Requesting a renewal immediately invalidates your current certificate.'}
-                </p>
-                <div class="field">
-                  <label for="lotw-renewal-email">Email address for ARRL .tq6 delivery</label>
-                  <input
-                    id="lotw-renewal-email"
-                    type="email"
-                    class="input"
-                    bind:value={renewalEmail}
-                    placeholder="operator@example.org"
-                    required
-                  />
-                </div>
-                <label class="checkbox-row">
-                  <input type="checkbox" bind:checked={renewalAcknowledged} />
-                  <span>
-                    I understand that requesting a renewal immediately invalidates my current certificate.
+                {#if selectedSyncLogbook}
+                  <span class="callsign">
+                    {selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}
                   </span>
-                </label>
-                <div class="inline-actions">
+                {/if}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+              <!-- LoTW Sync Card -->
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">LoTW logbook sync</h2>
+                    <p class="card-subtitle">
+                      Uploads use callsign certificates; downloads use a linked LoTW account.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="card-body flex flex-col gap-4">
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      class="btn btn-primary"
+                      disabled={syncingLoTWAction !== ''}
+                      onclick={handleTriggerLoTWUpload}
+                    >
+                      {syncingLoTWAction === 'upload' ? 'Queuing upload...' : 'Upload QSOs to LoTW'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn"
+                      disabled={syncingLoTWAction !== ''}
+                      onclick={handleTriggerLoTWDownload}
+                    >
+                      {syncingLoTWAction === 'download'
+                        ? 'Queuing download...'
+                        : 'Download LoTW confirmations'}
+                    </button>
+                  </div>
+
+                  {#if lotwProviderAccounts.length > 0}
+                    <form
+                      class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                      onsubmit={handleLinkLoTWAccount}
+                      novalidate
+                    >
+                      <h3 class="text-sm font-semibold text-ink">Link LoTW download account</h3>
+                      <div class="flex flex-wrap gap-2">
+                        <select
+                          id="lotw-link-account"
+                          class="select flex-1 min-w-[200px]"
+                          aria-label="LoTW provider account"
+                          bind:value={linkAccountId}
+                        >
+                          {#each lotwProviderAccounts as acct (acct.id)}
+                            <option value={String(acct.id)}>
+                              {acct.label || 'ARRL LoTW'} ({acct.username || acct.id})
+                            </option>
+                          {/each}
+                        </select>
+                        <button type="submit" class="btn" disabled={syncingLoTWAction !== ''}>
+                          {syncingLoTWAction === 'link' ? 'Linking...' : 'Link to logbook'}
+                        </button>
+                      </div>
+                    </form>
+                  {/if}
+                </div>
+              </section>
+
+              <!-- Scheduled Exports & Sync Card -->
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Scheduled exports and sync</h2>
+                    <p class="card-subtitle">
+                      Configure periodic background uploads and confirmation downloads.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="card-body flex flex-col gap-4">
+                  {#if syncSchedulesLoading}
+                    <p class="text-sm text-muted">Loading sync schedules...</p>
+                  {:else if syncSchedules.length === 0}
+                    <p class="text-sm text-muted">No scheduled sync rules configured for this logbook yet.</p>
+                  {:else}
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>Provider</th>
+                            <th>Status</th>
+                            <th>Direction</th>
+                            <th>Interval</th>
+                            <th>Last run</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {#each syncSchedules as sched (sched.id || sched.provider)}
+                            <tr>
+                              <td>
+                                <strong>{providerLabel(sched.provider)}</strong>
+                                {#if sched.last_result}
+                                  <div class="text-xs text-muted">{sched.last_result}</div>
+                                {/if}
+                              </td>
+                              <td>
+                                <StatusBadge
+                                  variant={sched.enabled ? 'confirmed' : 'unworked'}
+                                  label={sched.enabled ? 'Enabled' : 'Paused'}
+                                />
+                              </td>
+                              <td class="mono">{sched.direction || 'upload'}</td>
+                              <td class="mono whitespace-nowrap">{formatIntervalMinutes(sched.interval_minutes)}</td>
+                              <td class="mono whitespace-nowrap">{formatIsoDate(sched.last_run_at)}</td>
+                              <td>
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  onclick={() => populateScheduleForm(sched)}
+                                >
+                                  Edit
+                                </button>
+                              </td>
+                            </tr>
+                          {/each}
+                        </tbody>
+                      </table>
+                    </div>
+                  {/if}
+
+                  <form
+                    class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                    onsubmit={handleSaveSyncSchedule}
+                    novalidate
+                  >
+                    <h3 class="text-sm font-semibold text-ink">Save sync schedule</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div class="field">
+                        <label for="sched-provider">Provider</label>
+                        <select id="sched-provider" class="select" bind:value={schedProvider}>
+                          {#each SCHEDULE_PROVIDERS as opt}
+                            <option value={opt.value}>{opt.label}</option>
+                          {/each}
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="sched-direction">Direction</label>
+                        <select id="sched-direction" class="select" bind:value={schedDirection}>
+                          <option value="upload">Upload QSOs</option>
+                          <option value="download">Download confirmations</option>
+                          <option value="both">Upload and download</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="sched-interval">Interval (min)</label>
+                        <input
+                          id="sched-interval"
+                          type="number"
+                          min="5"
+                          max="10080"
+                          step="5"
+                          class="input mono"
+                          bind:value={schedIntervalMinutes}
+                          required
+                        />
+                        <span class="field-hint">5 to 10080 (7 days).</span>
+                      </div>
+                    </div>
+
+                    <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                      <input type="checkbox" class="accent-[var(--accent)]" bind:checked={schedEnabled} />
+                      <span>Enable automatic background sync for this provider</span>
+                    </label>
+
+                    <div class="flex justify-end">
+                      <button
+                        type="submit"
+                        class="btn btn-primary"
+                        disabled={savingSection === 'sync-schedules'}
+                      >
+                        {savingSection === 'sync-schedules' ? 'Saving...' : 'Save schedule'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </section>
+            </div>
+
+            <!-- External Logbook Sync (9 providers) -->
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">External logbook sync</h2>
+                  <p class="card-subtitle">
+                    Queue background uploads or confirmation downloads for the selected logbook across external services.
+                  </p>
+                </div>
+              </div>
+
+              <div class="card-body">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Provider</th>
+                        <th>Credential scope</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each EXTERNAL_SYNC_PROVIDERS as svc (svc.value)}
+                        <tr>
+                          <td>
+                            <strong>{svc.label}</strong>
+                            <span class="text-xs text-muted mono"> ({svc.value})</span>
+                          </td>
+                          <td class="text-muted">{svc.scope}</td>
+                          <td>
+                            <div class="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                class="btn btn-sm"
+                                disabled={syncingProviderAction !== ''}
+                                onclick={() => handleTriggerProviderSync(svc.value, 'upload')}
+                              >
+                                {syncingProviderAction === `${svc.value}:upload`
+                                  ? 'Queuing upload...'
+                                  : 'Upload'}
+                              </button>
+                              {#if svc.supportsDownload}
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  disabled={syncingProviderAction !== ''}
+                                  onclick={() => handleTriggerProviderSync(svc.value, 'download')}
+                                >
+                                  {syncingProviderAction === `${svc.value}:download`
+                                    ? 'Queuing download...'
+                                    : 'Download'}
+                                </button>
+                              {/if}
+                            </div>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          {/if}
+        </div>
+      {:else}
+        <div
+          id="panel-certs"
+          role="tabpanel"
+          aria-labelledby="tab-certs"
+        >
+          <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Callsign-scoped LoTW certificates</h2>
+              <p class="card-subtitle">
+                Certificates attach by callsign and serve every logbook under it. Signing and renewals run in pure Go with no TQSL binary required.
+              </p>
+            </div>
+            <StatusBadge
+              variant={lotwCerts.length > 0 ? 'confirmed' : 'unworked'}
+              label={`${lotwCerts.length} ${lotwCerts.length === 1 ? 'certificate' : 'certificates'}`}
+            />
+          </div>
+
+          <div class="card-body flex flex-col gap-5">
+            {#if providersLoading}
+              <p class="text-sm text-muted">Loading LoTW certificates...</p>
+            {:else if lotwCerts.length === 0}
+              <p class="text-sm text-muted">
+                No LoTW callsign certificates uploaded yet. Export a .p12 file from TQSL and upload it below.
+              </p>
+            {:else}
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Callsign</th>
+                      <th>Serial</th>
+                      <th>Status</th>
+                      <th>QSO date range</th>
+                      <th>Expires (UTC)</th>
+                      <th>Last upload</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each lotwCerts as cert (cert.id)}
+                      {@const badge = certBadge(cert)}
+                      <tr>
+                        <td>
+                          <span class="callsign">{cert.callsign}</span>
+                          {#if cert.dxcc}
+                            <div class="text-xs text-muted mono">DXCC {cert.dxcc}</div>
+                          {/if}
+                        </td>
+                        <td class="mono">{cert.serial || '-'}</td>
+                        <td>
+                          <StatusBadge variant={badge.variant} label={badge.label} />
+                        </td>
+                        <td class="mono whitespace-nowrap">
+                          {formatDateOnly(cert.qso_start_date)} to {cert.qso_end_date ? formatDateOnly(cert.qso_end_date) : formatDateOnly(cert.not_after)}
+                        </td>
+                        <td class="mono whitespace-nowrap">{formatIsoDate(cert.not_after)}</td>
+                        <td>
+                          <div class="mono whitespace-nowrap">{formatIsoDate(cert.last_upload_at)}</div>
+                          {#if cert.last_upload_status}
+                            <div class="text-xs text-muted">{cert.last_upload_status}</div>
+                          {/if}
+                        </td>
+                        <td>
+                          <div class="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              disabled={cert.expired || savingSection === 'lotw-renew'}
+                              title={cert.expired ? 'Expired certificates cannot be renewed' : 'Request certificate renewal'}
+                              onclick={() => startRenewalConfirm(cert)}
+                            >
+                              Renew (.tq5)
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              disabled={deletingCertId === cert.id}
+                              onclick={() => handleDeleteLoTWCert(cert)}
+                            >
+                              {deletingCertId === cert.id ? 'Deleting...' : 'Delete'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+
+            {#if renewingCert}
+              <form
+                class="alert alert-error"
+                role="alert"
+                onsubmit={handleRequestRenewal}
+                novalidate
+              >
+                <div class="flex flex-col gap-3 w-full">
+                  <strong>
+                    Confirm certificate renewal for <span class="callsign">{renewingCert.callsign}</span>
+                  </strong>
+                  <p class="whitespace-pre-line text-sm">
+                    {lotwRenewalWarning || 'Requesting a renewal immediately invalidates your current certificate.'}
+                  </p>
+                  <div class="field max-w-md">
+                    <label for="lotw-renewal-email">Email address for ARRL .tq6 delivery</label>
+                    <input
+                      id="lotw-renewal-email"
+                      type="email"
+                      class="input"
+                      bind:value={renewalEmail}
+                      placeholder="operator@example.org"
+                      required
+                    />
+                  </div>
+                  <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                    <input type="checkbox" class="accent-[var(--accent)]" bind:checked={renewalAcknowledged} />
+                    <span>
+                      I understand that requesting a renewal immediately invalidates my current certificate.
+                    </span>
+                  </label>
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      type="submit"
+                      class="btn btn-danger"
+                      disabled={!renewalAcknowledged || !renewalEmail.trim() || savingSection === 'lotw-renew'}
+                    >
+                      {savingSection === 'lotw-renew'
+                        ? 'Submitting renewal...'
+                        : 'Confirm renewal request (.tq5)'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn"
+                      onclick={cancelRenewalConfirm}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </form>
+            {/if}
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <form
+                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                onsubmit={handleUploadP12}
+                novalidate
+              >
+                <h3 class="text-sm font-semibold text-ink">Upload callsign certificate (.p12)</h3>
+                <div class="field">
+                  <label for="lotw-p12-file">PKCS#12 certificate file</label>
+                  <input
+                    id="lotw-p12-file"
+                    type="file"
+                    class="input py-1.5 px-2"
+                    accept=".p12,.pfx"
+                    bind:this={p12InputEl}
+                    onchange={(e) => {
+                      p12File = e.currentTarget.files?.[0] || null;
+                    }}
+                  />
+                </div>
+                <div class="field">
+                  <label for="lotw-p12-pass">Certificate passphrase (optional)</label>
+                  <input
+                    id="lotw-p12-pass"
+                    type="password"
+                    class="input"
+                    bind:value={p12Passphrase}
+                    placeholder="Leave blank for unencrypted .p12 exports"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="flex flex-wrap gap-2 pt-1">
                   <button
                     type="submit"
-                    class="btn btn-danger"
-                    disabled={!renewalAcknowledged || !renewalEmail.trim() || savingSection === 'lotw-renew'}
+                    class="btn btn-primary"
+                    disabled={!p12File || savingSection === 'lotw-p12'}
                   >
-                    {savingSection === 'lotw-renew'
-                      ? 'Submitting renewal...'
-                      : 'Confirm renewal request (.tq5)'}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn"
-                    onclick={cancelRenewalConfirm}
-                  >
-                    Cancel
+                    {savingSection === 'lotw-p12' ? 'Uploading...' : 'Upload .p12 certificate'}
                   </button>
                 </div>
-              </div>
-            </form>
-          {/if}
+              </form>
 
-          <div class="cert-forms">
-            <form class="provider-block form-grid" onsubmit={handleUploadP12} novalidate>
-              <h3>Upload callsign certificate (.p12)</h3>
-              <div class="field">
-                <label for="lotw-p12-file">PKCS#12 certificate file</label>
-                <input
-                  id="lotw-p12-file"
-                  type="file"
-                  class="input file-input"
-                  accept=".p12,.pfx"
-                  bind:this={p12InputEl}
-                  onchange={(e) => {
-                    p12File = e.currentTarget.files?.[0] || null;
-                  }}
-                />
-              </div>
-              <div class="field">
-                <label for="lotw-p12-pass">Certificate passphrase (optional)</label>
-                <input
-                  id="lotw-p12-pass"
-                  type="password"
-                  class="input"
-                  bind:value={p12Passphrase}
-                  placeholder="Leave blank for unencrypted .p12 exports"
-                  autocomplete="off"
-                />
-              </div>
-              <div class="inline-actions">
-                <button
-                  type="submit"
-                  class="btn btn-primary"
-                  disabled={!p12File || savingSection === 'lotw-p12'}
-                >
-                  {savingSection === 'lotw-p12' ? 'Uploading...' : 'Upload .p12 certificate'}
-                </button>
-              </div>
-            </form>
-
-            <form class="provider-block form-grid" onsubmit={handleUploadTq6} novalidate>
-              <h3>Pair signed response (.tq6)</h3>
-              <p class="field-hint">
-                After ARRL emails your renewed certificate, upload the .tq6 file here to pair it with your stored encrypted private key.
-              </p>
-              <div class="field">
-                <label for="lotw-tq6-file">Signed certificate file (.tq6)</label>
-                <input
-                  id="lotw-tq6-file"
-                  type="file"
-                  class="input file-input"
-                  accept=".tq6"
-                  bind:this={tq6InputEl}
-                  onchange={(e) => {
-                    tq6File = e.currentTarget.files?.[0] || null;
-                  }}
-                />
-              </div>
-              <div class="inline-actions">
-                <button
-                  type="submit"
-                  class="btn btn-primary"
-                  disabled={!tq6File || savingSection === 'lotw-tq6'}
-                >
-                  {savingSection === 'lotw-tq6' ? 'Pairing...' : 'Upload .tq6 response'}
-                </button>
-              </div>
-            </form>
+              <form
+                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                onsubmit={handleUploadTq6}
+                novalidate
+              >
+                <h3 class="text-sm font-semibold text-ink">Pair signed response (.tq6)</h3>
+                <p class="field-hint">
+                  After ARRL emails your renewed certificate, upload the .tq6 file here to pair it with your stored encrypted private key.
+                </p>
+                <div class="field">
+                  <label for="lotw-tq6-file">Signed certificate file (.tq6)</label>
+                  <input
+                    id="lotw-tq6-file"
+                    type="file"
+                    class="input py-1.5 px-2"
+                    accept=".tq6"
+                    bind:this={tq6InputEl}
+                    onchange={(e) => {
+                      tq6File = e.currentTarget.files?.[0] || null;
+                    }}
+                  />
+                </div>
+                <div class="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    disabled={!tq6File || savingSection === 'lotw-tq6'}
+                  >
+                    {savingSection === 'lotw-tq6' ? 'Pairing...' : 'Upload .tq6 response'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
+          </section>
         </div>
-      </section>
+      {/if}
     </div>
   {/if}
 </div>
-
-<style>
-  .settings-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-  }
-
-  .settings-tabs {
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-lg);
-    padding: 0 var(--space-3);
-  }
-
-  .split-stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-  }
-
-  .prior-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .prior-row .input,
-  .prior-row .select {
-    flex: 1 1 240px;
-  }
-
-  .chip-list {
-    list-style: none;
-    margin: var(--space-1) 0 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .call-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 0.25rem 0.625rem;
-    border: 1px solid var(--border-default);
-    border-radius: 999px;
-    background-color: var(--bg-subtle);
-    font-size: 0.8125rem;
-  }
-
-  .chip-action {
-    border: none;
-    background: transparent;
-    color: var(--accent);
-    font-size: 0.75rem;
-    font-weight: 500;
-    cursor: pointer;
-    padding: 0 0.125rem;
-  }
-
-  .chip-action:hover {
-    text-decoration: underline;
-  }
-
-  .key-reveal {
-    display: block;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-surface);
-    word-break: break-all;
-    user-select: all;
-  }
-
-  .locations-grid {
-    display: grid;
-    grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-    gap: var(--space-5);
-    align-items: start;
-  }
-
-  .location-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .location-item {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    width: 100%;
-    padding: var(--space-3);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-surface);
-    color: var(--text-primary);
-    text-align: left;
-    cursor: pointer;
-    transition: border-color var(--transition-fast), background-color var(--transition-fast);
-  }
-
-  .location-item:hover {
-    background-color: var(--bg-subtle);
-  }
-
-  .location-item.selected {
-    border-color: var(--accent);
-    background-color: var(--status-confirmed-bg);
-  }
-
-  .location-item-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-
-  .location-item-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-
-  .subdivider {
-    border-top: 1px solid var(--border-muted);
-    padding-top: var(--space-4);
-  }
-
-  .provider-block {
-    padding: var(--space-4);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .checkbox-row {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 0.875rem;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .checkbox-row input {
-    accent-color: var(--accent);
-  }
-
-  .cert-forms {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: var(--space-4);
-  }
-
-  .file-input {
-    padding: 0.375rem 0.5rem;
-  }
-
-  .renewal-box {
-    margin-top: var(--space-2);
-  }
-
-  .renewal-warning-text {
-    white-space: pre-line;
-    margin: 0;
-  }
-
-  .form-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--space-2);
-  }
-
-  .inline-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  @media (max-width: 960px) {
-    .locations-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>

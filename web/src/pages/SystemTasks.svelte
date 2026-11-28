@@ -120,7 +120,7 @@
           max_attempts: 3,
           created_at: new Date().toISOString(),
           completed_at: null,
-          summary: res?.message || 'Queued manually from System Tasks'
+          summary: res?.message || 'Queued manually from System tasks'
         },
         ...jobs
       ];
@@ -135,21 +135,34 @@
   }
 </script>
 
-{#if loading}
-  <StateBox
-    state="loading"
-    title="Loading system status"
-    message="Fetching live instances, scheduled reference feeds, and recent background jobs."
-  />
-{:else if error}
-  <StateBox
-    state="error"
-    title="Could not load system tasks"
-    message={error}
-    onRetry={() => loadSystem()}
-  />
-{:else}
-  <div class="system-stack">
+<div class="flex flex-col gap-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-xl font-semibold tracking-tight text-ink">System tasks</h1>
+    <div class="flex flex-wrap items-center gap-2">
+      {#if !loading && !error}
+        <StatusBadge variant="confirmed" label={`${frontendCount} frontend`} />
+        <StatusBadge variant="queued" label={`${workerCount} worker`} />
+      {/if}
+      <button type="button" class="btn btn-sm" disabled={loading} onclick={() => loadSystem()}>
+        {loading ? 'Refreshing...' : 'Refresh'}
+      </button>
+    </div>
+  </div>
+
+  {#if loading}
+    <StateBox
+      state="loading"
+      title="Loading system status"
+      message="Fetching live instances, scheduled reference feeds, and recent background jobs."
+    />
+  {:else if error}
+    <StateBox
+      state="error"
+      title="Could not load system tasks"
+      message={error}
+      onRetry={() => loadSystem()}
+    />
+  {:else}
     <section class="card" aria-labelledby="instances-heading">
       <div class="card-header">
         <div>
@@ -157,13 +170,6 @@
           <p class="card-subtitle">
             Active frontend and worker heartbeats registered across this deployment.
           </p>
-        </div>
-        <div class="header-actions">
-          <StatusBadge variant="confirmed" label={`${frontendCount} frontend`} />
-          <StatusBadge variant="queued" label={`${workerCount} worker`} />
-          <button type="button" class="btn btn-sm" onclick={() => loadSystem()}>
-            Refresh
-          </button>
         </div>
       </div>
 
@@ -175,33 +181,33 @@
             message="No frontend or worker heartbeats are currently registered."
           />
         {:else}
-          <div class="instance-grid">
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {#each instances as raw}
               {@const inst = instanceFields(raw)}
-              <article class="instance-card">
-                <div class="instance-head">
-                  <span class="mono instance-id">{inst.id}</span>
+              <article class="p-4 border border-border rounded-md bg-subtle flex flex-col gap-3">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="mono font-semibold text-sm text-ink break-all">{inst.id}</span>
                   <StatusBadge
                     variant={inst.online ? 'confirmed' : 'alert'}
                     label={inst.online ? 'Online' : 'Stale'}
                   />
                 </div>
-                <dl class="instance-meta">
+                <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                   <div>
-                    <dt>Role</dt>
-                    <dd>{inst.role}</dd>
+                    <dt class="text-muted font-medium">Role</dt>
+                    <dd class="m-0 mt-0.5 text-ink capitalize">{inst.role}</dd>
                   </div>
                   <div>
-                    <dt>Version</dt>
-                    <dd class="mono">{inst.version}</dd>
+                    <dt class="text-muted font-medium">Version</dt>
+                    <dd class="m-0 mt-0.5 mono text-ink break-all">{inst.version}</dd>
                   </div>
                   <div>
-                    <dt>Hostname</dt>
-                    <dd class="mono">{inst.hostname}</dd>
+                    <dt class="text-muted font-medium">Hostname</dt>
+                    <dd class="m-0 mt-0.5 mono text-ink break-all">{inst.hostname}</dd>
                   </div>
                   <div>
-                    <dt>Last seen</dt>
-                    <dd class="mono">{formatUtc(inst.lastSeenAt)}</dd>
+                    <dt class="text-muted font-medium">Last seen</dt>
+                    <dd class="m-0 mt-0.5 mono text-ink">{formatUtc(inst.lastSeenAt)}</dd>
                   </div>
                 </dl>
               </article>
@@ -226,7 +232,7 @@
         />
       </div>
 
-      <div class="card-body task-body">
+      <div class="card-body flex flex-col gap-4">
         {#if runError}
           <div class="alert alert-error" role="alert">
             <span>{runError}</span>
@@ -259,12 +265,12 @@
                 </tr>
               </thead>
               <tbody>
-                {#each tasks as task}
+                {#each tasks as task (task.name)}
                   <tr>
                     <td>
-                      <div class="task-name-cell">
-                        <strong>{task.label}</strong>
-                        <span class="mono muted task-key">{task.name}</span>
+                      <div class="flex flex-col gap-0.5">
+                        <strong class="text-ink">{task.label}</strong>
+                        <span class="mono text-xs text-muted">{task.name}</span>
                       </div>
                     </td>
                     <td>
@@ -274,8 +280,8 @@
                       />
                     </td>
                     <td>{task.cadence}</td>
-                    <td class="mono nowrap">{formatUtc(task.last_run)}</td>
-                    <td>{task.last_result || 'Pending'}</td>
+                    <td class="mono whitespace-nowrap">{formatUtc(task.last_run)}</td>
+                    <td class="text-muted">{task.last_result || 'Pending'}</td>
                     <td class="num">
                       <button
                         type="button"
@@ -331,19 +337,19 @@
                   {@const job = jobFields(rawJob)}
                   {@const status = jobStatusMeta(job.status)}
                   <tr>
-                    <td class="mono nowrap" title={job.id}>{shortId(job.id)}</td>
-                    <td class="mono nowrap">{job.taskType}</td>
+                    <td class="mono whitespace-nowrap" title={job.id}>{shortId(job.id)}</td>
+                    <td class="mono whitespace-nowrap">{job.taskType}</td>
                     <td>
                       <StatusBadge variant={status.variant} label={status.label} />
                     </td>
                     <td class="num">
                       {job.attempts}/{job.maxAttempts}
                     </td>
-                    <td class="mono nowrap">{formatUtc(job.createdAt)}</td>
-                    <td class="mono nowrap">
+                    <td class="mono whitespace-nowrap">{formatUtc(job.createdAt)}</td>
+                    <td class="mono whitespace-nowrap">
                       {job.completedAt ? formatUtc(job.completedAt) : 'In progress'}
                     </td>
-                    <td>{job.summary}</td>
+                    <td class="text-muted">{job.summary}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -352,88 +358,5 @@
         {/if}
       </div>
     </section>
-  </div>
-{/if}
-
-<style>
-  .system-stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-  }
-
-  .header-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .instance-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: var(--space-4);
-  }
-
-  .instance-card {
-    padding: var(--space-4);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    background-color: var(--bg-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .instance-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-
-  .instance-id {
-    font-weight: 600;
-    font-size: 0.875rem;
-    word-break: break-all;
-  }
-
-  .instance-meta {
-    margin: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-2) var(--space-4);
-    font-size: 0.8125rem;
-  }
-
-  .instance-meta dt {
-    color: var(--text-secondary);
-    font-weight: 500;
-  }
-
-  .instance-meta dd {
-    margin: 0.125rem 0 0;
-    color: var(--text-primary);
-    overflow-wrap: anywhere;
-  }
-
-  .task-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .task-name-cell {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-  }
-
-  .task-key {
-    font-size: 0.75rem;
-  }
-
-  .nowrap {
-    white-space: nowrap;
-  }
-</style>
+  {/if}
+</div>
