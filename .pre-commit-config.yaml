@@ -1,0 +1,13 @@
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks
+        entry: gitleaks protect --staged --redact
+        language: system
+        pass_filenames: false
+      - id: just-doctor
+        name: just doctor
+        entry: just doctor
+        language: system
+        pass_filenames: false

@@ -1,0 +1,53 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default:
+    @just --list
+
+# Verify no build-required path is silently ignored by global or repo gitignore rules
+doctor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    paths=(
+        go.mod
+        go.sum
+        justfile
+        .golangci.yml
+        .air.toml
+        .pre-commit-config.yaml
+        cmd/signalbook/main.go
+        internal/app/app.go
+        internal/webui/embed.go
+        internal/webui/assets/index.html
+        internal/webui/assets/static/app.js
+        internal/store/migrate/migrate.go
+        web/package.json
+        local/compose.yaml
+    )
+    if ignored=$(git check-ignore -- "${paths[@]}" 2>&1); then
+        echo "ERROR: build-required paths are ignored by git:" >&2
+        git check-ignore -v --stdin <<< "$ignored" >&2
+        exit 1
+    else
+        status=$?
+        if [ "$status" -ne 1 ]; then
+            echo "$ignored" >&2
+            exit "$status"
+        fi
+    fi
+    echo "doctor: all ${#paths[@]} build-required paths are unignored"
+
+# Run Go linters
+lint:
+    golangci-lint run && staticcheck ./...
+
+# Build the signalbook binary
+build:
+    go build -o bin/signalbook ./cmd/signalbook
+
+# Run local dev server with live reload
+dev:
+    air
+
+# Build frontend assets (placeholder until M0b)
+web:
+    @echo "web: frontend build arrives in M0b"

@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:17
+    environment:
+      POSTGRES_USER: signalbook
+      POSTGRES_PASSWORD: signalbook_dev_password
+      POSTGRES_DB: signalbook
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signalbook -d signalbook"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mysql:
+    image: docker.io/library/mysql:8
+    environment:
+      MYSQL_ROOT_PASSWORD: signalbook_root_password
+      MYSQL_USER: signalbook
+      MYSQL_PASSWORD: signalbook_dev_password
+      MYSQL_DATABASE: signalbook
+    ports:
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-usignalbook", "-psignalbook_dev_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mariadb:
+    image: docker.io/library/mariadb:10.6
+    environment:
+      MARIADB_ROOT_PASSWORD: signalbook_root_password
+      MARIADB_USER: signalbook
+      MARIADB_PASSWORD: signalbook_dev_password
+      MARIADB_DATABASE: signalbook
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: docker.io/valkey/valkey:8
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

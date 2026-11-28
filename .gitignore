@@ -1,0 +1,17 @@
+# Cryptographic keys, certificates, and LoTW files
+*.key
+*.pem
+*.crt
+*.p12
+*.tq5
+*.tq6
+*.tq8
+
+# Credentials and local MCP config
+.netrc
+.mcp.json
+
+# Build output and local runtime data
+/bin/
+/.superpowers/
+/data/

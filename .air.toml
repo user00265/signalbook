@@ -1,0 +1,16 @@
+root = "."
+tmp_dir = "bin"
+
+[build]
+cmd = "go build -o ./bin/signalbook ./cmd/signalbook"
+bin = "./bin/signalbook"
+args_bin = ["serve"]
+delay = 500
+exclude_dir = ["bin", "data", "docs", "local", "web", ".git", ".superpowers"]
+include_ext = ["go", "html", "css", "js"]
+poll = true
+poll_interval = 500
+stop_on_error = true
+
+[log]
+time = false

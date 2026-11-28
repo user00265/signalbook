@@ -1,0 +1,33 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - govet
+    - ineffassign
+    - sloglint
+    - staticcheck
+    - unused
+
+  settings:
+    depguard:
+      rules:
+        global:
+          deny:
+            - pkg: github.com/google/uuid
+              desc: use internal/id for UUIDv7 generation
+            - pkg: gopkg.in/yaml.v3
+              desc: use github.com/goccy/go-yaml instead
+        migrate:
+          files:
+            - "**/internal/store/migrate/**"
+          deny:
+            - pkg: github.com/user00265/signalbook/internal/store/model
+              desc: migrations must use local frozen structs instead of live store models
+
+    sloglint:
+      context: all
+      kv-only: true
+      static-msg: true
