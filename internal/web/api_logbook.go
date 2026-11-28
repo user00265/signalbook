@@ -1,0 +1,1239 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"gorm.io/gorm"
+
+	"github.com/user00265/signalbook/internal/auth"
+	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/id"
+	"github.com/user00265/signalbook/internal/qso"
+	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/store/model"
+)
+
+type updateMeRequest struct {
+	Email           *string `json:"email"`
+	Timezone        *string `json:"timezone"`
+	ActiveCallsign  *string `json:"active_callsign"`
+	CurrentPassword string  `json:"current_password"`
+	NewPassword     string  `json:"new_password"`
+}
+
+type addCallsignRequest struct {
+	Callsign  string     `json:"callsign"`
+	IsActive  bool       `json:"is_active"`
+	StartDate *time.Time `json:"start_date"`
+	EndDate   *time.Time `json:"end_date"`
+}
+
+type createAPIKeyRequest struct {
+	Name      string     `json:"name"`
+	Scopes    string     `json:"scopes"`
+	ExpiresAt *time.Time `json:"expires_at"`
+}
+
+type apiKeyResponse struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Scopes     string     `json:"scopes"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type logbookRequest struct {
+	Name        string `json:"name"`
+	Callsign    string `json:"callsign"`
+	IsClub      bool   `json:"is_club"`
+	Description string `json:"description"`
+}
+
+type logbookWithRole struct {
+	Logbook   model.Logbook           `json:"logbook"`
+	Role      string                  `json:"role"`
+	Locations []model.StationLocation `json:"locations"`
+}
+
+type memberRequest struct {
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+}
+
+type memberResponse struct {
+	ID             string    `json:"id"`
+	LogbookID      string    `json:"logbook_id"`
+	UserID         string    `json:"user_id"`
+	Username       string    `json:"username"`
+	ActiveCallsign string    `json:"active_callsign"`
+	Role           string    `json:"role"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type locationRequest struct {
+	Name            string `json:"name"`
+	StationCallsign string `json:"station_callsign"`
+	Gridsquare      string `json:"gridsquare"`
+	DXCC            int    `json:"dxcc"`
+	CQZone          int    `json:"cq_zone"`
+	ITUZone         int    `json:"itu_zone"`
+	State           string `json:"state"`
+	County          string `json:"county"`
+	IOTA            string `json:"iota"`
+	SOTARef         string `json:"sota_ref"`
+	POTARef         string `json:"pota_ref"`
+	WWFFRef         string `json:"wwff_ref"`
+	SIG             string `json:"sig"`
+	SIGInfo         string `json:"sig_info"`
+	PowerWatts      int    `json:"power_watts"`
+	IsDefault       bool   `json:"is_default"`
+}
+
+var (
+	errCallsignExists = errors.New("callsign already exists")
+	errLastOfficer    = errors.New("logbook must have at least one officer")
+)
+
+func toAPIKeyResponse(k model.APIKey) apiKeyResponse {
+	return apiKeyResponse{
+		ID:         k.ID,
+		Name:       k.Name,
+		Scopes:     k.Scopes,
+		LastUsedAt: k.LastUsedAt,
+		ExpiresAt:  k.ExpiresAt,
+		CreatedAt:  k.CreatedAt,
+	}
+}
+
+func (s *server) requireDB(w http.ResponseWriter) bool {
+	if s.deps.DB == nil {
+		writeError(w, http.StatusServiceUnavailable, "database is not configured")
+		return false
+	}
+	return true
+}
+
+func (s *server) requireLogbookMember(w http.ResponseWriter, r *http.Request, logbookID string) (string, string, bool) {
+	if !s.requireDB(w) {
+		return "", "", false
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return "", "", false
+	}
+
+	var member model.LogbookMember
+	err := s.deps.DB.WithContext(r.Context()).
+		Where("logbook_id = ? AND user_id = ?", logbookID, userID).
+		First(&member).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "logbook not found")
+			return "", "", false
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to look up logbook membership", "logbook_id", logbookID, "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to check logbook permissions")
+		return "", "", false
+	}
+
+	return userID, member.Role, true
+}
+
+func (s *server) requireLogbookRole(w http.ResponseWriter, r *http.Request, logbookID, action string) (string, string, bool) {
+	userID, role, ok := s.requireLogbookMember(w, r, logbookID)
+	if !ok {
+		return "", "", false
+	}
+	if !authz.Can(role, action) {
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return "", "", false
+	}
+	return userID, role, true
+}
+
+func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbookWithRole, error) {
+	ctx := r.Context()
+
+	var members []model.LogbookMember
+	if err := s.deps.DB.WithContext(ctx).Where("user_id = ?", userID).Find(&members).Error; err != nil {
+		return nil, err
+	}
+	if len(members) == 0 {
+		return make([]logbookWithRole, 0), nil
+	}
+
+	logbookIDs := make([]string, 0, len(members))
+	roleByLogbook := make(map[string]string, len(members))
+	for _, m := range members {
+		logbookIDs = append(logbookIDs, m.LogbookID)
+		roleByLogbook[m.LogbookID] = m.Role
+	}
+
+	var logbooks []model.Logbook
+	if err := s.deps.DB.WithContext(ctx).
+		Where("id IN ?", logbookIDs).
+		Order("created_at ASC").
+		Find(&logbooks).Error; err != nil {
+		return nil, err
+	}
+
+	var locations []model.StationLocation
+	if err := s.deps.DB.WithContext(ctx).
+		Where("logbook_id IN ?", logbookIDs).
+		Order("is_default DESC, name ASC").
+		Find(&locations).Error; err != nil {
+		return nil, err
+	}
+
+	locsByLogbook := make(map[string][]model.StationLocation, len(logbooks))
+	for _, loc := range locations {
+		locsByLogbook[loc.LogbookID] = append(locsByLogbook[loc.LogbookID], loc)
+	}
+
+	result := make([]logbookWithRole, 0, len(logbooks))
+	for _, lb := range logbooks {
+		locs := locsByLogbook[lb.ID]
+		if locs == nil {
+			locs = make([]model.StationLocation, 0)
+		}
+		result = append(result, logbookWithRole{
+			Logbook:   lb,
+			Role:      roleByLogbook[lb.ID],
+			Locations: locs,
+		})
+	}
+	return result, nil
+}
+
+func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var user model.User
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", userID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusUnauthorized, "user not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load user profile", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load profile")
+		return
+	}
+
+	var callsigns []model.UserCallsign
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("user_id = ?", userID).
+		Order("is_active DESC, created_at ASC").
+		Find(&callsigns).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load user callsigns", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load callsigns")
+		return
+	}
+	if callsigns == nil {
+		callsigns = make([]model.UserCallsign, 0)
+	}
+
+	logbooks, err := s.loadAccessibleLogbooks(r, userID)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load user logbooks", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load logbooks")
+		return
+	}
+
+	warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":                    toUserProfile(user),
+		"callsigns":               callsigns,
+		"logbooks":                logbooks,
+		"untrusted_proxy_warning": warning,
+		"docs_url":                reverseProxyDocsPath,
+	})
+}
+
+func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req updateMeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	var user model.User
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", userID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusUnauthorized, "user not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load user for update", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load profile")
+		return
+	}
+
+	if req.Email != nil {
+		email := strings.TrimSpace(*req.Email)
+		if email == "" {
+			writeError(w, http.StatusBadRequest, "email cannot be empty")
+			return
+		}
+		bidx, err := s.computeEmailBlindIndex(r.Context(), email)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to compute email blind index", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update profile")
+			return
+		}
+		user.Email = email
+		user.EmailBlindIndex = bidx
+	}
+
+	if req.Timezone != nil {
+		tz := strings.TrimSpace(*req.Timezone)
+		if tz == "" {
+			tz = "UTC"
+		}
+		if _, err := time.LoadLocation(tz); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid timezone")
+			return
+		}
+		user.Timezone = tz
+	}
+
+	if req.NewPassword != "" {
+		if req.CurrentPassword == "" {
+			writeError(w, http.StatusBadRequest, "current_password is required to change password")
+			return
+		}
+		matched, err := auth.VerifyPassword(req.CurrentPassword, user.PasswordHash)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to verify current password", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to verify password")
+			return
+		}
+		if !matched {
+			writeError(w, http.StatusUnauthorized, "current password is incorrect")
+			return
+		}
+		newHash, err := auth.HashPassword(req.NewPassword)
+		if err != nil {
+			if errors.Is(err, auth.ErrPasswordTooShort) {
+				writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
+				return
+			}
+			s.deps.Logger.ErrorContext(r.Context(), "failed to hash new password", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update password")
+			return
+		}
+		user.PasswordHash = newHash
+	}
+
+	var newActiveCallsign string
+	if req.ActiveCallsign != nil {
+		callsign := radio.ParseCallsign(*req.ActiveCallsign).Normalized
+		if callsign == "" {
+			writeError(w, http.StatusBadRequest, "active_callsign cannot be empty")
+			return
+		}
+		newActiveCallsign = callsign
+		user.ActiveCallsign = callsign
+	}
+
+	user.UpdatedAt = time.Now().UTC()
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&user).Error; err != nil {
+			return err
+		}
+		if newActiveCallsign != "" {
+			if err := activateUserCallsignTx(tx, user.ID, newActiveCallsign, nil, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to save user profile", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update profile")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": toUserProfile(user),
+	})
+}
+
+func (s *server) handleAddCallsign(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req addCallsignRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	if callsign == "" {
+		writeError(w, http.StatusBadRequest, "callsign is required")
+		return
+	}
+
+	created := false
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var existing model.UserCallsign
+		err := tx.Where("user_id = ? AND callsign = ?", userID, callsign).First(&existing).Error
+		exists := err == nil
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		if req.IsActive {
+			if err := activateUserCallsignTx(tx, userID, callsign, req.StartDate, req.EndDate); err != nil {
+				return err
+			}
+			var user model.User
+			if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+				return err
+			}
+			user.ActiveCallsign = callsign
+			user.UpdatedAt = time.Now().UTC()
+			if err := tx.Save(&user).Error; err != nil {
+				return err
+			}
+			created = !exists
+			return nil
+		}
+
+		if exists {
+			return errCallsignExists
+		}
+
+		newID, err := id.New()
+		if err != nil {
+			return err
+		}
+		uc := model.UserCallsign{
+			ID:        newID,
+			UserID:    userID,
+			Callsign:  callsign,
+			IsActive:  false,
+			StartDate: req.StartDate,
+			EndDate:   req.EndDate,
+			CreatedAt: time.Now().UTC(),
+		}
+		created = true
+		return tx.Create(&uc).Error
+	})
+	if err != nil {
+		if errors.Is(err, errCallsignExists) {
+			writeError(w, http.StatusConflict, "callsign already exists on this account")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to add user callsign", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to save callsign")
+		return
+	}
+
+	var callsigns []model.UserCallsign
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("user_id = ?", userID).
+		Order("is_active DESC, created_at ASC").
+		Find(&callsigns).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to reload user callsigns", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load callsigns")
+		return
+	}
+
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"callsigns": callsigns,
+	})
+}
+
+func activateUserCallsignTx(tx *gorm.DB, userID, callsign string, startDate, endDate *time.Time) error {
+	if err := tx.Model(&model.UserCallsign{}).
+		Where("user_id = ?", userID).
+		Update("is_active", false).Error; err != nil {
+		return err
+	}
+
+	var existing model.UserCallsign
+	err := tx.Where("user_id = ? AND callsign = ?", userID, callsign).First(&existing).Error
+	if err == nil {
+		existing.IsActive = true
+		if startDate != nil {
+			existing.StartDate = startDate
+		}
+		if endDate != nil {
+			existing.EndDate = endDate
+		}
+		return tx.Save(&existing).Error
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+
+	newID, err := id.New()
+	if err != nil {
+		return err
+	}
+	uc := model.UserCallsign{
+		ID:        newID,
+		UserID:    userID,
+		Callsign:  callsign,
+		IsActive:  true,
+		StartDate: startDate,
+		EndDate:   endDate,
+		CreatedAt: time.Now().UTC(),
+	}
+	return tx.Create(&uc).Error
+}
+
+func (s *server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var keys []model.APIKey
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("user_id = ?", userID).
+		Order("created_at DESC").
+		Find(&keys).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list API keys", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load API keys")
+		return
+	}
+
+	resp := make([]apiKeyResponse, 0, len(keys))
+	for _, k := range keys {
+		resp = append(resp, toAPIKeyResponse(k))
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"api_keys": resp,
+	})
+}
+
+func (s *server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req createAPIKeyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	scopes := strings.TrimSpace(req.Scopes)
+	if scopes == "" {
+		scopes = "read,write"
+	}
+
+	rawKey, keyHash, err := auth.GenerateAPIKey()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate API key", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to generate API key")
+		return
+	}
+
+	keyID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate API key ID", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create API key")
+		return
+	}
+
+	var expiresAt *time.Time
+	if req.ExpiresAt != nil {
+		t := req.ExpiresAt.UTC()
+		expiresAt = &t
+	}
+
+	apiKey := model.APIKey{
+		ID:        keyID,
+		UserID:    userID,
+		Name:      name,
+		KeyHash:   keyHash,
+		Scopes:    scopes,
+		ExpiresAt: expiresAt,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := s.deps.DB.WithContext(r.Context()).Create(&apiKey).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to store API key", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create API key")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"api_key": toAPIKeyResponse(apiKey),
+		"key":     rawKey,
+	})
+}
+
+func (s *server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	keyID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if keyID == "" {
+		writeError(w, http.StatusBadRequest, "API key ID is required")
+		return
+	}
+
+	res := s.deps.DB.WithContext(r.Context()).
+		Where("id = ? AND user_id = ?", keyID, userID).
+		Delete(&model.APIKey{})
+	if res.Error != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to delete API key", "user_id", userID, "api_key_id", keyID, "error", res.Error)
+		writeError(w, http.StatusInternalServerError, "failed to revoke API key")
+		return
+	}
+	if res.RowsAffected == 0 {
+		writeError(w, http.StatusNotFound, "API key not found")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      keyID,
+		"deleted": true,
+	})
+}
+
+func (s *server) handleListLogbooks(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	logbooks, err := s.loadAccessibleLogbooks(r, userID)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list logbooks", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load logbooks")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logbooks": logbooks,
+	})
+}
+
+func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req logbookRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if callsign == "" {
+		writeError(w, http.StatusBadRequest, "callsign is required")
+		return
+	}
+
+	logbookID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate logbook ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create logbook")
+		return
+	}
+	memberID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate logbook member ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create logbook")
+		return
+	}
+	locID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate default location ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create logbook")
+		return
+	}
+
+	now := time.Now().UTC()
+	lb := model.Logbook{
+		ID:          logbookID,
+		Name:        name,
+		Callsign:    callsign,
+		IsClub:      req.IsClub,
+		Description: strings.TrimSpace(req.Description),
+		CreatedBy:   userID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	loc := model.StationLocation{
+		ID:              locID,
+		LogbookID:       lb.ID,
+		Name:            defaultLocationName,
+		StationCallsign: callsign,
+		IsDefault:       true,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&lb).Error; err != nil {
+			return err
+		}
+		member := model.LogbookMember{
+			ID:        memberID,
+			LogbookID: lb.ID,
+			UserID:    userID,
+			Role:      authz.RoleOfficer,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := tx.Create(&member).Error; err != nil {
+			return err
+		}
+		return tx.Create(&loc).Error
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to create logbook", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create logbook")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, logbookWithRole{
+		Logbook:   lb,
+		Role:      authz.RoleOfficer,
+		Locations: []model.StationLocation{loc},
+	})
+}
+
+func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLogbook); !ok {
+		return
+	}
+
+	var req logbookRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	var lb model.Logbook
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "logbook not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for update", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load logbook")
+		return
+	}
+
+	if name := strings.TrimSpace(req.Name); name != "" {
+		lb.Name = name
+	}
+	if callsign := radio.ParseCallsign(req.Callsign).Normalized; callsign != "" {
+		lb.Callsign = callsign
+	}
+	lb.IsClub = req.IsClub
+	lb.Description = strings.TrimSpace(req.Description)
+	lb.UpdatedAt = time.Now().UTC()
+
+	if err := s.deps.DB.WithContext(r.Context()).Save(&lb).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to update logbook", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update logbook")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logbook": lb,
+	})
+}
+
+func (s *server) handleListLogbookMembers(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
+		return
+	}
+
+	var members []model.LogbookMember
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("logbook_id = ?", logbookID).
+		Order("created_at ASC").
+		Find(&members).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list logbook members", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load logbook members")
+		return
+	}
+
+	userIDs := make([]string, 0, len(members))
+	for _, m := range members {
+		userIDs = append(userIDs, m.UserID)
+	}
+
+	usersByID := make(map[string]model.User, len(userIDs))
+	if len(userIDs) > 0 {
+		var users []model.User
+		if err := s.deps.DB.WithContext(r.Context()).Where("id IN ?", userIDs).Find(&users).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load member user details", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load logbook members")
+			return
+		}
+		for _, u := range users {
+			usersByID[u.ID] = u
+		}
+	}
+
+	resp := make([]memberResponse, 0, len(members))
+	for _, m := range members {
+		u := usersByID[m.UserID]
+		resp = append(resp, memberResponse{
+			ID:             m.ID,
+			LogbookID:      m.LogbookID,
+			UserID:         m.UserID,
+			Username:       u.Username,
+			ActiveCallsign: u.ActiveCallsign,
+			Role:           m.Role,
+			CreatedAt:      m.CreatedAt,
+			UpdatedAt:      m.UpdatedAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"members": resp,
+	})
+}
+
+func (s *server) handleUpsertLogbookMember(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageMembers); !ok {
+		return
+	}
+
+	var req memberRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if !authz.IsValidRole(role) {
+		writeError(w, http.StatusBadRequest, "invalid role")
+		return
+	}
+
+	targetUserID := strings.TrimSpace(req.UserID)
+	targetUsername := strings.TrimSpace(req.Username)
+	if targetUserID == "" && targetUsername == "" {
+		writeError(w, http.StatusBadRequest, "user_id or username is required")
+		return
+	}
+
+	var targetUser model.User
+	query := s.deps.DB.WithContext(r.Context())
+	if targetUserID != "" {
+		query = query.Where("id = ?", targetUserID)
+	} else {
+		query = query.Where("username = ?", targetUsername)
+	}
+	if err := query.First(&targetUser).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to look up target member user", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to look up user")
+		return
+	}
+
+	var member model.LogbookMember
+	created := false
+	now := time.Now().UTC()
+
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		err := tx.Where("logbook_id = ? AND user_id = ?", logbookID, targetUser.ID).First(&member).Error
+		if err == nil {
+			if member.Role == authz.RoleOfficer && role != authz.RoleOfficer {
+				var officers int64
+				if err := tx.Model(&model.LogbookMember{}).
+					Where("logbook_id = ? AND role = ?", logbookID, authz.RoleOfficer).
+					Count(&officers).Error; err != nil {
+					return err
+				}
+				if officers <= 1 {
+					return errLastOfficer
+				}
+			}
+			member.Role = role
+			member.UpdatedAt = now
+			return tx.Save(&member).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		memberID, err := id.New()
+		if err != nil {
+			return err
+		}
+		member = model.LogbookMember{
+			ID:        memberID,
+			LogbookID: logbookID,
+			UserID:    targetUser.ID,
+			Role:      role,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		created = true
+		return tx.Create(&member).Error
+	})
+	if err != nil {
+		if errors.Is(err, errLastOfficer) {
+			writeError(w, http.StatusBadRequest, errLastOfficer.Error())
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to upsert logbook member", "logbook_id", logbookID, "target_user_id", targetUser.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update logbook member")
+		return
+	}
+
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"member": memberResponse{
+			ID:             member.ID,
+			LogbookID:      member.LogbookID,
+			UserID:         member.UserID,
+			Username:       targetUser.Username,
+			ActiveCallsign: targetUser.ActiveCallsign,
+			Role:           member.Role,
+			CreatedAt:      member.CreatedAt,
+			UpdatedAt:      member.UpdatedAt,
+		},
+	})
+}
+
+func (s *server) handleDeleteLogbookMember(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageMembers); !ok {
+		return
+	}
+
+	targetUserID := strings.TrimSpace(chi.URLParam(r, "userId"))
+	if targetUserID == "" {
+		writeError(w, http.StatusBadRequest, "user ID is required")
+		return
+	}
+
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var member model.LogbookMember
+		if err := tx.Where("logbook_id = ? AND user_id = ?", logbookID, targetUserID).First(&member).Error; err != nil {
+			return err
+		}
+		if member.Role == authz.RoleOfficer {
+			var officers int64
+			if err := tx.Model(&model.LogbookMember{}).
+				Where("logbook_id = ? AND role = ?", logbookID, authz.RoleOfficer).
+				Count(&officers).Error; err != nil {
+				return err
+			}
+			if officers <= 1 {
+				return errLastOfficer
+			}
+		}
+		return tx.Delete(&member).Error
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			writeError(w, http.StatusNotFound, "member not found")
+		case errors.Is(err, errLastOfficer):
+			writeError(w, http.StatusBadRequest, errLastOfficer.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to delete logbook member", "logbook_id", logbookID, "target_user_id", targetUserID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to remove logbook member")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id": targetUserID,
+		"deleted": true,
+	})
+}
+
+func (s *server) handleListLocations(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
+		return
+	}
+
+	var locations []model.StationLocation
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("logbook_id = ?", logbookID).
+		Order("is_default DESC, name ASC").
+		Find(&locations).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list station locations", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station locations")
+		return
+	}
+	if locations == nil {
+		locations = make([]model.StationLocation, 0)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"locations": locations,
+	})
+}
+
+func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations); !ok {
+		return
+	}
+
+	var req locationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	stationCall := radio.ParseCallsign(req.StationCallsign).Normalized
+	if stationCall == "" {
+		var lb model.Logbook
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for default station callsign", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to create station location")
+			return
+		}
+		stationCall = lb.Callsign
+	}
+
+	locID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate station location ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create station location")
+		return
+	}
+
+	now := time.Now().UTC()
+	loc := model.StationLocation{
+		ID:              locID,
+		LogbookID:       logbookID,
+		Name:            name,
+		StationCallsign: stationCall,
+		Gridsquare:      strings.TrimSpace(req.Gridsquare),
+		DXCC:            req.DXCC,
+		CQZone:          req.CQZone,
+		ITUZone:         req.ITUZone,
+		State:           strings.TrimSpace(req.State),
+		County:          strings.TrimSpace(req.County),
+		IOTA:            strings.TrimSpace(req.IOTA),
+		SOTARef:         strings.TrimSpace(req.SOTARef),
+		POTARef:         strings.TrimSpace(req.POTARef),
+		WWFFRef:         strings.TrimSpace(req.WWFFRef),
+		SIG:             strings.TrimSpace(req.SIG),
+		SIGInfo:         strings.TrimSpace(req.SIGInfo),
+		PowerWatts:      req.PowerWatts,
+		IsDefault:       req.IsDefault,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if loc.IsDefault {
+			if err := tx.Model(&model.StationLocation{}).
+				Where("logbook_id = ?", logbookID).
+				Update("is_default", false).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&loc).Error
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to create station location", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create station location")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"location": loc,
+	})
+}
+
+func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations); !ok {
+		return
+	}
+
+	locID := strings.TrimSpace(chi.URLParam(r, "locId"))
+	if locID == "" {
+		writeError(w, http.StatusBadRequest, "location ID is required")
+		return
+	}
+
+	var req locationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	var loc model.StationLocation
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("id = ? AND logbook_id = ?", locID, logbookID).
+		First(&loc).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "station location not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load station location", "logbook_id", logbookID, "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station location")
+		return
+	}
+
+	if name := strings.TrimSpace(req.Name); name != "" {
+		loc.Name = name
+	}
+	if call := radio.ParseCallsign(req.StationCallsign).Normalized; call != "" {
+		loc.StationCallsign = call
+	}
+	loc.Gridsquare = strings.TrimSpace(req.Gridsquare)
+	loc.DXCC = req.DXCC
+	loc.CQZone = req.CQZone
+	loc.ITUZone = req.ITUZone
+	loc.State = strings.TrimSpace(req.State)
+	loc.County = strings.TrimSpace(req.County)
+	loc.IOTA = strings.TrimSpace(req.IOTA)
+	loc.SOTARef = strings.TrimSpace(req.SOTARef)
+	loc.POTARef = strings.TrimSpace(req.POTARef)
+	loc.WWFFRef = strings.TrimSpace(req.WWFFRef)
+	loc.SIG = strings.TrimSpace(req.SIG)
+	loc.SIGInfo = strings.TrimSpace(req.SIGInfo)
+	loc.PowerWatts = req.PowerWatts
+	loc.IsDefault = req.IsDefault
+	loc.UpdatedAt = time.Now().UTC()
+
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if loc.IsDefault {
+			if err := tx.Model(&model.StationLocation{}).
+				Where("logbook_id = ? AND id <> ?", logbookID, loc.ID).
+				Update("is_default", false).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Save(&loc).Error
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to update station location", "logbook_id", logbookID, "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update station location")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"location": loc,
+	})
+}
+
+func (s *server) handleReapplyLocation(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations); !ok {
+		return
+	}
+	if s.deps.QSOs == nil {
+		writeError(w, http.StatusServiceUnavailable, "QSO service is not configured")
+		return
+	}
+
+	locID := strings.TrimSpace(chi.URLParam(r, "locId"))
+	if locID == "" {
+		writeError(w, http.StatusBadRequest, "location ID is required")
+		return
+	}
+
+	updated, err := s.deps.QSOs.ReapplyStationLocation(r.Context(), logbookID, locID)
+	if err != nil {
+		if errors.Is(err, qso.ErrStationLocationNotFound) {
+			writeError(w, http.StatusNotFound, "station location not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to reapply station location", "logbook_id", logbookID, "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to reapply station location")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated": updated,
+	})
+}

@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -123,19 +122,6 @@ type demoQSO struct {
 	Activity        demoActivity `json:"activity"`
 }
 
-type loginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
-type setupRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Callsign string `json:"callsign"`
-	Email    string `json:"email"`
-	Timezone string `json:"timezone"`
-}
-
 func (s *server) mountDemoRoutes(r chi.Router) {
 	r.Get("/bootstrap", s.handleDemoBootstrap)
 	r.Get("/dashboard", s.handleDemoDashboard)
@@ -152,87 +138,6 @@ func (s *server) mountDemoRoutes(r chi.Router) {
 	r.Post("/export", s.handleDemoExport)
 	r.Post("/settings/{section}", s.handleDemoSettings)
 	r.Post("/tasks/{name}/run", s.handleDemoTaskRun)
-}
-
-func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req loginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	username := strings.TrimSpace(req.Username)
-	if username == "" || req.Password == "" {
-		writeError(w, http.StatusBadRequest, "username and password are required")
-		return
-	}
-
-	if err := s.issueDemoSession(w, r, demoUserID); err != nil {
-		s.deps.Logger.ErrorContext(r.Context(), "failed to create demo session on login", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to create session")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user": demoOperatorProfile(username, "KF0ACN", "kf0acn@example.org", "UTC"),
-	})
-}
-
-func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	var req setupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	username := strings.TrimSpace(req.Username)
-	if username == "" || req.Password == "" {
-		writeError(w, http.StatusBadRequest, "username and password are required")
-		return
-	}
-
-	callsign := strings.ToUpper(strings.TrimSpace(req.Callsign))
-	if callsign == "" {
-		callsign = "KF0ACN"
-	}
-	email := strings.TrimSpace(req.Email)
-	if email == "" {
-		email = "kf0acn@example.org"
-	}
-	tz := strings.TrimSpace(req.Timezone)
-	if tz == "" {
-		tz = "UTC"
-	}
-
-	if err := s.issueDemoSession(w, r, demoUserID); err != nil {
-		s.deps.Logger.ErrorContext(r.Context(), "failed to create demo session on setup", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to create session")
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"user":           demoOperatorProfile(username, callsign, email, tz),
-		"setup_complete": true,
-	})
-}
-
-func (s *server) issueDemoSession(w http.ResponseWriter, r *http.Request, userID string) error {
-	if s.deps.Sessions == nil {
-		return nil
-	}
-
-	token, _, err := s.deps.Sessions.Create(r.Context(), session.CreateOptions{
-		UserID:    userID,
-		TTL:       defaultSessionTTL,
-		UserAgent: r.UserAgent(),
-		IPAddress: ClientIP(r.Context()),
-	})
-	if err != nil {
-		return err
-	}
-
-	s.setSessionCookie(w, r, token, int(defaultSessionTTL.Seconds()))
-	return nil
 }
 
 func (s *server) handleDemoBootstrap(w http.ResponseWriter, r *http.Request) {

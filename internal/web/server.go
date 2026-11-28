@@ -14,9 +14,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/auth"
+	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/config"
+	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/model"
@@ -30,11 +35,18 @@ const (
 	defaultSessionTTL    = 24 * 7 * time.Hour
 )
 
-type sessionContextKey struct{}
+type (
+	sessionContextKey struct{}
+	userIDContextKey  struct{}
+)
 
 // Deps holds all runtime dependencies for the HTTP frontend router.
 type Deps struct {
 	Config     *config.Config
+	DB         *gorm.DB
+	Keyring    *crypto.Keyring
+	Blobs      blobstore.Store
+	QSOs       *qso.Service
 	Sessions   session.Store
 	Leases     lease.Store
 	Queue      queue.Queue
@@ -47,6 +59,11 @@ type Deps struct {
 func SessionFromContext(ctx context.Context) (model.Session, bool) {
 	sess, ok := ctx.Value(sessionContextKey{}).(model.Session)
 	return sess, ok
+}
+
+func userIDFromContext(ctx context.Context) (string, bool) {
+	uid, ok := ctx.Value(userIDContextKey{}).(string)
+	return uid, ok && uid != ""
 }
 
 // NewRouter builds the HTTP handler serving /api and the embedded web UI.
@@ -97,15 +114,46 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		})
 
 		api.Get("/health", s.handleHealth)
+		api.Get("/setup/status", s.handleSetupStatus)
+		api.Post("/setup", s.handleSetup)
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
+		api.Post("/auth/register", s.handleRegister)
 		api.Get("/auth/callback", s.handleNotImplemented)
-		api.Post("/setup", s.handleSetup)
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
 			authed.Get("/system/status", s.handleSystemStatus)
 			authed.Get("/jobs", s.handleListJobs)
+
+			authed.Get("/me", s.handleGetMe)
+			authed.Put("/me", s.handleUpdateMe)
+			authed.Post("/me/callsigns", s.handleAddCallsign)
+
+			authed.Get("/api-keys", s.handleListAPIKeys)
+			authed.Post("/api-keys", s.handleCreateAPIKey)
+			authed.Delete("/api-keys/{id}", s.handleDeleteAPIKey)
+
+			authed.Get("/logbooks", s.handleListLogbooks)
+			authed.Post("/logbooks", s.handleCreateLogbook)
+			authed.Put("/logbooks/{id}", s.handleUpdateLogbook)
+
+			authed.Get("/logbooks/{id}/members", s.handleListLogbookMembers)
+			authed.Post("/logbooks/{id}/members", s.handleUpsertLogbookMember)
+			authed.Delete("/logbooks/{id}/members/{userId}", s.handleDeleteLogbookMember)
+
+			authed.Get("/logbooks/{id}/locations", s.handleListLocations)
+			authed.Post("/logbooks/{id}/locations", s.handleCreateLocation)
+			authed.Put("/logbooks/{id}/locations/{locId}", s.handleUpdateLocation)
+			authed.Post("/logbooks/{id}/locations/{locId}/reapply", s.handleReapplyLocation)
+
+			authed.Get("/logbooks/{id}/qsos", s.handleListQSOs)
+			authed.Post("/logbooks/{id}/qsos", s.handleCreateQSO)
+			authed.Get("/logbooks/{id}/qsos/{qsoId}", s.handleGetQSO)
+			authed.Put("/logbooks/{id}/qsos/{qsoId}", s.handleUpdateQSO)
+			authed.Delete("/logbooks/{id}/qsos/{qsoId}", s.handleDeleteQSO)
+			authed.Post("/logbooks/{id}/import/adif", s.handleImportADIF)
+			authed.Get("/logbooks/{id}/export/adif", s.handleExportADIF)
 
 			authed.Route("/demo", s.mountDemoRoutes)
 		})
@@ -163,24 +211,81 @@ func (s *server) setSessionCookie(w http.ResponseWriter, r *http.Request, token 
 
 func (s *server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := extractAuthToken(r)
-		if token == "" || s.deps.Sessions == nil {
+		ctx := r.Context()
+
+		if cookieToken := extractCookieToken(r); cookieToken != "" {
+			if s.deps.Sessions == nil {
+				writeError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+			sess, err := s.deps.Sessions.Get(ctx, cookieToken)
+			if err != nil {
+				if errors.Is(err, session.ErrNotFound) {
+					writeError(w, http.StatusUnauthorized, "authentication required")
+					return
+				}
+				s.deps.Logger.ErrorContext(ctx, "failed to validate session", "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to validate session")
+				return
+			}
+			ctx = context.WithValue(ctx, sessionContextKey{}, sess)
+			ctx = context.WithValue(ctx, userIDContextKey{}, sess.UserID)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+
+		bearerToken := extractBearerToken(r)
+		if bearerToken == "" {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
 
-		sess, err := s.deps.Sessions.Get(r.Context(), token)
-		if err != nil {
-			if errors.Is(err, session.ErrNotFound) {
-				writeError(w, http.StatusUnauthorized, "authentication required")
+		if s.deps.Sessions != nil {
+			sess, err := s.deps.Sessions.Get(ctx, bearerToken)
+			if err == nil {
+				ctx = context.WithValue(ctx, sessionContextKey{}, sess)
+				ctx = context.WithValue(ctx, userIDContextKey{}, sess.UserID)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
-			s.deps.Logger.ErrorContext(r.Context(), "failed to validate session", "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to validate session")
+			if !errors.Is(err, session.ErrNotFound) {
+				s.deps.Logger.ErrorContext(ctx, "failed to validate bearer session", "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to validate session")
+				return
+			}
+		}
+
+		if s.deps.DB == nil {
+			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), sessionContextKey{}, sess)
+		var apiKey model.APIKey
+		keyHash := auth.HashAPIKey(bearerToken)
+		if err := s.deps.DB.WithContext(ctx).Where("key_hash = ?", keyHash).First(&apiKey).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+			s.deps.Logger.ErrorContext(ctx, "failed to validate API key", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate API key")
+			return
+		}
+
+		now := time.Now().UTC()
+		if apiKey.ExpiresAt != nil && !apiKey.ExpiresAt.After(now) {
+			writeError(w, http.StatusUnauthorized, "API key expired")
+			return
+		}
+
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.APIKey{}).
+			Where("id = ?", apiKey.ID).
+			Update("last_used_at", now).Error; err != nil {
+			s.deps.Logger.WarnContext(ctx, "failed to update API key last_used_at", "api_key_id", apiKey.ID, "error", err)
+		}
+
+		ctx = context.WithValue(ctx, userIDContextKey{}, apiKey.UserID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -254,15 +359,26 @@ func (s *server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func extractAuthToken(r *http.Request) string {
+func extractCookieToken(r *http.Request) string {
 	if cookie, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
 		return strings.TrimSpace(cookie.Value)
 	}
-	authz := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-		return strings.TrimSpace(authz[7:])
+	return ""
+}
+
+func extractBearerToken(r *http.Request) string {
+	authzHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authzHeader) > 7 && strings.EqualFold(authzHeader[:7], "Bearer ") {
+		return strings.TrimSpace(authzHeader[7:])
 	}
 	return ""
+}
+
+func extractAuthToken(r *http.Request) string {
+	if tok := extractCookieToken(r); tok != "" {
+		return tok
+	}
+	return extractBearerToken(r)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

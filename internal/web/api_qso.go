@@ -1,0 +1,504 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"gorm.io/gorm"
+
+	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/id"
+	"github.com/user00265/signalbook/internal/qso"
+	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/store/model"
+)
+
+const (
+	// TaskTypeADIFImport is the queue task type for asynchronous ADIF imports.
+	TaskTypeADIFImport = "adif.import"
+
+	maxADIFUploadBytes    = 64 << 20 // 64 MiB
+	adifMultipartMemBytes = 32 << 20 // 32 MiB
+	adifUploadTTL         = 24 * time.Hour
+)
+
+// ADIFImportPayload is the JSON payload enqueued for background ADIF import jobs.
+type ADIFImportPayload struct {
+	LogbookID         string `json:"logbook_id"`
+	StationLocationID string `json:"station_location_id"`
+	OperatorCallsign  string `json:"operator_callsign"`
+	UserID            string `json:"user_id"`
+	BlobNamespace     string `json:"blob_namespace"`
+	BlobKey           string `json:"blob_key"`
+}
+
+func (s *server) requireQSOService(w http.ResponseWriter) bool {
+	if s.deps.QSOs == nil {
+		writeError(w, http.StatusServiceUnavailable, "QSO service is not configured")
+		return false
+	}
+	return true
+}
+
+func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	q := r.URL.Query()
+	filter := qso.ListFilter{
+		LogbookID: logbookID,
+		Search:    strings.TrimSpace(q.Get("search")),
+		Band:      strings.TrimSpace(q.Get("band")),
+		Mode:      strings.TrimSpace(q.Get("mode")),
+		CursorID:  strings.TrimSpace(q.Get("cursor_id")),
+	}
+
+	if rawCursorTime := strings.TrimSpace(q.Get("cursor_time")); rawCursorTime != "" {
+		t, err := parseQueryTimeUTC(rawCursorTime)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid cursor_time format")
+			return
+		}
+		filter.CursorTime = &t
+	}
+
+	if rawConfirmed := strings.TrimSpace(q.Get("qsl_confirmed")); rawConfirmed != "" {
+		b, err := strconv.ParseBool(rawConfirmed)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid qsl_confirmed value")
+			return
+		}
+		filter.QSLConfirmed = b
+	}
+
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid limit value")
+			return
+		}
+		filter.Limit = n
+	}
+
+	res, err := s.deps.QSOs.List(r.Context(), filter)
+	if err != nil {
+		if errors.Is(err, qso.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list QSOs", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load QSOs")
+		return
+	}
+
+	items := res.Items
+	if items == nil {
+		items = make([]model.QSO, 0)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":            items,
+		"has_more":         res.HasMore,
+		"next_cursor_time": res.NextCursorTime,
+		"next_cursor_id":   res.NextCursorID,
+	})
+}
+
+func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionLogQSO)
+	if !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	var input model.QSO
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid QSO payload")
+		return
+	}
+
+	input.LogbookID = logbookID
+
+	if strings.TrimSpace(input.Operator) == "" {
+		callsign, err := s.loadUserActiveCallsign(r.Context(), userID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load operator active callsign", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to resolve operator callsign")
+			return
+		}
+		input.Operator = callsign
+	}
+
+	if strings.TrimSpace(input.StationLocationID) == "" {
+		locID, err := s.defaultLocationID(r.Context(), logbookID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to resolve default station location", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to resolve station location")
+			return
+		}
+		input.StationLocationID = locID
+	}
+
+	saved, action, err := s.deps.QSOs.Upsert(r.Context(), &input)
+	if err != nil {
+		switch {
+		case errors.Is(err, qso.ErrInvalidInput), errors.Is(err, qso.ErrStationLocationNotFound):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to upsert QSO", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to save QSO")
+		}
+		return
+	}
+
+	status := http.StatusOK
+	if action == qso.ActionAdded {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"qso":    saved,
+		"action": action,
+	})
+}
+
+func (s *server) handleGetQSO(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	qsoID := strings.TrimSpace(chi.URLParam(r, "qsoId"))
+	if qsoID == "" {
+		writeError(w, http.StatusBadRequest, "QSO ID is required")
+		return
+	}
+
+	item, err := s.deps.QSOs.Get(r.Context(), logbookID, qsoID)
+	if err != nil {
+		if errors.Is(err, qso.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "QSO not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to get QSO", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load QSO")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"qso": item,
+	})
+}
+
+func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	userID, role, ok := s.requireLogbookMember(w, r, logbookID)
+	if !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	qsoID := strings.TrimSpace(chi.URLParam(r, "qsoId"))
+	if qsoID == "" {
+		writeError(w, http.StatusBadRequest, "QSO ID is required")
+		return
+	}
+
+	if !authz.Can(role, authz.ActionEditAnyQSO) {
+		if !authz.Can(role, authz.ActionEditOwnQSO) {
+			writeError(w, http.StatusForbidden, "insufficient permissions")
+			return
+		}
+		existing, err := s.deps.QSOs.Get(r.Context(), logbookID, qsoID)
+		if err != nil {
+			if errors.Is(err, qso.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "QSO not found")
+				return
+			}
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load QSO for ownership check", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load QSO")
+			return
+		}
+		operatorCall, err := s.loadUserActiveCallsign(r.Context(), userID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load operator callsign for edit check", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to verify permissions")
+			return
+		}
+		if operatorCall == "" || !strings.EqualFold(existing.Operator, operatorCall) {
+			writeError(w, http.StatusForbidden, "insufficient permissions")
+			return
+		}
+	}
+
+	var patch model.QSO
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid QSO payload")
+		return
+	}
+
+	updated, err := s.deps.QSOs.Update(r.Context(), logbookID, qsoID, &patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, qso.ErrNotFound):
+			writeError(w, http.StatusNotFound, "QSO not found")
+		case errors.Is(err, qso.ErrInvalidInput), errors.Is(err, qso.ErrStationLocationNotFound):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to update QSO", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update QSO")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"qso": updated,
+	})
+}
+
+func (s *server) handleDeleteQSO(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionDeleteQSO); !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	qsoID := strings.TrimSpace(chi.URLParam(r, "qsoId"))
+	if qsoID == "" {
+		writeError(w, http.StatusBadRequest, "QSO ID is required")
+		return
+	}
+
+	if err := s.deps.QSOs.Delete(r.Context(), logbookID, qsoID); err != nil {
+		if errors.Is(err, qso.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "QSO not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to delete QSO", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete QSO")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      qsoID,
+		"deleted": true,
+	})
+}
+
+func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionImportADIF)
+	if !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxADIFUploadBytes)
+	if err := r.ParseMultipartForm(adifMultipartMemBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "failed to parse multipart upload")
+		return
+	}
+
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file upload field is required")
+		return
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	locID := strings.TrimSpace(r.FormValue("station_location_id"))
+	if locID == "" {
+		locID, err = s.defaultLocationID(r.Context(), logbookID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to resolve default station location for ADIF import", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to resolve station location")
+			return
+		}
+	}
+	if locID == "" {
+		writeError(w, http.StatusBadRequest, "station_location_id is required")
+		return
+	}
+
+	var locCount int64
+	if err := s.deps.DB.WithContext(r.Context()).
+		Model(&model.StationLocation{}).
+		Where("id = ? AND logbook_id = ?", locID, logbookID).
+		Count(&locCount).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to verify station location for ADIF import", "logbook_id", logbookID, "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to verify station location")
+		return
+	}
+	if locCount == 0 {
+		writeError(w, http.StatusBadRequest, "station location not found in this logbook")
+		return
+	}
+
+	operatorCall, err := s.loadUserActiveCallsign(r.Context(), userID)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load operator callsign for ADIF import", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to resolve operator callsign")
+		return
+	}
+
+	syncParam := strings.TrimSpace(r.URL.Query().Get("sync"))
+	if syncParam == "1" || strings.EqualFold(syncParam, "true") {
+		report, err := s.deps.QSOs.ImportADIF(r.Context(), logbookID, locID, operatorCall, file)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "inline ADIF import failed", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, report)
+		return
+	}
+
+	if s.deps.Blobs == nil || s.deps.Queue == nil {
+		writeError(w, http.StatusServiceUnavailable, "background import queue or blob storage is not configured")
+		return
+	}
+
+	uploadID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate ADIF upload ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to stage ADIF upload")
+		return
+	}
+
+	blobKey := fmt.Sprintf("adif/%s/%s.adi", logbookID, uploadID)
+	expiresAt := time.Now().UTC().Add(adifUploadTTL)
+	if _, err := s.deps.Blobs.Put(r.Context(), blobstore.NamespaceUploads, blobKey, file, blobstore.PutOptions{
+		ContentType: "text/plain; charset=utf-8",
+		ExpiresAt:   &expiresAt,
+	}); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to store staged ADIF upload", "logbook_id", logbookID, "blob_key", blobKey, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to store ADIF upload")
+		return
+	}
+
+	payloadBytes, err := json.Marshal(ADIFImportPayload{
+		LogbookID:         logbookID,
+		StationLocationID: locID,
+		OperatorCallsign:  operatorCall,
+		UserID:            userID,
+		BlobNamespace:     string(blobstore.NamespaceUploads),
+		BlobKey:           blobKey,
+	})
+	if err != nil {
+		_ = s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, blobKey)
+		s.deps.Logger.ErrorContext(r.Context(), "failed to encode ADIF import job payload", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue ADIF import")
+		return
+	}
+
+	jobID, err := s.deps.Queue.Enqueue(r.Context(), TaskTypeADIFImport, payloadBytes, queue.EnqueueOptions{})
+	if err != nil {
+		_ = s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, blobKey)
+		s.deps.Logger.ErrorContext(r.Context(), "failed to enqueue ADIF import job", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue ADIF import")
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": jobID,
+		"status": queue.StatusPending,
+	})
+}
+
+func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	var startPtr, endPtr *time.Time
+	if rawStart := strings.TrimSpace(r.URL.Query().Get("start")); rawStart != "" {
+		t, err := parseQueryTimeUTC(rawStart)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid start time format")
+			return
+		}
+		startPtr = &t
+	}
+	if rawEnd := strings.TrimSpace(r.URL.Query().Get("end")); rawEnd != "" {
+		t, err := parseQueryTimeUTC(rawEnd)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid end time format")
+			return
+		}
+		endPtr = &t
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.adi"`)
+	w.WriteHeader(http.StatusOK)
+
+	if _, err := s.deps.QSOs.ExportADIF(r.Context(), logbookID, startPtr, endPtr, w, s.deps.Version); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to stream ADIF export", "logbook_id", logbookID, "error", err)
+	}
+}
+
+func (s *server) loadUserActiveCallsign(ctx context.Context, userID string) (string, error) {
+	var user model.User
+	if err := s.deps.DB.WithContext(ctx).Select("active_callsign").Where("id = ?", userID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return user.ActiveCallsign, nil
+}
+
+func (s *server) defaultLocationID(ctx context.Context, logbookID string) (string, error) {
+	var loc model.StationLocation
+	err := s.deps.DB.WithContext(ctx).
+		Select("id").
+		Where("logbook_id = ?", logbookID).
+		Order("is_default DESC, created_at ASC").
+		First(&loc).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return loc.ID, nil
+}
+
+func parseQueryTimeUTC(raw string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, errors.New("unsupported timestamp format")
+}
