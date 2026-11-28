@@ -108,17 +108,21 @@
     importError = '';
     importResult = null;
 
+    if (!activeLogbook?.id) {
+      importError =
+        importTab === 'adif'
+          ? 'Select a logbook before importing an ADIF file.'
+          : 'Select a logbook before importing SimpleFLE text.';
+      return;
+    }
+
     if (importTab === 'adif') {
-      if (!activeLogbook?.id) {
-        importError = 'Select a logbook before importing an ADIF file.';
-        return;
-      }
       if (!adifFile) {
         importError = 'Choose an ADIF file (.adi or .adif) before queuing an import.';
         return;
       }
     } else if (!simpleFleText.trim()) {
-      importError = 'Paste SimpleFLE log lines before queuing an import.';
+      importError = 'Paste SimpleFLE log lines before importing.';
       return;
     }
 
@@ -151,15 +155,21 @@
               message: 'ADIF import completed.'
             };
       } else {
-        const data = await api.post('/demo/import', {
-          format: 'simplefle',
-          content: simpleFleText.trim(),
-          logbook_id: activeLogbook?.id || '',
-          station_location_id: selectedLocationId
-        });
+        const data = await api.post(
+          `/logbooks/${encodeURIComponent(activeLogbook.id)}/import/simplefle`,
+          {
+            text: simpleFleText.trim(),
+            station_location_id: selectedLocationId
+          }
+        );
         importResult = {
-          mode: 'demo',
-          ...data
+          mode: 'sync',
+          status: 'completed',
+          added: data?.added ?? 0,
+          merged: data?.merged ?? 0,
+          skipped: data?.skipped ?? 0,
+          errors: Array.isArray(data?.errors) ? data.errors : [],
+          message: 'SimpleFLE import completed.'
         };
       }
     } catch (err) {
@@ -178,6 +188,43 @@
     return match && match[1] ? match[1].trim() : fallback;
   }
 
+  async function downloadExportFile(url, fallbackFilename, successMessage) {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (!res.ok) {
+      let message = 'Could not download the export. Try again.';
+      try {
+        const errBody = await res.json();
+        if (errBody && typeof errBody.error === 'string' && errBody.error.trim()) {
+          message = errBody.error.trim();
+        }
+      } catch {
+        // Fall back to default message.
+      }
+      exportError = message;
+      return;
+    }
+
+    const blob = await res.blob();
+    const filename = extractFilename(
+      res.headers.get('content-disposition'),
+      fallbackFilename
+    );
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+
+    exportResult = {
+      status: 'Downloaded',
+      message: successMessage,
+      filename
+    };
+  }
+
   async function handleExportSubmit(event) {
     event.preventDefault();
     exportError = '';
@@ -190,63 +237,62 @@
 
     exportSubmitting = true;
     try {
-      if (exportFormat === 'adif') {
+      if (exportFormat !== 'cabrillo') {
         if (!activeLogbook?.id) {
-          exportError = 'Select a logbook before exporting ADIF.';
+          exportError = 'Select a logbook before exporting.';
           return;
         }
         const params = new URLSearchParams();
         if (exportStartUtc) params.set('start', toUtcIso(exportStartUtc));
         if (exportEndUtc) params.set('end', toUtcIso(exportEndUtc));
-        const qs = params.toString();
-        const url = `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/export/adif${qs ? `?${qs}` : ''}`;
 
-        const res = await fetch(url, { credentials: 'same-origin' });
-        if (!res.ok) {
-          let message = 'Could not download the ADIF export. Try again.';
-          try {
-            const errBody = await res.json();
-            if (errBody && typeof errBody.error === 'string' && errBody.error.trim()) {
-              message = errBody.error.trim();
-            }
-          } catch {
-            // Fall back to default message.
-          }
-          exportError = message;
+        const base = `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/export`;
+        const callPrefix = activeCallsign || 'signalbook';
+
+        if (exportFormat === 'adif') {
+          const qs = params.toString();
+          await downloadExportFile(
+            `${base}/adif${qs ? `?${qs}` : ''}`,
+            `${callPrefix}.adi`,
+            'ADIF export downloaded.'
+          );
           return;
         }
-
-        const blob = await res.blob();
-        const filename = extractFilename(
-          res.headers.get('content-disposition'),
-          `${activeCallsign || 'signalbook'}.adi`
-        );
-        const objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(objectUrl);
-
-        exportResult = {
-          status: 'Downloaded',
-          message: 'ADIF export downloaded.',
-          filename
-        };
-        return;
-      }
-
-      let resolvedFormat = exportFormat;
-      if (exportFormat === 'csv' && csvVariant === 'sota') {
-        resolvedFormat = 'sota-csv';
-      } else if (exportFormat === 'qsl_labels') {
-        resolvedFormat = qslOutputFormat === 'pdf' ? 'qsl-pdf' : 'qsl-csv';
+        if (exportFormat === 'csv') {
+          const variant = csvVariant === 'sota' ? 'sota' : 'standard';
+          params.set('variant', variant);
+          await downloadExportFile(
+            `${base}/csv?${params.toString()}`,
+            variant === 'sota' ? `${callPrefix}-sota.csv` : `${callPrefix}.csv`,
+            variant === 'sota' ? 'SOTA CSV export downloaded.' : 'CSV export downloaded.'
+          );
+          return;
+        }
+        if (exportFormat === 'kml') {
+          const qs = params.toString();
+          await downloadExportFile(
+            `${base}/kml${qs ? `?${qs}` : ''}`,
+            `${callPrefix}.kml`,
+            'KML export downloaded.'
+          );
+          return;
+        }
+        if (exportFormat === 'qsl_labels') {
+          const fmt = qslOutputFormat === 'csv' ? 'csv' : 'pdf';
+          params.set('format', fmt);
+          await downloadExportFile(
+            `${base}/qsl-labels?${params.toString()}`,
+            `signalbook-qsl-labels.${fmt}`,
+            fmt === 'csv'
+              ? 'QSL labels CSV export downloaded.'
+              : 'QSL labels PDF export downloaded.'
+          );
+          return;
+        }
       }
 
       const data = await api.post('/demo/export', {
-        format: resolvedFormat,
+        format: exportFormat,
         logbook_scope: exportScope,
         logbook_id: exportScope === 'active' ? activeLogbook?.id || '' : '',
         start_utc: toUtcIso(exportStartUtc),

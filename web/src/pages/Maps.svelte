@@ -234,7 +234,7 @@
     loading = true;
     error = '';
     try {
-      const data = await api.get('/demo/map', {
+      const data = await api.get('/map', {
         signal,
         query: activeLogbook?.id ? { logbook_id: activeLogbook.id } : undefined
       });
@@ -601,7 +601,7 @@
             {#if viewMode === 'qso'}
               <!-- Great-circle arcs -->
               <g class="qso-arcs">
-                {#each filteredPaths as item (item.call + item.band)}
+                {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
                   {@const isSelected = selectedPath?.call === item.call}
                   {#each item.segments as d}
                     <path
@@ -617,7 +617,7 @@
 
               <!-- Worked station markers -->
               <g class="qso-markers">
-                {#each filteredPaths as item (item.call + item.band)}
+                {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
                   {@const isSelected = selectedPath?.call === item.call}
                   <g
                     class="station-marker"
@@ -772,7 +772,7 @@
               <span class="mono muted">{filteredPaths.length}</span>
             </div>
             <ul class="selector-list">
-              {#each filteredPaths as item (item.call + item.band)}
+              {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
                 <li>
                   <button
                     type="button"

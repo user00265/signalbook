@@ -47,7 +47,7 @@
     loading = true;
     error = '';
     try {
-      satData = await api.get('/demo/satellites', {
+      satData = await api.get('/satellites', {
         signal,
         query: activeLogbook?.id ? { logbook_id: activeLogbook.id } : undefined
       });

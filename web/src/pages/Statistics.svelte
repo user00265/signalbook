@@ -26,7 +26,7 @@
     loading = true;
     error = '';
     try {
-      stats = await api.get('/demo/stats', {
+      stats = await api.get('/stats', {
         signal,
         query: activeLogbook?.id ? { logbook_id: activeLogbook.id } : undefined
       });

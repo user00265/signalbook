@@ -11,8 +11,13 @@
 
   const AWARD_ORDER = [
     'DXCC', 'WAS', 'VUCC', 'IOTA', 'SOTA', 'POTA',
-    'WAZ', 'WPX', 'DOK', 'WWFF', 'CQ', 'RDA'
+    'WAZ', 'WPX', 'DOK', 'WWFF', 'CQ', 'RDA', 'AMSAT_ROVER'
   ];
+
+  function awardTabLabel(code) {
+    if (code === 'AMSAT_ROVER') return 'AMSAT Rover';
+    return code;
+  }
 
   let loading = $state(true);
   let error = $state('');
@@ -26,11 +31,12 @@
     loading = true;
     error = '';
     try {
-      awardsData = await api.get('/demo/awards', {
+      awardsData = await api.get('/awards', {
         signal,
         query: {
-          scope: personalScope ? 'personal' : 'logbook',
-          logbook_id: personalScope ? undefined : activeLogbook?.id
+          personal_scope: personalScope ? 'true' : 'false',
+          logbook_id: personalScope ? undefined : activeLogbook?.id,
+          program: activeAwardCode.toLowerCase()
         }
       });
     } catch (err) {
@@ -44,6 +50,7 @@
   $effect(() => {
     const _lb = activeLogbook?.id;
     const _scope = personalScope;
+    const _program = activeAwardCode;
     const controller = new AbortController();
     loadAwards(controller.signal);
     return () => controller.abort();
@@ -68,8 +75,9 @@
     return rows.filter((row) => {
       if (q) {
         const nameMatch = String(row.entity || '').toLowerCase().includes(q);
+        const keyMatch = String(row.key || '').toLowerCase().includes(q);
         const dxccMatch = String(row.dxcc || '').includes(q);
-        if (!nameMatch && !dxccMatch) return false;
+        if (!nameMatch && !keyMatch && !dxccMatch) return false;
       }
 
       const values = bands.map((b) => row.bands?.[b] || 'none');
@@ -172,7 +180,7 @@
               aria-controls="panel-award-detail"
               onclick={() => (activeAwardCode = card.code)}
             >
-              <span>{card.code}</span>
+              <span>{awardTabLabel(card.code)}</span>
               <span class="tab-count mono">{card.confirmed}/{card.target}</span>
             </button>
           {/each}
@@ -236,7 +244,7 @@
       {/if}
     </section>
 
-    <!-- All 12 award summary cards -->
+    <!-- All award summary cards -->
     <section aria-label="All award progress cards">
       <div class="award-cards-grid">
         {#each cards as card (card.code)}
@@ -249,7 +257,7 @@
             onclick={() => (activeAwardCode = card.code)}
           >
             <div class="award-card-head">
-              <span class="award-code mono">{card.code}</span>
+              <span class="award-code mono">{awardTabLabel(card.code)}</span>
               <span class="award-target mono muted">
                 {card.confirmed}/{card.target}
               </span>
@@ -272,7 +280,7 @@
     <section class="card" aria-label="Entity by band confirmation matrix">
       <div class="card-header">
         <div>
-          <h2 class="card-title">{activeCard?.code || 'DXCC'} entity by band matrix</h2>
+          <h2 class="card-title">{activeCard ? awardTabLabel(activeCard.code) : 'DXCC'} entity by band matrix</h2>
           <p class="card-subtitle">
             Each cell pairs a letter, symbol, and color so status never relies on color alone.
           </p>
@@ -354,7 +362,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each filteredMatrix as row (row.dxcc)}
+              {#each filteredMatrix as row (row.key || row.dxcc || row.entity)}
                 {@const totals = rowCounts(row)}
                 <tr>
                   <td>
@@ -363,7 +371,7 @@
                       <span>{row.entity}</span>
                     </span>
                   </td>
-                  <td class="num muted">{row.dxcc}</td>
+                  <td class="num muted">{row.dxcc > 0 ? row.dxcc : (row.key || '--')}</td>
                   {#each bands as band}
                     {@const state = row.bands?.[band] || 'none'}
                     <td class="band-col">
