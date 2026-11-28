@@ -148,6 +148,30 @@ func looksLikeFullCallsign(s string) bool {
 	return true
 }
 
+// IsValidCallsign reports whether raw normalizes to a structurally valid
+// amateur radio callsign (3-32 characters of A-Z, 0-9, and non-empty '/'
+// segments, with a base callsign containing at least one letter and digit).
+func IsValidCallsign(raw string) bool {
+	parsed := ParseCallsign(raw)
+	norm := parsed.Normalized
+	if len(norm) < 3 || len(norm) > 32 {
+		return false
+	}
+	parts := strings.Split(norm, "/")
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+				return false
+			}
+		}
+	}
+	return looksLikeFullCallsign(parsed.Base)
+}
+
 // LookupDXCC resolves a callsign to its DXCC entity using longest-prefix matching
 // on PrefixOverride (when present) or Base. Maritime mobile (/MM) and aeronautical
 // mobile (/AM) callsigns return ADIF entity 0.

@@ -334,6 +334,9 @@ func normalizeAndValidate(q *model.QSO) error {
 	if q.Call == "" {
 		return fmt.Errorf("%w: call is required", ErrInvalidInput)
 	}
+	if !radio.IsValidCallsign(q.Call) {
+		return fmt.Errorf("%w: invalid callsign %q", ErrInvalidInput, q.Call)
+	}
 
 	q.Mode = strings.ToUpper(strings.TrimSpace(q.Mode))
 	q.Submode = strings.ToUpper(strings.TrimSpace(q.Submode))
@@ -350,6 +353,9 @@ func normalizeAndValidate(q *model.QSO) error {
 	}
 	if q.Band == "" {
 		return fmt.Errorf("%w: band or valid freq_hz is required", ErrInvalidInput)
+	}
+	if !radio.IsValidBand(q.Band) {
+		return fmt.Errorf("%w: invalid band %q", ErrInvalidInput, q.Band)
 	}
 
 	q.RXBand = radio.NormalizeBand(q.RXBand)

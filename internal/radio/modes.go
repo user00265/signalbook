@@ -450,14 +450,18 @@ func isMeteorScatterMode(mode, submode string) bool {
 }
 
 func validateDBReport(r string) error {
-	if len(r) < 2 || len(r) > 3 {
+	s := strings.TrimSpace(r)
+	if s == "" {
 		return ErrInvalidRST
 	}
-	if r[0] != '+' && r[0] != '-' {
+	if s[0] == '+' || s[0] == '-' {
+		s = s[1:]
+	}
+	if len(s) < 1 || len(s) > 2 {
 		return ErrInvalidRST
 	}
-	for i := 1; i < len(r); i++ {
-		if r[i] < '0' || r[i] > '9' {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return ErrInvalidRST
 		}
 	}
@@ -475,10 +479,24 @@ func validateMeteorReport(r string) error {
 }
 
 // validateStandardRST accepts 2-digit RS ("59"), 3-digit RST ("599", "595"),
-// aurora/scatter reports ("59A", "59S"), and 3-digit RST with a standard
-// trailing CW modifier ("599A", "599C", "599K", "599S", "599X").
+// aurora/scatter reports ("59A", "59S"), 3-digit RST with a standard trailing
+// CW modifier ("599A", "599C", "599K", "599S", "599X"), and S-meter over-9
+// reports ("59+20", "59+20dB", "599+10").
 func validateStandardRST(r string) error {
-	u := strings.ToUpper(r)
+	u := strings.ToUpper(strings.TrimSpace(r))
+	if plusIdx := strings.IndexByte(u, '+'); plusIdx > 0 {
+		base := u[:plusIdx]
+		over := strings.TrimSuffix(u[plusIdx+1:], "DB")
+		if (base != "59" && base != "599") || len(over) < 1 || len(over) > 2 {
+			return ErrInvalidRST
+		}
+		for i := 0; i < len(over); i++ {
+			if over[i] < '0' || over[i] > '9' {
+				return ErrInvalidRST
+			}
+		}
+		return nil
+	}
 	if len(u) < 2 || len(u) > 4 {
 		return ErrInvalidRST
 	}
