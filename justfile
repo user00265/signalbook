@@ -16,6 +16,7 @@ doctor:
         .pre-commit-config.yaml
         cmd/signalbook/main.go
         internal/app/app.go
+        internal/buildkeys/keys.go
         internal/webui/embed.go
         internal/webui/assets/index.html
         internal/webui/assets/static/app.js
@@ -42,9 +43,25 @@ doctor:
 lint:
     golangci-lint run && staticcheck ./...
 
-# Build the signalbook binary
+# Build the signalbook binary (optionally injecting build-time API keys from env)
 build:
-    go build -o bin/signalbook ./cmd/signalbook
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ldflags=()
+    if [ -n "${SIGNALBOOK_VERSION:-}" ]; then
+        ldflags+=("-X" "github.com/user00265/signalbook/internal/app.Version=${SIGNALBOOK_VERSION}")
+    fi
+    if [ -n "${CLUBLOG_API_KEY:-}" ]; then
+        ldflags+=("-X" "github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey=${CLUBLOG_API_KEY}")
+    fi
+    if [ -n "${HAMDASH_API_KEY:-}" ]; then
+        ldflags+=("-X" "github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey=${HAMDASH_API_KEY}")
+    fi
+    if [ "${#ldflags[@]}" -gt 0 ]; then
+        go build -ldflags "${ldflags[*]}" -o bin/signalbook ./cmd/signalbook
+    else
+        go build -o bin/signalbook ./cmd/signalbook
+    fi
 
 # Run local dev server with live reload
 dev:

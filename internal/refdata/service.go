@@ -16,13 +16,10 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/lease"
 	"github.com/user00265/signalbook/internal/store/model"
 )
-
-// DefaultClubLogAPIKey may be set at build time via -ldflags -X.
-// It is never hardcoded in source; Config.ClubLogAPIKey overrides it when set.
-var DefaultClubLogAPIKey string
 
 // Config holds runtime settings for reference data synchronization.
 type Config struct {
@@ -54,10 +51,7 @@ func NewService(db *gorm.DB, httpClient *http.Client, leases lease.Store, cfg Co
 }
 
 func (s *Service) clubLogAPIKey() string {
-	if key := strings.TrimSpace(s.cfg.ClubLogAPIKey); key != "" {
-		return key
-	}
-	return strings.TrimSpace(DefaultClubLogAPIKey)
+	return buildkeys.Resolve(s.cfg.ClubLogAPIKey, buildkeys.ClubLogAPIKey)
 }
 
 func (s *Service) instanceID() string {

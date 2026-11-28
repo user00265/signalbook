@@ -18,8 +18,8 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/radio"
-	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -187,10 +187,7 @@ func (s *Service) Download(ctx context.Context, logbookID, provider string) (Syn
 }
 
 func (s *Service) effectiveClubLogAPIKey() string {
-	if s.clubLogAPIKey != "" {
-		return s.clubLogAPIKey
-	}
-	return strings.TrimSpace(refdata.DefaultClubLogAPIKey)
+	return buildkeys.Resolve(s.clubLogAPIKey, buildkeys.ClubLogAPIKey)
 }
 
 func (s *Service) userAgent() string {
