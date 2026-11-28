@@ -146,6 +146,12 @@
     return Number.isFinite(Number(lat)) && Number.isFinite(Number(lon));
   }
 
+  function readCssVar(name, fallback) {
+    if (typeof document === 'undefined') return fallback;
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  }
+
   // Watch document theme changes so vector colors match GitHub Primer Light / Dark.
   $effect(() => {
     if (typeof document === 'undefined') return;
@@ -225,15 +231,17 @@
     const currentGrids = grids;
     const activeCall = selectedCall;
     const activeGrid = selectedGrid;
-    const dark = isDark;
+    // Read isDark so this effect re-runs when the active theme switches.
+    void isDark;
 
     if (!map || !group) return;
     group.clearLayers();
 
-    const confirmedColor = dark ? '#4493F8' : '#0969DA';
-    const workedColor = dark ? '#D29922' : '#9A6700';
-    const homeFill = dark ? '#E6EDF3' : '#1F2328';
-    const surfaceColor = dark ? '#161B22' : '#FFFFFF';
+    const confirmedColor = readCssVar('--status-confirmed', '');
+    const workedColor = readCssVar('--status-worked', '');
+    const accentColor = readCssVar('--accent', confirmedColor);
+    const homeFill = readCssVar('--text-primary', '');
+    const surfaceColor = readCssVar('--bg-surface', '');
 
     if (currentMode === 'qso') {
       const homeValid = currentHome && hasCoords(currentHome.lat, currentHome.lon);
@@ -327,9 +335,9 @@
 
         L.circleMarker([homeLat, homeLon], {
           radius: 11,
-          color: confirmedColor,
+          color: accentColor,
           weight: 2,
-          fillColor: confirmedColor,
+          fillColor: accentColor,
           fillOpacity: 0.16,
           interactive: false
         }).addTo(group);
@@ -400,32 +408,15 @@
 </script>
 
 <div
-  class="leaflet-host"
+  class="leaflet-host relative w-full min-h-[240px] isolate z-[1] bg-subtle rounded-md overflow-hidden border border-border"
   style={`height: ${height}`}
   role="region"
   aria-label={mode === 'qso' ? 'Interactive QSO map' : 'Interactive Maidenhead grid map'}
 >
-  <div class="leaflet-canvas" bind:this={containerEl}></div>
+  <div class="w-full h-full" bind:this={containerEl}></div>
 </div>
 
 <style>
-  .leaflet-host {
-    position: relative;
-    width: 100%;
-    min-height: 240px;
-    isolation: isolate;
-    z-index: 1;
-    background-color: var(--bg-subtle);
-    border-radius: var(--radius-md);
-    overflow: hidden;
-    border: 1px solid var(--border-default);
-  }
-
-  .leaflet-canvas {
-    width: 100%;
-    height: 100%;
-  }
-
   /* Dark-mode OSM tile filter tuned for GitHub Primer Dark legibility */
   :global([data-theme="dark"]) .leaflet-host :global(.leaflet-tile-pane) {
     filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(88%);

@@ -1,4 +1,14 @@
 <script>
+  const TIER_CLASSES = {
+    recent:
+      'text-[var(--activity-recent)] bg-[var(--activity-recent-bg)] border-[color-mix(in_srgb,var(--activity-recent)_30%,transparent)]',
+    moderate:
+      'text-[var(--activity-moderate)] bg-[var(--activity-moderate-bg)] border-[color-mix(in_srgb,var(--activity-moderate)_30%,transparent)]',
+    stale:
+      'text-[var(--activity-stale)] bg-[var(--activity-stale-bg)] border-[color-mix(in_srgb,var(--activity-stale)_30%,transparent)]',
+    never: 'text-[var(--activity-never)] bg-[var(--activity-never-bg)] border-border'
+  };
+
   let {
     service = 'LoTW',
     lastSeen = null,
@@ -37,80 +47,31 @@
 </script>
 
 <span
-  class="activity-pill tier-{parsed.tier}"
+  class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border text-xs font-semibold leading-tight whitespace-nowrap {TIER_CLASSES[parsed.tier]}"
   title={parsed.summary}
   aria-label={parsed.summary}
 >
   {#if parsed.tier === 'recent'}
-    <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
       <circle cx="6" cy="6" r="4.5" fill="currentColor" />
     </svg>
   {:else if parsed.tier === 'moderate'}
-    <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
       <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="currentColor" />
     </svg>
   {:else if parsed.tier === 'stale'}
-    <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
       <polygon points="6,1.5 10.8,10 1.2,10" fill="currentColor" />
     </svg>
   {:else}
-    <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+    <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
       <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
     </svg>
   {/if}
-  <span class="activity-service">{service}</span>
+  <span>{service}</span>
   {#if showDate && parsed.isoDate}
-    <span class="activity-date mono">{parsed.isoDate}</span>
+    <span class="font-normal font-mono tabular-nums">{parsed.isoDate}</span>
   {:else if showDate}
-    <span class="activity-date">Never</span>
+    <span class="font-normal">Never</span>
   {/if}
 </span>
-
-<style>
-  .activity-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3125rem;
-    padding: 0.125rem 0.4375rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid transparent;
-    font-size: 0.75rem;
-    font-weight: 600;
-    line-height: 1.35;
-    white-space: nowrap;
-  }
-
-  .activity-pill svg {
-    width: 10px;
-    height: 10px;
-    flex-shrink: 0;
-  }
-
-  .activity-date {
-    font-weight: 400;
-  }
-
-  .tier-recent {
-    color: var(--activity-recent);
-    background-color: var(--activity-recent-bg);
-    border-color: color-mix(in srgb, var(--activity-recent) 30%, transparent);
-  }
-
-  .tier-moderate {
-    color: var(--activity-moderate);
-    background-color: var(--activity-moderate-bg);
-    border-color: color-mix(in srgb, var(--activity-moderate) 30%, transparent);
-  }
-
-  .tier-stale {
-    color: var(--activity-stale);
-    background-color: var(--activity-stale-bg);
-    border-color: color-mix(in srgb, var(--activity-stale) 30%, transparent);
-  }
-
-  .tier-never {
-    color: var(--activity-never);
-    background-color: var(--activity-never-bg);
-    border-color: var(--border-default);
-  }
-</style>

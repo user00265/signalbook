@@ -21,15 +21,20 @@
 </script>
 
 <div
-  class="state-box state-{state}"
+  class="flex flex-col items-center justify-center text-center gap-3 px-5 py-8 border rounded-[10px] {state === 'error'
+    ? 'border-alert bg-alert-bg'
+    : 'border-border bg-surface'}"
   role={state === 'error' ? 'alert' : 'status'}
   aria-live={state === 'error' ? 'assertive' : 'polite'}
 >
-  <div class="state-icon" aria-hidden="true">
+  <div
+    class="w-9 h-9 inline-flex items-center justify-center {state === 'error' ? 'text-alert' : 'text-muted'}"
+    aria-hidden="true"
+  >
     {#if state === 'loading'}
-      <span class="spinner"></span>
+      <span class="w-6 h-6 rounded-full border-2 border-border border-t-accent animate-spin"></span>
     {:else if state === 'error'}
-      <svg viewBox="0 0 24 24" focusable="false">
+      <svg class="w-7 h-7" viewBox="0 0 24 24" focusable="false">
         <path
           fill="none"
           stroke="currentColor"
@@ -40,7 +45,7 @@
         />
       </svg>
     {:else}
-      <svg viewBox="0 0 24 24" focusable="false">
+      <svg class="w-7 h-7" viewBox="0 0 24 24" focusable="false">
         <path
           fill="none"
           stroke="currentColor"
@@ -53,9 +58,9 @@
     {/if}
   </div>
 
-  <div class="state-copy">
-    <p class="state-title">{title || defaultTitle}</p>
-    <p class="state-message">{message || defaultMessage}</p>
+  <div class="flex flex-col gap-1 max-w-[48ch]">
+    <p class="font-semibold text-ink">{title || defaultTitle}</p>
+    <p class="text-sm text-muted">{message || defaultMessage}</p>
   </div>
 
   {#if onRetry}
@@ -64,73 +69,3 @@
     </button>
   {/if}
 </div>
-
-<style>
-  .state-box {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: var(--space-3);
-    padding: var(--space-8) var(--space-5);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-lg);
-    background-color: var(--bg-surface);
-  }
-
-  .state-error {
-    border-color: var(--status-alert);
-    background-color: var(--status-alert-bg);
-  }
-
-  .state-icon {
-    width: 36px;
-    height: 36px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-secondary);
-  }
-
-  .state-error .state-icon {
-    color: var(--status-alert);
-  }
-
-  .state-icon svg {
-    width: 28px;
-    height: 28px;
-  }
-
-  .spinner {
-    width: 24px;
-    height: 24px;
-    border: 2.5px solid var(--border-default);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: sb-spin 0.8s linear infinite;
-  }
-
-  .state-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    max-width: 48ch;
-  }
-
-  .state-title {
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .state-message {
-    font-size: 0.875rem;
-    color: var(--text-secondary);
-  }
-
-  @keyframes sb-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-</style>

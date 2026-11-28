@@ -6,12 +6,22 @@
   --color-surface: var(--bg-surface);
   --color-subtle: var(--bg-subtle);
   --color-border: var(--border-default);
+  --color-border-muted: var(--border-muted);
   --color-ink: var(--text-primary);
   --color-muted: var(--text-secondary);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-contrast: var(--accent-contrast);
   --color-confirmed: var(--status-confirmed);
+  --color-confirmed-bg: var(--status-confirmed-bg);
   --color-worked: var(--status-worked);
+  --color-worked-bg: var(--status-worked-bg);
   --color-queued: var(--status-queued);
+  --color-queued-bg: var(--status-queued-bg);
+  --color-unworked: var(--status-unworked);
+  --color-unworked-bg: var(--status-unworked-bg);
   --color-alert: var(--status-alert);
+  --color-alert-bg: var(--status-alert-bg);
   --font-sans: 'Atkinson Hyperlegible Next Variable', 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif;
   --font-mono: 'Atkinson Hyperlegible Mono Variable', 'Atkinson Hyperlegible Mono', ui-monospace, SFMono-Regular, monospace;
 }
