@@ -1,0 +1,131 @@
+QRZLogbook download for n0demo
+    Date: Sat Nov 28 12:00:00 2026
+    Bookid: 999001
+    Records: 11
+    <ADIF_VER:5>3.1.1
+    <PROGRAMID:10>QRZLogbook
+    <PROGRAMVERSION:3>2.0
+    <eoh>
+<comment:14>POTA @ US-9999
+<my_name:13>DEMO OPERATOR
+<band:3>20m
+<qrzcom_qso_upload_status:1>Y
+<app_qrzlog_status:1>N
+<eqsl_qsl_sent:1>N
+<time_on:4>1830
+<lat:11>N044 03.239
+<my_cnty:9>MN,Winona
+<country:13>United States
+<qsl_rcvd:1>N
+<my_country:13>United States
+<qrzcom_qso_upload_date:8>20260809
+<lotw_qsl_rcvd:1>N
+<tx_pwr:3>100
+<lon:11>W091 40.089
+<station_callsign:6>N0DEMO
+<qso_date:8>20260809
+<my_itu_zone:1>7
+<dxcc:3>291
+<my_lon:11>W091 36.795
+<my_lat:11>N044 02.640
+<freq:6>14.231
+<my_cq_zone:1>4
+<cnty:9>MN,Winona
+<lotw_qsl_sent:1>N
+<rst_sent:7>59+20dB
+<rst_rcvd:2>59
+<mode:3>SSB
+<call:6>W0DEMO
+<gridsquare:6>EN44db
+<eor>
+<call:6>DL1DEM
+<band:3>40m
+<freq:5>7.074
+<mode:3>FT8
+<qso_date:8>20260809
+<time_on:4>1845
+<rst_sent:2>00
+<rst_rcvd:2>01
+<station_callsign:6>N0DEMO
+<gridsquare:6>JO52ab
+<lotw_qsl_sent:1>Y
+<lotw_qsl_rcvd:1>N
+<eor>
+<call:6>JA1DEM
+<band:2>2m
+<freq:7>146.520
+<mode:2>FM
+<qso_date:8>20260809
+<time_on:4>1855
+<rst_sent:2>59
+<rst_rcvd:2>59
+<station_callsign:6>N0DEMO
+<eor>
+<call:6>W0DEMO
+<band:3>20m
+<freq:6>14.231
+<mode:3>SSB
+<qso_date:8>20260809
+<time_on:4>1838
+<rst_sent:2>59
+<rst_rcvd:2>59
+<lotw_qsl_rcvd:1>Y
+<station_callsign:6>N0DEMO
+<eor>
+<call:6>W0DEMO
+<band:3>20m
+<freq:6>14.231
+<mode:3>SSB
+<qso_date:8>20260809
+<time_on:4>1830
+<rst_sent:2>59
+<rst_rcvd:2>59
+<station_callsign:6>N0DEMO
+<eor>
+<call:6>NO_NUM
+<band:3>20m
+<mode:3>SSB
+<qso_date:8>20260809
+<time_on:4>1900
+<rst_sent:2>59
+<rst_rcvd:2>59
+<eor>
+<call:1>A
+<band:3>20m
+<mode:3>SSB
+<qso_date:8>20260809
+<time_on:4>1901
+<rst_sent:2>59
+<rst_rcvd:2>59
+<eor>
+<call:6>VE3DEM
+<band:3>20m
+<qso_date:8>20260809
+<time_on:4>1902
+<rst_sent:2>59
+<rst_rcvd:2>59
+<eor>
+<call:6>VE3DEM
+<band:3>20m
+<mode:3>SSB
+<qso_date:8>20260809
+<time_on:4>1903
+<qsl_rcvd:1>Z
+<rst_sent:2>59
+<rst_rcvd:2>59
+<eor>
+<call:6>VE3DEM
+<band:3>40m
+<mode:3>FT8
+<qso_date:8>20260809
+<time_on:4>1904
+<rst_sent:3>-05
+<rst_rcvd:3>ABC
+<eor>
+<call:6>VE3DEM
+<band:3>20m
+<mode:3>SSB
+<time_on:4>1905
+<rst_sent:2>59
+<rst_rcvd:2>59
+<eor>
