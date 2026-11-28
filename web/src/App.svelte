@@ -78,6 +78,7 @@
   let appVersion = $state('');
 
   let authStatus = $state('checking'); // 'checking' | 'unauthenticated' | 'authenticated'
+  let needsSetup = $state(false);
   let currentUser = $state(null);
   let bootstrap = $state(null);
   let logbooks = $state([]);
@@ -108,8 +109,25 @@
     logbooks.find((lb) => String(lb.id) === String(activeLogbookId)) || logbooks[0] || null
   );
 
+  let activeStationLocations = $derived.by(() => {
+    if (activeLogbook && Array.isArray(activeLogbook.locations) && activeLogbook.locations.length > 0) {
+      return activeLogbook.locations;
+    }
+    if (activeLogbook?.id) {
+      const scoped = stationLocations.filter(
+        (loc) => String(loc.logbook_id) === String(activeLogbook.id)
+      );
+      if (scoped.length > 0) return scoped;
+    }
+    return stationLocations;
+  });
+
   let operatorCallsign = $derived(
-    currentUser?.callsign || bootstrap?.operator?.callsign || ''
+    currentUser?.active_callsign ||
+      currentUser?.callsign ||
+      bootstrap?.user?.active_callsign ||
+      bootstrap?.operator?.callsign ||
+      ''
   );
 
   $effect(() => {
@@ -148,25 +166,103 @@
     bootstrapSession();
   });
 
-  function applyBootstrap(data) {
+  function normalizeLogbookEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (entry.logbook && typeof entry.logbook === 'object') {
+      const lb = entry.logbook;
+      const locs = Array.isArray(entry.locations) ? entry.locations : [];
+      const defaultLoc = locs.find((l) => l.is_default) || locs[0] || null;
+      return {
+        ...lb,
+        station_callsign: lb.callsign || lb.station_callsign || '',
+        callsign: lb.callsign || lb.station_callsign || '',
+        kind: lb.is_club ? 'club' : 'personal',
+        role: entry.role || 'viewer',
+        locations: locs,
+        default_location_id: defaultLoc ? defaultLoc.id : ''
+      };
+    }
+    const callsign = entry.callsign || entry.station_callsign || '';
+    const locs = Array.isArray(entry.locations) ? entry.locations : [];
+    const defaultLoc = locs.find((l) => l.is_default) || locs[0] || null;
+    return {
+      ...entry,
+      callsign,
+      station_callsign: callsign,
+      is_club: Boolean(entry.is_club ?? entry.kind === 'club'),
+      kind: entry.kind || (entry.is_club ? 'club' : 'personal'),
+      locations: locs,
+      default_location_id: entry.default_location_id || (defaultLoc ? defaultLoc.id : '')
+    };
+  }
+
+  function applyMe(data) {
     if (!data || typeof data !== 'object') return;
-    bootstrap = data;
+    const rawLogbooks = Array.isArray(data.logbooks) ? data.logbooks : [];
+    const normalizedLogbooks = rawLogbooks.map(normalizeLogbookEntry).filter(Boolean);
+    const allLocations = normalizedLogbooks.flatMap((lb) => lb.locations || []);
+    const user = data.user || null;
+    const callsigns = Array.isArray(data.callsigns) ? data.callsigns : [];
+
+    bootstrap = {
+      user,
+      callsigns,
+      logbooks: normalizedLogbooks,
+      locations: allLocations,
+      station_locations: allLocations,
+      untrusted_proxy_warning: Boolean(data.untrusted_proxy_warning),
+      docs_url: data.docs_url || proxyWarning.docsUrl
+    };
+    currentUser = user;
+    logbooks = normalizedLogbooks;
+    stationLocations = allLocations;
+
+    if (
+      normalizedLogbooks.length > 0 &&
+      !normalizedLogbooks.some((lb) => String(lb.id) === String(activeLogbookId))
+    ) {
+      activeLogbookId = String(normalizedLogbooks[0].id);
+    }
+
+    if (data.untrusted_proxy_warning) {
+      proxyWarning = {
+        detected: true,
+        docsUrl: data.docs_url || proxyWarning.docsUrl
+      };
+    }
+  }
+
+  function applyDemoBootstrap(data) {
+    if (!data || typeof data !== 'object') return;
+    const rawLogbooks = Array.isArray(data.logbooks) ? data.logbooks : [];
+    const normalizedLogbooks = rawLogbooks.map(normalizeLogbookEntry).filter(Boolean);
+    const allLocations = Array.isArray(data.station_locations)
+      ? data.station_locations
+      : Array.isArray(data.locations)
+        ? data.locations
+        : [];
+    const user = data.user || data.operator || null;
+
+    bootstrap = {
+      ...data,
+      user,
+      callsigns: Array.isArray(data.callsigns) ? data.callsigns : [],
+      logbooks: normalizedLogbooks,
+      locations: allLocations,
+      station_locations: allLocations
+    };
     if (typeof data.version === 'string' && data.version) {
       appVersion = data.version;
     }
-    if (data.operator) {
-      currentUser = data.operator;
+    if (user) {
+      currentUser = user;
     }
-    if (Array.isArray(data.logbooks)) {
-      logbooks = data.logbooks;
-    }
-    if (Array.isArray(data.station_locations)) {
-      stationLocations = data.station_locations;
-    }
+    logbooks = normalizedLogbooks;
+    stationLocations = allLocations;
     if (data.active_logbook_id && !activeLogbookId) {
       activeLogbookId = String(data.active_logbook_id);
-    } else if (logbooks.length > 0 && !activeLogbookId) {
-      activeLogbookId = String(logbooks[0].id);
+    } else if (normalizedLogbooks.length > 0 && !activeLogbookId) {
+      activeLogbookId = String(normalizedLogbooks[0].id);
     }
     if (data.untrusted_proxy_warning) {
       proxyWarning = {
@@ -176,80 +272,49 @@
     }
   }
 
-  async function bootstrapSession() {
-    authStatus = 'checking';
+  async function loadSessionContext() {
     try {
-      const health = await api.get('/health');
-      if (health && typeof health.version === 'string') {
-        appVersion = health.version;
-      }
-    } catch {
-      // Health check failure will surface in the session check below.
-    }
-
-    try {
-      const demo = await api.get('/demo/bootstrap');
-      applyBootstrap(demo);
-      authStatus = 'authenticated';
-      return;
+      const me = await api.get('/me');
+      applyMe(me);
+      return true;
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        authStatus = 'unauthenticated';
-        return;
+        return false;
       }
-    }
-
-    try {
-      const me = await api.get('/auth/me');
-      currentUser = me?.user || me || null;
-      authStatus = 'authenticated';
-      await loadShellContext();
-      return;
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
+      if (err instanceof ApiError && err.status === 503) {
         try {
-          const status = await api.get('/system/status');
-          if (status?.version) appVersion = status.version;
-          currentUser = { username: 'operator', callsign: 'N0CALL' };
-          authStatus = 'authenticated';
-          await loadShellContext();
-          return;
+          const demo = await api.get('/demo/bootstrap');
+          applyDemoBootstrap(demo);
+          return true;
         } catch {
-          authStatus = 'unauthenticated';
-          return;
+          return false;
         }
       }
-      authStatus = 'unauthenticated';
+      return false;
     }
   }
 
-  async function loadShellContext() {
-    try {
-      const demo = await api.get('/demo/bootstrap');
-      applyBootstrap(demo);
-      return;
-    } catch {
-      // Fall back to direct endpoints when demo routes are unavailable.
-    }
+  async function bootstrapSession() {
+    authStatus = 'checking';
 
-    const [statusResult, logbooksResult] = await Promise.allSettled([
-      api.get('/system/status'),
-      api.get('/logbooks')
+    const [healthResult, setupResult] = await Promise.allSettled([
+      api.get('/health'),
+      api.get('/setup/status')
     ]);
 
-    if (statusResult.status === 'fulfilled' && statusResult.value?.version) {
-      appVersion = statusResult.value.version;
+    if (healthResult.status === 'fulfilled' && typeof healthResult.value?.version === 'string') {
+      appVersion = healthResult.value.version;
     }
 
-    if (logbooksResult.status === 'fulfilled') {
-      const list = Array.isArray(logbooksResult.value)
-        ? logbooksResult.value
-        : logbooksResult.value?.logbooks || [];
-      logbooks = list;
-      if (list.length > 0 && !activeLogbookId) {
-        activeLogbookId = String(list[0].id);
-      }
+    if (setupResult.status === 'fulfilled' && setupResult.value?.needs_setup === true) {
+      needsSetup = true;
+      authTab = 'setup';
+    } else {
+      needsSetup = false;
     }
+
+    const ok = await loadSessionContext();
+    authStatus = ok ? 'authenticated' : 'unauthenticated';
   }
 
   function navigate(event, route) {
@@ -294,10 +359,10 @@
         username,
         password: loginPassword
       });
-      currentUser = res?.user || { username, callsign: res?.callsign || username.toUpperCase() };
+      currentUser = res?.user || { username, active_callsign: res?.callsign || username.toUpperCase() };
       loginPassword = '';
+      await loadSessionContext();
       authStatus = 'authenticated';
-      await loadShellContext();
     } catch (err) {
       authError = err instanceof Error ? err.message : 'Sign in failed. Check your credentials and try again.';
     } finally {
@@ -314,12 +379,12 @@
     const callsign = setupCallsign.trim().toUpperCase();
     const email = setupEmail.trim();
 
-    if (!username || !callsign || !setupPassword) {
-      authError = 'Enter a username, active callsign, and password to initialize this instance.';
+    if (!username || !email || !callsign || !setupPassword) {
+      authError = 'Enter a username, email, active callsign, and password to initialize this instance.';
       return;
     }
-    if (setupPassword.length < 10) {
-      authError = 'Choose a password with at least 10 characters.';
+    if (setupPassword.length < 8) {
+      authError = 'Choose a password with at least 8 characters.';
       return;
     }
     if (setupPassword !== setupConfirmPassword) {
@@ -331,15 +396,16 @@
     try {
       const res = await api.post('/setup', {
         username,
-        callsign,
         email,
-        password: setupPassword
+        password: setupPassword,
+        callsign
       });
-      currentUser = res?.user || { username, callsign };
+      currentUser = res?.user || { username, email, active_callsign: callsign };
+      needsSetup = false;
       setupPassword = '';
       setupConfirmPassword = '';
+      await loadSessionContext();
       authStatus = 'authenticated';
-      await loadShellContext();
     } catch (err) {
       authError = err instanceof Error ? err.message : 'Setup failed. Review the fields and try again.';
     } finally {
@@ -561,6 +627,7 @@
                     class="input"
                     autocomplete="email"
                     bind:value={setupEmail}
+                    required
                   />
                 </div>
 
@@ -576,7 +643,7 @@
                       bind:value={setupPassword}
                       required
                     />
-                    <span class="field-hint">At least 10 characters.</span>
+                    <span class="field-hint">At least 8 characters.</span>
                   </div>
 
                   <div class="field">
@@ -669,7 +736,7 @@
           {#if currentUser}
             <div>
               Operator
-              <strong class="callsign">{currentUser.callsign || currentUser.username}</strong>
+              <strong class="callsign">{currentUser.active_callsign || currentUser.callsign || currentUser.username}</strong>
             </div>
           {/if}
           {#if appVersion}
@@ -755,7 +822,7 @@
           {#if currentRoute === 'dashboard'}
             <Dashboard {activeLogbook} onNavigate={navigateById} />
           {:else if currentRoute === 'log-qso'}
-            <LogQSO {activeLogbook} {stationLocations} {operatorCallsign} />
+            <LogQSO {activeLogbook} stationLocations={activeStationLocations} {operatorCallsign} />
           {:else if currentRoute === 'logbook'}
             <Logbook {activeLogbook} />
           {:else if currentRoute === 'maps'}
@@ -767,9 +834,9 @@
           {:else if currentRoute === 'satellites'}
             <Satellites {activeLogbook} />
           {:else if currentRoute === 'import-export'}
-            <ImportExport {activeLogbook} {stationLocations} />
+            <ImportExport {activeLogbook} stationLocations={activeStationLocations} />
           {:else if currentRoute === 'settings'}
-            <Settings {bootstrap} />
+            <Settings {bootstrap} {activeLogbook} onRefresh={loadSessionContext} />
           {:else if currentRoute === 'system-tasks'}
             <SystemTasks />
           {:else}

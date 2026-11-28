@@ -109,7 +109,11 @@
     importResult = null;
 
     if (importTab === 'adif') {
-      if (!adifFileName) {
+      if (!activeLogbook?.id) {
+        importError = 'Select a logbook before importing an ADIF file.';
+        return;
+      }
+      if (!adifFile) {
         importError = 'Choose an ADIF file (.adi or .adif) before queuing an import.';
         return;
       }
@@ -120,32 +124,58 @@
 
     importSubmitting = true;
     try {
-      const payload =
-        importTab === 'adif'
+      if (importTab === 'adif') {
+        const formData = new FormData();
+        formData.append('file', adifFile);
+        if (selectedLocationId) {
+          formData.append('station_location_id', selectedLocationId);
+        }
+        const data = await api.post(
+          `/logbooks/${encodeURIComponent(activeLogbook.id)}/import/adif`,
+          formData
+        );
+        importResult = data?.job_id
           ? {
-              format: 'adif',
-              filename: adifFileName,
-              size_bytes: adifFileSize,
-              logbook_id: activeLogbook?.id || '',
-              station_location_id: selectedLocationId
+              mode: 'queued',
+              status: data.status || 'pending',
+              job_id: data.job_id,
+              message: 'ADIF import queued for background processing.'
             }
           : {
-              format: 'simplefle',
-              content: simpleFleText.trim(),
-              logbook_id: activeLogbook?.id || '',
-              station_location_id: selectedLocationId
+              mode: 'sync',
+              status: 'completed',
+              added: data?.added ?? 0,
+              merged: data?.merged ?? 0,
+              skipped: data?.skipped ?? 0,
+              errors: Array.isArray(data?.errors) ? data.errors : [],
+              message: 'ADIF import completed.'
             };
-
-      const data = await api.post('/demo/import', payload);
-      importResult = data;
+      } else {
+        const data = await api.post('/demo/import', {
+          format: 'simplefle',
+          content: simpleFleText.trim(),
+          logbook_id: activeLogbook?.id || '',
+          station_location_id: selectedLocationId
+        });
+        importResult = {
+          mode: 'demo',
+          ...data
+        };
+      }
     } catch (err) {
       importError =
         err instanceof ApiError
           ? err.message
-          : 'Could not queue the import. Try again.';
+          : 'Could not import the file. Try again.';
     } finally {
       importSubmitting = false;
     }
+  }
+
+  function extractFilename(contentDisposition, fallback) {
+    if (!contentDisposition) return fallback;
+    const match = /filename\*?=(?:UTF-8''|")?([^";\n]+)"?/i.exec(contentDisposition);
+    return match && match[1] ? match[1].trim() : fallback;
   }
 
   async function handleExportSubmit(event) {
@@ -160,6 +190,54 @@
 
     exportSubmitting = true;
     try {
+      if (exportFormat === 'adif') {
+        if (!activeLogbook?.id) {
+          exportError = 'Select a logbook before exporting ADIF.';
+          return;
+        }
+        const params = new URLSearchParams();
+        if (exportStartUtc) params.set('start', toUtcIso(exportStartUtc));
+        if (exportEndUtc) params.set('end', toUtcIso(exportEndUtc));
+        const qs = params.toString();
+        const url = `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/export/adif${qs ? `?${qs}` : ''}`;
+
+        const res = await fetch(url, { credentials: 'same-origin' });
+        if (!res.ok) {
+          let message = 'Could not download the ADIF export. Try again.';
+          try {
+            const errBody = await res.json();
+            if (errBody && typeof errBody.error === 'string' && errBody.error.trim()) {
+              message = errBody.error.trim();
+            }
+          } catch {
+            // Fall back to default message.
+          }
+          exportError = message;
+          return;
+        }
+
+        const blob = await res.blob();
+        const filename = extractFilename(
+          res.headers.get('content-disposition'),
+          `${activeCallsign || 'signalbook'}.adi`
+        );
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(objectUrl);
+
+        exportResult = {
+          status: 'Downloaded',
+          message: 'ADIF export downloaded.',
+          filename
+        };
+        return;
+      }
+
       let resolvedFormat = exportFormat;
       if (exportFormat === 'csv' && csvVariant === 'sota') {
         resolvedFormat = 'sota-csv';
@@ -254,8 +332,9 @@
               <option value="">No station locations configured</option>
             {:else}
               {#each stationLocations as loc}
+                {@const locGrid = loc.gridsquare || loc.my_gridsquare}
                 <option value={String(loc.id)}>
-                  {loc.name} ({loc.my_gridsquare})
+                  {loc.name}{locGrid ? ` (${locGrid})` : ''}
                 </option>
               {/each}
             {/if}
@@ -337,15 +416,27 @@
         <div class="alert alert-info" role="status" aria-live="polite">
           <div class="result-stack">
             <div class="result-head">
-              <StatusBadge variant="queued" label={importResult.status || 'Queued'} />
+              <StatusBadge
+                variant={importResult.mode === 'sync' ? 'confirmed' : 'queued'}
+                label={importResult.status || 'Queued'}
+              />
               <strong>{importResult.message || 'Import queued'}</strong>
             </div>
             <div class="result-metrics">
-              <span>Job ID <code class="mono">{importResult.job_id}</code></span>
-              <span>Added <strong class="mono">{importResult.added ?? 0}</strong></span>
-              <span>Merged <strong class="mono">{importResult.merged ?? 0}</strong></span>
-              <span>Skipped <strong class="mono">{importResult.skipped ?? 0}</strong></span>
+              {#if importResult.job_id}
+                <span>Job ID <code class="mono">{importResult.job_id}</code></span>
+              {/if}
+              {#if importResult.mode !== 'queued'}
+                <span>Added <strong class="mono">{importResult.added ?? 0}</strong></span>
+                <span>Merged <strong class="mono">{importResult.merged ?? 0}</strong></span>
+                <span>Skipped <strong class="mono">{importResult.skipped ?? 0}</strong></span>
+              {/if}
             </div>
+            {#if Array.isArray(importResult.errors) && importResult.errors.length > 0}
+              <p class="notice-copy">
+                {importResult.errors.length} record{importResult.errors.length === 1 ? '' : 's'} reported errors: {importResult.errors[0]}
+              </p>
+            {/if}
           </div>
         </div>
       {/if}
@@ -463,9 +554,15 @@
               <strong>{exportResult.message || 'Export prepared'}</strong>
             </div>
             <div class="result-metrics">
-              <span>File <code class="mono">{exportResult.filename}</code></span>
-              <span>Records <strong class="mono">{exportResult.record_count ?? 0}</strong></span>
-              <span>Job ID <code class="mono">{exportResult.job_id}</code></span>
+              {#if exportResult.filename}
+                <span>File <code class="mono">{exportResult.filename}</code></span>
+              {/if}
+              {#if exportResult.record_count !== undefined}
+                <span>Records <strong class="mono">{exportResult.record_count}</strong></span>
+              {/if}
+              {#if exportResult.job_id}
+                <span>Job ID <code class="mono">{exportResult.job_id}</code></span>
+              {/if}
             </div>
           </div>
         </div>

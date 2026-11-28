@@ -3,7 +3,9 @@
   import StatusBadge from '../lib/components/StatusBadge.svelte';
 
   let {
-    bootstrap = null
+    bootstrap = null,
+    activeLogbook = null,
+    onRefresh = null
   } = $props();
 
   const TIMEZONES = [
@@ -27,7 +29,7 @@
     viewer: { variant: 'unworked', label: 'Viewer' }
   };
 
-  let activeTab = $state('profile'); // 'profile' | 'logbooks' | 'locations' | 'providers'
+  let activeTab = $state('profile'); // 'profile' | 'api-keys' | 'logbooks' | 'locations' | 'providers'
 
   // Section feedback
   let savingSection = $state('');
@@ -35,36 +37,52 @@
   let sectionError = $state('');
 
   // Profile & Callsigns state
-  let displayName = $state('Alex Morgan');
-  let activeCallsign = $state('KF0ACN');
-  let email = $state('kf0acn@example.org');
-  let homeGrid = $state('EN34');
+  let username = $state('');
+  let activeCallsign = $state('');
+  let email = $state('');
   let timezone = $state('UTC');
-  let priorCallsigns = $state(['N0QKG']);
-  let newPriorCallsign = $state('');
+  let currentPassword = $state('');
+  let newPassword = $state('');
+  let callsignsList = $state([]);
+  let newCallsign = $state('');
+  let newCallsignActive = $state(false);
+
+  // API Keys state
+  let apiKeys = $state([]);
+  let apiKeysLoading = $state(false);
+  let apiKeysLoaded = $state(false);
+  let newKeyName = $state('');
+  let newKeyScopes = $state('read,write');
+  let newKeyExpires = $state('');
+  let createdRawKey = $state('');
+  let revokingKeyId = $state('');
 
   // Logbooks & Club Roles state
   let logbooksList = $state([]);
   let newLogbookName = $state('');
   let newLogbookCallsign = $state('');
   let newLogbookKind = $state('personal');
+  let newLogbookDescription = $state('');
 
   // Station Locations state
+  let locationsLogbookId = $state('');
   let locationsList = $state([]);
   let selectedLocationId = $state('');
+  let creatingLocation = $state(false);
   let locName = $state('');
   let locCallsign = $state('');
   let locGrid = $state('');
-  let locDxcc = $state('291');
+  let locDxcc = $state('');
+  let locCqZone = $state('');
+  let locItuZone = $state('');
   let locState = $state('');
   let locCounty = $state('');
   let locIota = $state('');
   let locSota = $state('');
   let locPota = $state('');
   let locWwff = $state('');
-  let locQrzKey = $state('');
-  let locHrdlogCode = $state('');
-  let locEqslNickname = $state('');
+  let locPowerWatts = $state('');
+  let locIsDefault = $state(false);
   let showReapplyConfirm = $state(false);
   let reapplyConfirmed = $state(false);
 
@@ -99,27 +117,73 @@
     certDaysRemaining <= 30 ? 'alert' : certDaysRemaining <= 90 ? 'worked' : 'confirmed'
   );
 
+  let selectedLocationsLogbook = $derived(
+    logbooksList.find((lb) => String(lb.id) === String(locationsLogbookId)) ||
+      activeLogbook ||
+      logbooksList[0] ||
+      null
+  );
+
+  let scopedLocations = $derived.by(() => {
+    if (!selectedLocationsLogbook?.id) return locationsList;
+    if (Array.isArray(selectedLocationsLogbook.locations) && selectedLocationsLogbook.locations.length > 0) {
+      return selectedLocationsLogbook.locations;
+    }
+    return locationsList.filter(
+      (loc) => String(loc.logbook_id) === String(selectedLocationsLogbook.id)
+    );
+  });
+
   // Sync local state from bootstrap prop
   $effect(() => {
     if (!bootstrap) return;
-    if (bootstrap.operator) {
-      displayName = bootstrap.operator.display_name || 'Alex Morgan';
-      activeCallsign = bootstrap.operator.callsign || 'KF0ACN';
-      email = bootstrap.operator.email || 'kf0acn@example.org';
-      homeGrid = bootstrap.operator.grid || 'EN34';
-      timezone = bootstrap.operator.timezone || 'UTC';
-      priorCallsigns = Array.isArray(bootstrap.operator.prior_callsigns)
-        ? [...bootstrap.operator.prior_callsigns]
-        : ['N0QKG'];
+    const user = bootstrap.user || bootstrap.operator;
+    if (user) {
+      username = user.username || '';
+      activeCallsign = user.active_callsign || user.callsign || '';
+      email = user.email || '';
+      timezone = user.timezone || 'UTC';
+    }
+    if (Array.isArray(bootstrap.callsigns)) {
+      callsignsList = bootstrap.callsigns;
+    } else if (Array.isArray(bootstrap.operator?.prior_callsigns)) {
+      callsignsList = bootstrap.operator.prior_callsigns.map((c) => ({
+        id: c,
+        callsign: c,
+        is_active: false
+      }));
     }
     if (Array.isArray(bootstrap.logbooks)) {
       logbooksList = bootstrap.logbooks;
-    }
-    if (Array.isArray(bootstrap.station_locations)) {
-      locationsList = bootstrap.station_locations;
-      if (locationsList.length > 0 && !selectedLocationId) {
-        selectLocation(locationsList[0]);
+      if (
+        logbooksList.length > 0 &&
+        !logbooksList.some((lb) => String(lb.id) === String(locationsLogbookId))
+      ) {
+        locationsLogbookId = String(activeLogbook?.id || logbooksList[0].id);
       }
+    }
+    const locs = Array.isArray(bootstrap.locations)
+      ? bootstrap.locations
+      : Array.isArray(bootstrap.station_locations)
+        ? bootstrap.station_locations
+        : [];
+    locationsList = locs;
+  });
+
+  $effect(() => {
+    if (creatingLocation) return;
+    if (scopedLocations.length === 0) {
+      selectedLocationId = '';
+      return;
+    }
+    if (!scopedLocations.some((loc) => String(loc.id) === String(selectedLocationId))) {
+      populateLocationForm(scopedLocations[0]);
+    }
+  });
+
+  $effect(() => {
+    if (activeTab === 'api-keys' && !apiKeysLoaded && !apiKeysLoading) {
+      loadApiKeys();
     }
   });
 
@@ -133,34 +197,49 @@
     clearFeedback();
   }
 
-  function addPriorCallsign() {
-    const cleaned = newPriorCallsign.trim().toUpperCase();
-    if (!cleaned) return;
-    if (!priorCallsigns.includes(cleaned)) {
-      priorCallsigns = [...priorCallsigns, cleaned];
-    }
-    newPriorCallsign = '';
-  }
-
-  function removePriorCallsign(call) {
-    priorCallsigns = priorCallsigns.filter((c) => c !== call);
-  }
-
-  function selectLocation(loc) {
+  function populateLocationForm(loc) {
+    creatingLocation = false;
     selectedLocationId = String(loc.id);
     locName = loc.name || '';
     locCallsign = loc.station_callsign || '';
-    locGrid = loc.my_gridsquare || '';
-    locDxcc = String(loc.my_dxcc ?? '');
-    locState = loc.my_state || '';
-    locCounty = loc.my_county || '';
-    locIota = loc.my_iota || '';
-    locSota = loc.my_sota_ref || '';
-    locPota = loc.my_pota_ref || '';
-    locWwff = loc.my_wwff_ref || '';
-    locQrzKey = '';
-    locHrdlogCode = '';
-    locEqslNickname = loc.name || '';
+    locGrid = loc.gridsquare || loc.my_gridsquare || '';
+    locDxcc = loc.dxcc || loc.my_dxcc ? String(loc.dxcc ?? loc.my_dxcc) : '';
+    locCqZone = loc.cq_zone ? String(loc.cq_zone) : '';
+    locItuZone = loc.itu_zone ? String(loc.itu_zone) : '';
+    locState = loc.state || loc.my_state || '';
+    locCounty = loc.county || loc.my_county || '';
+    locIota = loc.iota || loc.my_iota || '';
+    locSota = loc.sota_ref || loc.my_sota_ref || '';
+    locPota = loc.pota_ref || loc.my_pota_ref || '';
+    locWwff = loc.wwff_ref || loc.my_wwff_ref || '';
+    locPowerWatts = loc.power_watts ? String(loc.power_watts) : '';
+    locIsDefault = Boolean(loc.is_default);
+    showReapplyConfirm = false;
+    reapplyConfirmed = false;
+  }
+
+  function selectLocation(loc) {
+    populateLocationForm(loc);
+    clearFeedback();
+  }
+
+  function startNewLocation() {
+    creatingLocation = true;
+    selectedLocationId = '';
+    locName = '';
+    locCallsign = selectedLocationsLogbook?.callsign || activeCallsign || '';
+    locGrid = '';
+    locDxcc = '';
+    locCqZone = '';
+    locItuZone = '';
+    locState = '';
+    locCounty = '';
+    locIota = '';
+    locSota = '';
+    locPota = '';
+    locWwff = '';
+    locPowerWatts = '';
+    locIsDefault = scopedLocations.length === 0;
     showReapplyConfirm = false;
     reapplyConfirmed = false;
     clearFeedback();
@@ -171,7 +250,13 @@
     return ROLE_BADGE_MAP[key] || { variant: 'unworked', label: role || 'Viewer' };
   }
 
-  async function saveSettings(section, payload, onSuccess) {
+  async function refreshParent() {
+    if (typeof onRefresh === 'function') {
+      await onRefresh();
+    }
+  }
+
+  async function saveDemoSettings(section, payload, onSuccess) {
     clearFeedback();
     savingSection = section;
     try {
@@ -188,24 +273,173 @@
 
   async function handleSaveProfile(event) {
     event.preventDefault();
+    clearFeedback();
     const cleanedCall = activeCallsign.trim().toUpperCase();
+    const cleanedEmail = email.trim();
     if (!cleanedCall) {
       sectionError = 'Active operator callsign is required.';
       return;
     }
+    if (!cleanedEmail) {
+      sectionError = 'Email address is required.';
+      return;
+    }
+    if (newPassword && !currentPassword) {
+      sectionError = 'Enter your current password to set a new password.';
+      return;
+    }
+
     activeCallsign = cleanedCall;
-    await saveSettings('profile', {
-      display_name: displayName.trim(),
-      callsign: cleanedCall,
-      prior_callsigns: priorCallsigns,
-      email: email.trim(),
-      grid: homeGrid.trim().toUpperCase(),
-      timezone
-    });
+    savingSection = 'profile';
+    try {
+      const payload = {
+        email: cleanedEmail,
+        timezone,
+        active_callsign: cleanedCall
+      };
+      if (newPassword) {
+        payload.current_password = currentPassword;
+        payload.new_password = newPassword;
+      }
+      await api.put('/me', payload);
+      currentPassword = '';
+      newPassword = '';
+      sectionMessage = 'Operator profile updated.';
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not update your profile. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleAddCallsign(event) {
+    event?.preventDefault();
+    clearFeedback();
+    const cleaned = newCallsign.trim().toUpperCase();
+    if (!cleaned) {
+      sectionError = 'Enter a callsign to add.';
+      return;
+    }
+
+    savingSection = 'callsigns';
+    try {
+      const res = await api.post('/me/callsigns', {
+        callsign: cleaned,
+        is_active: newCallsignActive
+      });
+      if (Array.isArray(res?.callsigns)) {
+        callsignsList = res.callsigns;
+      }
+      if (newCallsignActive) {
+        activeCallsign = cleaned;
+      }
+      newCallsign = '';
+      newCallsignActive = false;
+      sectionMessage = `Saved callsign ${cleaned}.`;
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not add callsign. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleActivateCallsign(callsign) {
+    clearFeedback();
+    savingSection = 'callsigns';
+    try {
+      const res = await api.post('/me/callsigns', {
+        callsign,
+        is_active: true
+      });
+      if (Array.isArray(res?.callsigns)) {
+        callsignsList = res.callsigns;
+      }
+      activeCallsign = callsign;
+      sectionMessage = `Active callsign switched to ${callsign}.`;
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not activate callsign. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function loadApiKeys() {
+    apiKeysLoading = true;
+    try {
+      const res = await api.get('/api-keys');
+      apiKeys = Array.isArray(res?.api_keys) ? res.api_keys : [];
+      apiKeysLoaded = true;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not load API keys. Try again.';
+    } finally {
+      apiKeysLoading = false;
+    }
+  }
+
+  async function handleCreateApiKey(event) {
+    event.preventDefault();
+    clearFeedback();
+    createdRawKey = '';
+
+    const name = newKeyName.trim();
+    if (!name) {
+      sectionError = 'Enter a descriptive name for the API key.';
+      return;
+    }
+
+    const payload = {
+      name,
+      scopes: newKeyScopes.trim() || 'read,write'
+    };
+    if (newKeyExpires) {
+      payload.expires_at = `${newKeyExpires}T23:59:59Z`;
+    }
+
+    savingSection = 'api-keys';
+    try {
+      const res = await api.post('/api-keys', payload);
+      if (res?.api_key) {
+        apiKeys = [res.api_key, ...apiKeys];
+      }
+      if (res?.key) {
+        createdRawKey = res.key;
+      }
+      newKeyName = '';
+      newKeyExpires = '';
+      sectionMessage = `Created API key "${name}". Copy the token now; it will not be shown again.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not create API key. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteApiKey(key) {
+    clearFeedback();
+    revokingKeyId = key.id;
+    try {
+      await api.delete(`/api-keys/${encodeURIComponent(key.id)}`);
+      apiKeys = apiKeys.filter((item) => item.id !== key.id);
+      sectionMessage = `Revoked API key "${key.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not revoke API key. Try again.';
+    } finally {
+      revokingKeyId = '';
+    }
   }
 
   async function handleCreateLogbook(event) {
     event.preventDefault();
+    clearFeedback();
     const name = newLogbookName.trim();
     const call = newLogbookCallsign.trim().toUpperCase();
     if (!name || !call) {
@@ -213,81 +447,125 @@
       return;
     }
 
-    await saveSettings(
-      'logbooks',
-      {
-        action: 'create',
+    savingSection = 'logbooks';
+    try {
+      const res = await api.post('/logbooks', {
         name,
-        station_callsign: call,
-        kind: newLogbookKind
-      },
-      () => {
-        logbooksList = [
-          ...logbooksList,
-          {
-            id: `lb-demo-${Date.now()}`,
-            name,
-            station_callsign: call,
-            kind: newLogbookKind,
-            role: 'officer',
-            member_count: 1,
-            roles: newLogbookKind === 'club' ? ['officer', 'editor', 'operator', 'viewer'] : undefined,
-            qso_count: 0
-          }
-        ];
-        newLogbookName = '';
-        newLogbookCallsign = '';
-        newLogbookKind = 'personal';
+        callsign: call,
+        is_club: newLogbookKind === 'club',
+        description: newLogbookDescription.trim()
+      });
+      if (res?.logbook) {
+        const created = {
+          ...res.logbook,
+          station_callsign: res.logbook.callsign,
+          kind: res.logbook.is_club ? 'club' : 'personal',
+          role: res.role || 'officer',
+          locations: Array.isArray(res.locations) ? res.locations : []
+        };
+        logbooksList = [...logbooksList, created];
       }
-    );
+      newLogbookName = '';
+      newLogbookCallsign = '';
+      newLogbookKind = 'personal';
+      newLogbookDescription = '';
+      sectionMessage = `Created logbook "${name}" (${call}).`;
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not create logbook. Try again.';
+    } finally {
+      savingSection = '';
+    }
   }
 
   async function handleSaveLocation(event) {
     event.preventDefault();
+    clearFeedback();
+    const lbId = selectedLocationsLogbook?.id;
+    if (!lbId) {
+      sectionError = 'Select a logbook before saving a station location.';
+      return;
+    }
     if (!locName.trim() || !locCallsign.trim()) {
       sectionError = 'Location name and station callsign are required.';
       return;
     }
-    await saveSettings('locations', {
-      action: 'update',
-      id: selectedLocationId,
+
+    const payload = {
       name: locName.trim(),
       station_callsign: locCallsign.trim().toUpperCase(),
-      my_gridsquare: locGrid.trim().toUpperCase(),
-      my_dxcc: Number(locDxcc) || 0,
-      my_state: locState.trim().toUpperCase(),
-      my_county: locCounty.trim(),
-      my_iota: locIota.trim().toUpperCase(),
-      my_sota_ref: locSota.trim().toUpperCase(),
-      my_pota_ref: locPota.trim().toUpperCase(),
-      my_wwff_ref: locWwff.trim().toUpperCase(),
-      qrz_api_key: locQrzKey.trim(),
-      hrdlog_upload_code: locHrdlogCode.trim(),
-      eqsl_qth_nickname: locEqslNickname.trim()
-    });
+      gridsquare: locGrid.trim().toUpperCase(),
+      dxcc: Number(locDxcc) || 0,
+      cq_zone: Number(locCqZone) || 0,
+      itu_zone: Number(locItuZone) || 0,
+      state: locState.trim().toUpperCase(),
+      county: locCounty.trim(),
+      iota: locIota.trim().toUpperCase(),
+      sota_ref: locSota.trim().toUpperCase(),
+      pota_ref: locPota.trim().toUpperCase(),
+      wwff_ref: locWwff.trim().toUpperCase(),
+      power_watts: Number(locPowerWatts) || 0,
+      is_default: locIsDefault
+    };
+
+    savingSection = 'locations';
+    try {
+      if (creatingLocation || !selectedLocationId) {
+        const res = await api.post(
+          `/logbooks/${encodeURIComponent(lbId)}/locations`,
+          payload
+        );
+        const created = res?.location;
+        if (created) {
+          creatingLocation = false;
+          selectedLocationId = String(created.id);
+        }
+        sectionMessage = `Created station location "${payload.name}".`;
+      } else {
+        await api.put(
+          `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(selectedLocationId)}`,
+          payload
+        );
+        sectionMessage = `Updated station location "${payload.name}".`;
+      }
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not save station location. Try again.';
+    } finally {
+      savingSection = '';
+    }
   }
 
   async function handleReapplyLocation() {
-    if (!reapplyConfirmed || !selectedLocationId) {
+    clearFeedback();
+    const lbId = selectedLocationsLogbook?.id;
+    if (!reapplyConfirmed || !selectedLocationId || !lbId) {
       sectionError = 'Confirm that you want to update historical QSO snapshots before proceeding.';
       return;
     }
-    await saveSettings(
-      'locations',
-      {
-        action: 'reapply_to_qsos',
-        location_id: selectedLocationId
-      },
-      () => {
-        showReapplyConfirm = false;
-        reapplyConfirmed = false;
-      }
-    );
+
+    savingSection = 'locations';
+    try {
+      const res = await api.post(
+        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(selectedLocationId)}/reapply`
+      );
+      const count = res?.updated ?? 0;
+      showReapplyConfirm = false;
+      reapplyConfirmed = false;
+      sectionMessage = `Reapplied station location snapshot to ${count} existing ${count === 1 ? 'QSO' : 'QSOs'}.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not reapply station location. Try again.';
+    } finally {
+      savingSection = '';
+    }
   }
 
   async function handleSaveProviders(event) {
     event.preventDefault();
-    await saveSettings('providers', {
+    await saveDemoSettings('providers', {
       lotw_download: {
         enabled: lotwDownloadEnabled,
         username: lotwUsername.trim(),
@@ -318,7 +596,7 @@
       sectionError = 'Choose a .p12 callsign certificate exported from TQSL.';
       return;
     }
-    await saveSettings('lotw-cert', {
+    await saveDemoSettings('lotw-cert', {
       action: 'upload_p12',
       callsign: activeCallsign,
       filename: p12FileName,
@@ -332,7 +610,7 @@
       sectionError = 'Choose the .tq6 file received from ARRL.';
       return;
     }
-    await saveSettings('lotw-cert', {
+    await saveDemoSettings('lotw-cert', {
       action: 'upload_tq6',
       callsign: activeCallsign,
       filename: tq6FileName
@@ -344,7 +622,7 @@
       sectionError = 'Acknowledge that requesting a renewal immediately invalidates your current certificate.';
       return;
     }
-    await saveSettings(
+    await saveDemoSettings(
       'lotw-cert',
       {
         action: 'request_renewal_tq5',
@@ -355,6 +633,13 @@
         renewalAcknowledged = false;
       }
     );
+  }
+
+  function formatIsoDate(iso) {
+    if (!iso) return 'Never';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
   }
 </script>
 
@@ -370,6 +655,17 @@
       onclick={() => switchTab('profile')}
     >
       Profile & callsigns
+    </button>
+    <button
+      type="button"
+      role="tab"
+      id="settings-tab-api-keys"
+      aria-selected={activeTab === 'api-keys'}
+      aria-controls="settings-panel-api-keys"
+      class="tab-btn"
+      onclick={() => switchTab('api-keys')}
+    >
+      API keys
     </button>
     <button
       type="button"
@@ -423,118 +719,274 @@
       id="settings-panel-profile"
       role="tabpanel"
       aria-labelledby="settings-tab-profile"
-      class="card"
+      class="split-stack"
     >
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Operator profile and callsigns</h2>
-          <p class="card-subtitle">
-            Your active callsign is recorded as the operator on every QSO you log.
-          </p>
-        </div>
-      </div>
-
-      <form class="card-body form-grid" onsubmit={handleSaveProfile} novalidate>
-        <div class="form-row">
-          <div class="field">
-            <label for="profile-callsign">Active operator callsign</label>
-            <input
-              id="profile-callsign"
-              type="text"
-              class="input mono"
-              bind:value={activeCallsign}
-              required
-            />
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Operator profile</h2>
+            <p class="card-subtitle">
+              Your active callsign is recorded as the operator on every QSO you log.
+            </p>
           </div>
-
-          <div class="field">
-            <label for="profile-display-name">Display name</label>
-            <input
-              id="profile-display-name"
-              type="text"
-              class="input"
-              bind:value={displayName}
-            />
-          </div>
-
-          <div class="field">
-            <label for="profile-grid">Home gridsquare</label>
-            <input
-              id="profile-grid"
-              type="text"
-              class="input mono"
-              bind:value={homeGrid}
-              placeholder="EN34"
-            />
-          </div>
+          {#if username}
+            <StatusBadge variant="confirmed" label={username} />
+          {/if}
         </div>
 
-        <div class="form-row">
-          <div class="field">
-            <label for="profile-email">Email address</label>
-            <input
-              id="profile-email"
-              type="email"
-              class="input"
-              bind:value={email}
-            />
-            <span class="field-hint">Encrypted at rest in the database.</span>
+        <form class="card-body form-grid" onsubmit={handleSaveProfile} novalidate>
+          <div class="form-row">
+            <div class="field">
+              <label for="profile-callsign">Active operator callsign</label>
+              <input
+                id="profile-callsign"
+                type="text"
+                class="input mono"
+                bind:value={activeCallsign}
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="profile-email">Email address</label>
+              <input
+                id="profile-email"
+                type="email"
+                class="input"
+                bind:value={email}
+                required
+              />
+              <span class="field-hint">Encrypted at rest in the database.</span>
+            </div>
+
+            <div class="field">
+              <label for="profile-timezone">Display time zone</label>
+              <select id="profile-timezone" class="select mono" bind:value={timezone}>
+                {#each TIMEZONES as tz}
+                  <option value={tz}>{tz}</option>
+                {/each}
+              </select>
+              <span class="field-hint">
+                Database timestamps stay in UTC; conversion happens at display.
+              </span>
+            </div>
           </div>
 
-          <div class="field">
-            <label for="profile-timezone">Display time zone</label>
-            <select id="profile-timezone" class="select mono" bind:value={timezone}>
-              {#each TIMEZONES as tz}
-                <option value={tz}>{tz}</option>
-              {/each}
-            </select>
-            <span class="field-hint">
-              Database timestamps are always stored in UTC. Conversion happens only at display.
-            </span>
+          <div class="subdivider">
+            <h3>Change password (optional)</h3>
+          </div>
+
+          <div class="form-row">
+            <div class="field">
+              <label for="profile-current-password">Current password</label>
+              <input
+                id="profile-current-password"
+                type="password"
+                class="input"
+                autocomplete="current-password"
+                bind:value={currentPassword}
+              />
+            </div>
+
+            <div class="field">
+              <label for="profile-new-password">New password</label>
+              <input
+                id="profile-new-password"
+                type="password"
+                class="input"
+                autocomplete="new-password"
+                bind:value={newPassword}
+              />
+              <span class="field-hint">At least 8 characters. Leave blank to keep current password.</span>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" disabled={savingSection === 'profile'}>
+              {savingSection === 'profile' ? 'Saving...' : 'Save profile'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Callsign history</h2>
+            <p class="card-subtitle">
+              Track your active and prior personal callsigns.
+            </p>
           </div>
         </div>
 
-        <div class="field">
-          <label for="new-prior-callsign">Prior callsigns</label>
+        <form class="card-body form-grid" onsubmit={handleAddCallsign} novalidate>
           <div class="prior-row">
             <input
               id="new-prior-callsign"
               type="text"
               class="input mono"
-              bind:value={newPriorCallsign}
-              placeholder="Add previous callsign (for example N0QKG)"
+              aria-label="New callsign"
+              bind:value={newCallsign}
+              placeholder="Add callsign (for example N0QKG)"
             />
-            <button type="button" class="btn" onclick={addPriorCallsign}>
-              Add callsign
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={newCallsignActive} />
+              <span>Set as active</span>
+            </label>
+            <button type="submit" class="btn" disabled={savingSection === 'callsigns'}>
+              {savingSection === 'callsigns' ? 'Saving...' : 'Add callsign'}
             </button>
           </div>
-          {#if priorCallsigns.length > 0}
-            <ul class="chip-list" aria-label="Prior callsigns">
-              {#each priorCallsigns as prior}
+
+          {#if callsignsList.length > 0}
+            <ul class="chip-list" aria-label="Recorded callsigns">
+              {#each callsignsList as item (item.id || item.callsign)}
                 <li class="call-chip">
-                  <span class="mono">{prior}</span>
-                  <button
-                    type="button"
-                    class="chip-remove"
-                    aria-label={`Remove prior callsign ${prior}`}
-                    onclick={() => removePriorCallsign(prior)}
-                  >
-                    Remove
-                  </button>
+                  <span class="mono">{item.callsign}</span>
+                  {#if item.is_active}
+                    <StatusBadge variant="confirmed" label="Active" />
+                  {:else}
+                    <button
+                      type="button"
+                      class="chip-action"
+                      disabled={savingSection === 'callsigns'}
+                      onclick={() => handleActivateCallsign(item.callsign)}
+                    >
+                      Make active
+                    </button>
+                  {/if}
                 </li>
               {/each}
             </ul>
           {:else}
-            <span class="field-hint">No prior callsigns recorded.</span>
+            <span class="field-hint">No callsigns recorded yet.</span>
           {/if}
+        </form>
+      </section>
+    </div>
+  {:else if activeTab === 'api-keys'}
+    <div
+      id="settings-panel-api-keys"
+      role="tabpanel"
+      aria-labelledby="settings-tab-api-keys"
+      class="split-stack"
+    >
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Create API key</h2>
+            <p class="card-subtitle">
+              Generate a scoped bearer token for CLI tools, scripts, or future remote station agents.
+            </p>
+          </div>
         </div>
 
-        <div class="form-actions">
-          <button type="submit" class="btn btn-primary" disabled={savingSection === 'profile'}>
-            {savingSection === 'profile' ? 'Saving...' : 'Save profile'}
-          </button>
+        <form class="card-body form-grid" onsubmit={handleCreateApiKey} novalidate>
+          {#if createdRawKey}
+            <div class="alert alert-warning" role="status">
+              <div class="form-grid" style="width: 100%;">
+                <strong>Copy your new API key now</strong>
+                <p>This token is hashed before storage and cannot be viewed again.</p>
+                <code class="mono key-reveal">{createdRawKey}</code>
+              </div>
+            </div>
+          {/if}
+
+          <div class="form-row">
+            <div class="field">
+              <label for="api-key-name">Key name</label>
+              <input
+                id="api-key-name"
+                type="text"
+                class="input"
+                bind:value={newKeyName}
+                placeholder="Shack logger script"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="api-key-scopes">Scopes</label>
+              <input
+                id="api-key-scopes"
+                type="text"
+                class="input mono"
+                bind:value={newKeyScopes}
+                placeholder="read,write"
+              />
+            </div>
+
+            <div class="field">
+              <label for="api-key-expires">Expiration date (UTC, optional)</label>
+              <input
+                id="api-key-expires"
+                type="date"
+                class="input mono"
+                bind:value={newKeyExpires}
+              />
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" disabled={savingSection === 'api-keys'}>
+              {savingSection === 'api-keys' ? 'Creating...' : 'Create API key'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Active API keys</h2>
+            <p class="card-subtitle">Revoke keys that are no longer needed.</p>
+          </div>
         </div>
-      </form>
+
+        <div class="card-body">
+          {#if apiKeysLoading}
+            <p class="muted">Loading API keys...</p>
+          {:else if apiKeys.length === 0}
+            <p class="muted">No API keys created yet.</p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Scopes</th>
+                    <th>Created</th>
+                    <th>Last used</th>
+                    <th>Expires</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each apiKeys as key (key.id)}
+                    <tr>
+                      <td><strong>{key.name}</strong></td>
+                      <td class="mono">{key.scopes}</td>
+                      <td class="mono">{formatIsoDate(key.created_at)}</td>
+                      <td class="mono">{formatIsoDate(key.last_used_at)}</td>
+                      <td class="mono">{key.expires_at ? formatIsoDate(key.expires_at) : 'Never'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          class="btn btn-danger btn-sm"
+                          disabled={revokingKeyId === key.id}
+                          onclick={() => handleDeleteApiKey(key)}
+                        >
+                          {revokingKeyId === key.id ? 'Revoking...' : 'Revoke'}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+        </div>
+      </section>
     </div>
   {:else if activeTab === 'logbooks'}
     <div
@@ -562,35 +1014,25 @@
                   <th>Station callsign</th>
                   <th>Type</th>
                   <th>Your role</th>
-                  <th>Available roles</th>
-                  <th class="num">Members</th>
-                  <th class="num">QSOs</th>
+                  <th>Locations</th>
                 </tr>
               </thead>
               <tbody>
-                {#each logbooksList as lb}
+                {#each logbooksList as lb (lb.id)}
                   {@const badge = roleMeta(lb.role)}
                   <tr>
-                    <td><strong>{lb.name}</strong></td>
-                    <td><span class="callsign">{lb.station_callsign || lb.callsign}</span></td>
-                    <td>{lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
+                    <td>
+                      <strong>{lb.name}</strong>
+                      {#if lb.description}
+                        <div class="muted">{lb.description}</div>
+                      {/if}
+                    </td>
+                    <td><span class="callsign">{lb.callsign || lb.station_callsign}</span></td>
+                    <td>{lb.is_club || lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
                     <td>
                       <StatusBadge variant={badge.variant} label={badge.label} />
                     </td>
-                    <td>
-                      <div class="role-badges">
-                        {#if lb.roles && lb.roles.length > 0}
-                          {#each lb.roles as role}
-                            {@const rm = roleMeta(role)}
-                            <StatusBadge variant={rm.variant} label={rm.label} />
-                          {/each}
-                        {:else}
-                          <StatusBadge variant="confirmed" label="Officer" />
-                        {/if}
-                      </div>
-                    </td>
-                    <td class="num">{lb.member_count ?? 1}</td>
-                    <td class="num">{lb.qso_count ?? 0}</td>
+                    <td class="mono">{Array.isArray(lb.locations) ? lb.locations.length : 0}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -644,6 +1086,17 @@
             </div>
           </div>
 
+          <div class="field">
+            <label for="new-lb-desc">Description (optional)</label>
+            <input
+              id="new-lb-desc"
+              type="text"
+              class="input"
+              bind:value={newLogbookDescription}
+              placeholder="Portable activations and field operations"
+            />
+          </div>
+
           <div class="form-actions">
             <button type="submit" class="btn btn-primary" disabled={savingSection === 'logbooks'}>
               {savingSection === 'logbooks' ? 'Creating...' : 'Create logbook'}
@@ -663,37 +1116,73 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">Station locations</h2>
-            <p class="card-subtitle">Select a location to edit defaults and per-location upload keys.</p>
+            <p class="card-subtitle">Select a location to edit or add a new operating site.</p>
           </div>
+          <button type="button" class="btn btn-sm" onclick={startNewLocation}>
+            New location
+          </button>
         </div>
 
         <div class="card-body location-list">
-          {#each locationsList as loc}
-            <button
-              type="button"
-              class="location-item"
-              class:selected={String(loc.id) === String(selectedLocationId)}
-              onclick={() => selectLocation(loc)}
-            >
-              <div class="location-item-head">
-                <strong>{loc.name}</strong>
-                <span class="callsign">{loc.station_callsign}</span>
-              </div>
-              <div class="location-item-meta">
-                <span class="mono">{loc.my_gridsquare}</span>
-                <span>DXCC <span class="mono">{loc.my_dxcc}</span></span>
-                {#if loc.my_state}
-                  <span>{loc.my_state}{loc.my_county ? `, ${loc.my_county}` : ''}</span>
-                {/if}
-                {#if loc.my_pota_ref}
-                  <span class="mono">POTA {loc.my_pota_ref}</span>
-                {/if}
-                {#if loc.my_iota}
-                  <span class="mono">IOTA {loc.my_iota}</span>
-                {/if}
-              </div>
-            </button>
-          {/each}
+          {#if logbooksList.length > 1}
+            <div class="field">
+              <label for="loc-logbook-select">Logbook</label>
+              <select
+                id="loc-logbook-select"
+                class="select"
+                bind:value={locationsLogbookId}
+                onchange={() => {
+                  creatingLocation = false;
+                  selectedLocationId = '';
+                }}
+              >
+                {#each logbooksList as lb}
+                  <option value={String(lb.id)}>{lb.name} ({lb.callsign})</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+
+          {#if scopedLocations.length === 0}
+            <p class="muted">No station locations configured for this logbook yet.</p>
+          {:else}
+            {#each scopedLocations as loc (loc.id)}
+              {@const g = loc.gridsquare || loc.my_gridsquare}
+              {@const d = loc.dxcc ?? loc.my_dxcc}
+              {@const st = loc.state || loc.my_state}
+              {@const cty = loc.county || loc.my_county}
+              {@const pota = loc.pota_ref || loc.my_pota_ref}
+              {@const iota = loc.iota || loc.my_iota}
+              <button
+                type="button"
+                class="location-item"
+                class:selected={!creatingLocation && String(loc.id) === String(selectedLocationId)}
+                onclick={() => selectLocation(loc)}
+              >
+                <div class="location-item-head">
+                  <strong>{loc.name}{loc.is_default ? ' (Default)' : ''}</strong>
+                  <span class="callsign">{loc.station_callsign}</span>
+                </div>
+                <div class="location-item-meta">
+                  {#if g}
+                    <span class="mono">{g}</span>
+                  {/if}
+                  {#if d}
+                    <span>DXCC <span class="mono">{d}</span></span>
+                  {/if}
+                  {#if st}
+                    <span>{st}{cty ? `, ${cty}` : ''}</span>
+                  {/if}
+                  {#if pota}
+                    <span class="mono">POTA {pota}</span>
+                  {/if}
+                  {#if iota}
+                    <span class="mono">IOTA {iota}</span>
+                  {/if}
+                </div>
+              </button>
+            {/each}
+          {/if}
         </div>
       </section>
 
@@ -701,9 +1190,11 @@
         <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Location details and scoped upload keys</h2>
+              <h2 class="card-title">
+                {creatingLocation || !selectedLocationId ? 'New station location' : 'Location details'}
+              </h2>
               <p class="card-subtitle">
-                QRZ Logbook API key, HRDlog upload code, and eQSL QTH nickname stay scoped to this station location.
+                Snapshotted onto every QSO logged or imported under this station location.
               </p>
             </div>
           </div>
@@ -720,15 +1211,30 @@
               </div>
               <div class="field">
                 <label for="loc-grid">Maidenhead grid</label>
-                <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} />
+                <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} placeholder="EN34" />
               </div>
             </div>
 
             <div class="form-row">
               <div class="field">
                 <label for="loc-dxcc">DXCC entity</label>
-                <input id="loc-dxcc" type="text" class="input mono" bind:value={locDxcc} />
+                <input id="loc-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={locDxcc} placeholder="291" />
               </div>
+              <div class="field">
+                <label for="loc-cq">CQ zone</label>
+                <input id="loc-cq" type="text" inputmode="numeric" class="input mono" bind:value={locCqZone} />
+              </div>
+              <div class="field">
+                <label for="loc-itu">ITU zone</label>
+                <input id="loc-itu" type="text" inputmode="numeric" class="input mono" bind:value={locItuZone} />
+              </div>
+              <div class="field">
+                <label for="loc-power">Power (watts)</label>
+                <input id="loc-power" type="text" inputmode="numeric" class="input mono" bind:value={locPowerWatts} />
+              </div>
+            </div>
+
+            <div class="form-row">
               <div class="field">
                 <label for="loc-state">State / primary subdivision</label>
                 <input id="loc-state" type="text" class="input mono" bind:value={locState} />
@@ -758,114 +1264,98 @@
               </div>
             </div>
 
-            <div class="subdivider">
-              <h3>Per-location sync credentials</h3>
-            </div>
-
-            <div class="form-row">
-              <div class="field">
-                <label for="loc-qrz-key">QRZ Logbook API key</label>
-                <input
-                  id="loc-qrz-key"
-                  type="password"
-                  class="input mono"
-                  bind:value={locQrzKey}
-                  placeholder="Enter new key to update"
-                  autocomplete="off"
-                />
-              </div>
-              <div class="field">
-                <label for="loc-hrdlog-code">HRDlog upload code</label>
-                <input
-                  id="loc-hrdlog-code"
-                  type="password"
-                  class="input mono"
-                  bind:value={locHrdlogCode}
-                  placeholder="Enter new code to update"
-                  autocomplete="off"
-                />
-              </div>
-              <div class="field">
-                <label for="loc-eqsl-nick">eQSL QTH nickname</label>
-                <input
-                  id="loc-eqsl-nick"
-                  type="text"
-                  class="input"
-                  bind:value={locEqslNickname}
-                />
-              </div>
-            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={locIsDefault} />
+              <span>Default station location for this logbook</span>
+            </label>
 
             <div class="form-actions">
+              {#if creatingLocation && scopedLocations.length > 0}
+                <button
+                  type="button"
+                  class="btn"
+                  onclick={() => selectLocation(scopedLocations[0])}
+                >
+                  Cancel
+                </button>
+              {/if}
               <button type="submit" class="btn btn-primary" disabled={savingSection === 'locations'}>
-                {savingSection === 'locations' ? 'Saving...' : 'Save station location'}
+                {#if savingSection === 'locations'}
+                  Saving...
+                {:else if creatingLocation || !selectedLocationId}
+                  Create station location
+                {:else}
+                  Save station location
+                {/if}
               </button>
             </div>
           </form>
         </section>
 
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Reapply station location to existing QSOs</h2>
-              <p class="card-subtitle">
-                Editing a station location never rewrites historical contacts automatically. Use this action to refresh snapshotted MY_* fields on existing QSOs linked to this location.
-              </p>
-            </div>
-          </div>
-
-          <div class="card-body form-grid">
-            {#if !showReapplyConfirm}
+        {#if !creatingLocation && selectedLocationId}
+          <section class="card">
+            <div class="card-header">
               <div>
-                <button
-                  type="button"
-                  class="btn"
-                  onclick={() => {
-                    showReapplyConfirm = true;
-                    reapplyConfirmed = false;
-                  }}
-                >
-                  Reapply station location to existing QSOs
-                </button>
+                <h2 class="card-title">Reapply station location to existing QSOs</h2>
+                <p class="card-subtitle">
+                  Editing a station location never rewrites historical contacts automatically. Use this action to refresh snapshotted MY_* fields on existing QSOs linked to this location.
+                </p>
               </div>
-            {:else}
-              <div class="alert alert-warning" role="note">
-                <div class="form-grid">
-                  <strong>Confirm bulk snapshot update</strong>
-                  <p>
-                    This updates snapshotted station callsign, gridsquare, DXCC, state, county, and
-                    POTA/SOTA/IOTA/WWFF fields on every existing QSO linked to
-                    <strong>{locName || 'this location'}</strong>.
-                  </p>
-                  <label class="checkbox-row">
-                    <input type="checkbox" bind:checked={reapplyConfirmed} />
-                    <span>I want to update historical QSO snapshots for this station location.</span>
-                  </label>
-                  <div class="inline-actions">
-                    <button
-                      type="button"
-                      class="btn btn-primary"
-                      disabled={!reapplyConfirmed || savingSection === 'locations'}
-                      onclick={handleReapplyLocation}
-                    >
-                      Confirm reapply
-                    </button>
-                    <button
-                      type="button"
-                      class="btn"
-                      onclick={() => {
-                        showReapplyConfirm = false;
-                        reapplyConfirmed = false;
-                      }}
-                    >
-                      Cancel
-                    </button>
+            </div>
+
+            <div class="card-body form-grid">
+              {#if !showReapplyConfirm}
+                <div>
+                  <button
+                    type="button"
+                    class="btn"
+                    onclick={() => {
+                      showReapplyConfirm = true;
+                      reapplyConfirmed = false;
+                    }}
+                  >
+                    Reapply station location to existing QSOs
+                  </button>
+                </div>
+              {:else}
+                <div class="alert alert-warning" role="note">
+                  <div class="form-grid">
+                    <strong>Confirm bulk snapshot update</strong>
+                    <p>
+                      This updates snapshotted station callsign, gridsquare, DXCC, state, county, and
+                      POTA/SOTA/IOTA/WWFF fields on every existing QSO linked to
+                      <strong>{locName || 'this location'}</strong>.
+                    </p>
+                    <label class="checkbox-row">
+                      <input type="checkbox" bind:checked={reapplyConfirmed} />
+                      <span>I want to update historical QSO snapshots for this station location.</span>
+                    </label>
+                    <div class="inline-actions">
+                      <button
+                        type="button"
+                        class="btn btn-primary"
+                        disabled={!reapplyConfirmed || savingSection === 'locations'}
+                        onclick={handleReapplyLocation}
+                      >
+                        Confirm reapply
+                      </button>
+                      <button
+                        type="button"
+                        class="btn"
+                        onclick={() => {
+                          showReapplyConfirm = false;
+                          reapplyConfirmed = false;
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            {/if}
-          </div>
-        </section>
+              {/if}
+            </div>
+          </section>
+        {/if}
       </div>
     </div>
   {:else}
@@ -1224,24 +1714,28 @@
     font-size: 0.8125rem;
   }
 
-  .chip-remove {
+  .chip-action {
     border: none;
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--accent);
     font-size: 0.75rem;
     font-weight: 500;
     cursor: pointer;
     padding: 0 0.125rem;
   }
 
-  .chip-remove:hover {
-    color: var(--status-alert);
+  .chip-action:hover {
+    text-decoration: underline;
   }
 
-  .role-badges {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1);
+  .key-reveal {
+    display: block;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-surface);
+    word-break: break-all;
+    user-select: all;
   }
 
   .locations-grid {

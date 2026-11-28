@@ -254,7 +254,9 @@
   let iota = $state('');
   let sotaRef = $state('');
   let potaRef = $state('');
+  let wwffRef = $state('');
   let comment = $state('');
+  let notes = $state('');
 
   let fieldErrors = $state({});
   let submitting = $state(false);
@@ -278,7 +280,31 @@
   });
 
   let effectiveStationCallsign = $derived(
-    selectedLocation?.station_callsign || activeLogbook?.station_callsign || operatorCallsign || 'N0CALL'
+    selectedLocation?.station_callsign ||
+      activeLogbook?.callsign ||
+      activeLogbook?.station_callsign ||
+      operatorCallsign ||
+      'N0CALL'
+  );
+
+  let selectedLocationGrid = $derived(
+    selectedLocation?.gridsquare || selectedLocation?.my_gridsquare || ''
+  );
+
+  let selectedLocationPota = $derived(
+    selectedLocation?.pota_ref || selectedLocation?.my_pota_ref || ''
+  );
+
+  let selectedLocationIota = $derived(
+    selectedLocation?.iota || selectedLocation?.my_iota || ''
+  );
+
+  let selectedLocationSota = $derived(
+    selectedLocation?.sota_ref || selectedLocation?.my_sota_ref || ''
+  );
+
+  let selectedLocationWwff = $derived(
+    selectedLocation?.wwff_ref || selectedLocation?.my_wwff_ref || ''
   );
 
   let effectiveOperator = $derived(operatorCallsign || effectiveStationCallsign);
@@ -446,9 +472,14 @@
       return;
     }
 
+    if (!activeLogbook?.id) {
+      submitError = 'Select or create a logbook before logging a contact.';
+      return;
+    }
+
     const preview = callbookPreview;
     const payload = {
-      logbook_id: activeLogbook?.id || selectedLocation?.logbook_id || '',
+      station_location_id: stationLocationId || selectedLocation?.id || '',
       call: call.trim().toUpperCase(),
       qso_start: buildUtcIso(),
       band,
@@ -467,21 +498,34 @@
       iota: iota.trim().toUpperCase(),
       sota_ref: sotaRef.trim().toUpperCase(),
       pota_ref: potaRef.trim().toUpperCase(),
+      wwff_ref: wwffRef.trim().toUpperCase(),
       prop_mode: propMode,
       sat_name: propMode === 'SAT' ? satName.trim().toUpperCase() : '',
-      station_callsign: effectiveStationCallsign,
+      sat_mode: propMode === 'SAT' ? satMode : '',
       operator: effectiveOperator,
-      my_gridsquare: selectedLocation?.my_gridsquare || '',
-      my_pota_ref: selectedLocation?.my_pota_ref || '',
-      comment: comment.trim()
+      comment: comment.trim(),
+      notes: notes.trim()
     };
 
     submitting = true;
     try {
-      const res = await api.post('/demo/qsos', payload);
-      const saved = res?.qso || payload;
-      sessionLogged = [saved, ...sessionLogged].slice(0, 8);
-      submitSuccess = `Logged ${saved.call} on ${saved.band} ${saved.submode || saved.mode} (${formatHzToMHz(saved.freq_hz)} MHz).`;
+      const res = await api.post(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos`,
+        payload
+      );
+      const saved = res?.qso || { ...payload, id: `local-${Date.now()}` };
+      const action = res?.action || 'added';
+      sessionLogged = [
+        saved,
+        ...sessionLogged.filter((item) => item.id !== saved.id)
+      ].slice(0, 8);
+      if (action === 'merged') {
+        submitSuccess = `Merged new details into existing QSO with ${saved.call} on ${saved.band} ${saved.submode || saved.mode}.`;
+      } else if (action === 'skipped') {
+        submitSuccess = `Duplicate QSO with ${saved.call} on ${saved.band} ${saved.submode || saved.mode} already exists; no fields changed.`;
+      } else {
+        submitSuccess = `Logged ${saved.call} on ${saved.band} ${saved.submode || saved.mode} (${formatHzToMHz(saved.freq_hz)} MHz).`;
+      }
       call = '';
       grid = '';
       country = '';
@@ -490,7 +534,9 @@
       iota = '';
       sotaRef = '';
       potaRef = '';
+      wwffRef = '';
       comment = '';
+      notes = '';
       syncDefaultRst(mode, submode, propMode);
       fieldErrors = {};
     } catch (err) {
@@ -519,7 +565,9 @@
     iota = '';
     sotaRef = '';
     potaRef = '';
+    wwffRef = '';
     comment = '';
+    notes = '';
     fieldErrors = {};
     submitError = '';
     submitSuccess = '';
@@ -775,8 +823,9 @@
               <option value="">Default station location</option>
             {:else}
               {#each stationLocations as loc}
+                {@const locGrid = loc.gridsquare || loc.my_gridsquare}
                 <option value={String(loc.id)}>
-                  {loc.name} ({loc.station_callsign}, {loc.my_gridsquare})
+                  {loc.name} ({loc.station_callsign}{locGrid ? `, ${locGrid}` : ''})
                 </option>
               {/each}
             {/if}
@@ -910,16 +959,42 @@
               bind:value={iota}
             />
           </div>
+
+          <div class="field">
+            <label for="qso-wwff">WWFF reference</label>
+            <input
+              id="qso-wwff"
+              name="wwff_ref"
+              type="text"
+              class="input mono"
+              placeholder="KFF-2485"
+              bind:value={wwffRef}
+            />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
+            <label for="qso-comment">Comment</label>
+            <input
+              id="qso-comment"
+              name="comment"
+              type="text"
+              class="input"
+              placeholder="Rig, antenna, power, or QSO remarks"
+              bind:value={comment}
+            />
+          </div>
         </div>
 
         <div class="field">
-          <label for="qso-comment">Notes</label>
+          <label for="qso-notes">Notes</label>
           <textarea
-            id="qso-comment"
-            name="comment"
+            id="qso-notes"
+            name="notes"
             class="textarea"
-            placeholder="Rig, antenna, power, or QSO remarks"
-            bind:value={comment}
+            placeholder="Private logbook notes"
+            bind:value={notes}
           ></textarea>
         </div>
       </fieldset>
@@ -1020,7 +1095,7 @@
           </div>
           <div>
             <dt>My grid</dt>
-            <dd class="mono">{selectedLocation?.my_gridsquare || '--'}</dd>
+            <dd class="mono">{selectedLocationGrid || '--'}</dd>
           </div>
           <div>
             <dt>My QTH</dt>
@@ -1032,16 +1107,28 @@
               {/if}
             </dd>
           </div>
-          {#if selectedLocation?.my_pota_ref}
+          {#if selectedLocationPota}
             <div>
               <dt>My POTA</dt>
-              <dd class="mono">{selectedLocation.my_pota_ref}</dd>
+              <dd class="mono">{selectedLocationPota}</dd>
             </div>
           {/if}
-          {#if selectedLocation?.my_iota}
+          {#if selectedLocationSota}
+            <div>
+              <dt>My SOTA</dt>
+              <dd class="mono">{selectedLocationSota}</dd>
+            </div>
+          {/if}
+          {#if selectedLocationIota}
             <div>
               <dt>My IOTA</dt>
-              <dd class="mono">{selectedLocation.my_iota}</dd>
+              <dd class="mono">{selectedLocationIota}</dd>
+            </div>
+          {/if}
+          {#if selectedLocationWwff}
+            <div>
+              <dt>My WWFF</dt>
+              <dd class="mono">{selectedLocationWwff}</dd>
             </div>
           {/if}
         </dl>

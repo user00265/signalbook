@@ -10,13 +10,13 @@
   const FILTER_MODES = ['FT8', 'FT4', 'CW', 'SSB', 'FM', 'MSK144', 'RTTY', 'PSK31', 'AM', 'MFSK'];
 
   const QSL_TABS = [
-    { key: 'paper', label: 'QSL Card', supportsImage: true },
-    { key: 'lotw', label: 'LoTW', supportsImage: false },
-    { key: 'eqsl', label: 'eQSL', supportsImage: true },
-    { key: 'qrz', label: 'QRZ.com', supportsImage: false },
-    { key: 'clublog', label: 'ClubLog', supportsImage: false },
-    { key: 'hrdlog', label: 'HRDlog', supportsImage: false },
-    { key: 'dcl', label: 'DCL', supportsImage: false }
+    { key: 'paper', label: 'QSL Card', supportsImage: true, supportsRcvd: true, supportsMsg: true },
+    { key: 'lotw', label: 'LoTW', supportsImage: false, supportsRcvd: true, supportsMsg: false },
+    { key: 'eqsl', label: 'eQSL', supportsImage: true, supportsRcvd: true, supportsMsg: false },
+    { key: 'qrz', label: 'QRZ.com', supportsImage: false, supportsRcvd: true, supportsMsg: false },
+    { key: 'clublog', label: 'ClubLog', supportsImage: false, supportsRcvd: true, supportsMsg: false },
+    { key: 'hrdlog', label: 'HRDlog', supportsImage: false, supportsRcvd: false, supportsMsg: false },
+    { key: 'dcl', label: 'DCL', supportsImage: false, supportsRcvd: true, supportsMsg: false }
   ];
 
   const ADIF_SENT_OPTIONS = [
@@ -41,6 +41,10 @@
   let status = $state('loading'); // 'loading' | 'ready' | 'error'
   let errorMessage = $state('');
   let qsos = $state([]);
+  let hasMore = $state(false);
+  let nextCursorTime = $state('');
+  let nextCursorId = $state('');
+  let loadingMore = $state(false);
   let actionNotice = $state('');
   let actionError = $state('');
 
@@ -49,7 +53,6 @@
   let bandFilter = $state('');
   let modeFilter = $state('');
   let qslFilter = $state('all'); // 'all' | 'confirmed' | 'unconfirmed' | 'queued'
-  let scopeToLogbook = $state(false);
 
   // Delete confirmation state
   let pendingDeleteId = $state('');
@@ -74,9 +77,8 @@
 
   let filteredQsos = $derived.by(() => {
     return qsos.filter((qso) => {
-      if (qslFilter === 'all') return true;
+      if (qslFilter === 'all' || qslFilter === 'confirmed') return true;
       const summary = summarizeQsl(qso);
-      if (qslFilter === 'confirmed') return summary.variant === 'confirmed';
       if (qslFilter === 'queued') return summary.variant === 'queued';
       if (qslFilter === 'unconfirmed') return summary.variant !== 'confirmed';
       return true;
@@ -84,16 +86,17 @@
   });
 
   let hasActiveFilters = $derived(
-    Boolean(searchQuery.trim() || bandFilter || modeFilter || qslFilter !== 'all' || scopeToLogbook)
+    Boolean(searchQuery.trim() || bandFilter || modeFilter || qslFilter !== 'all')
   );
 
   $effect(() => {
-    const q = searchQuery.trim();
-    const b = bandFilter;
-    const m = modeFilter;
-    const lbId = scopeToLogbook && activeLogbook?.id ? activeLogbook.id : '';
+    const lbId = activeLogbook?.id || '';
+    const search = searchQuery.trim();
+    const band = bandFilter;
+    const mode = modeFilter;
+    const qslConfirmed = qslFilter === 'confirmed' ? 'true' : '';
     const controller = new AbortController();
-    loadQsos({ q, band: b, mode: m, logbook_id: lbId }, controller.signal);
+    loadQsos(lbId, { search, band, mode, qsl_confirmed: qslConfirmed }, { append: false, signal: controller.signal });
     return () => controller.abort();
   });
 
@@ -105,20 +108,82 @@
     };
   });
 
-  async function loadQsos(params = {}, signal = undefined) {
-    status = 'loading';
-    errorMessage = '';
+  async function loadQsos(logbookId, params = {}, { append = false, signal = undefined } = {}) {
+    if (!logbookId) {
+      qsos = [];
+      hasMore = false;
+      nextCursorTime = '';
+      nextCursorId = '';
+      status = 'ready';
+      return;
+    }
+
+    if (append) {
+      loadingMore = true;
+      actionError = '';
+    } else {
+      status = 'loading';
+      errorMessage = '';
+      hasMore = false;
+      nextCursorTime = '';
+      nextCursorId = '';
+    }
+
     try {
-      const data = await api.get('/demo/qsos', { query: params, signal });
-      qsos = Array.isArray(data?.qsos) ? data.qsos : [];
+      const data = await api.get(
+        `/logbooks/${encodeURIComponent(logbookId)}/qsos`,
+        { query: params, signal }
+      );
+      const items = Array.isArray(data?.items) ? data.items : [];
+      if (append) {
+        const seen = new Set(qsos.map((item) => item.id));
+        const merged = [...qsos];
+        for (const item of items) {
+          if (!seen.has(item.id)) {
+            merged.push(item);
+            seen.add(item.id);
+          }
+        }
+        qsos = merged;
+      } else {
+        qsos = items;
+      }
+      hasMore = Boolean(data?.has_more);
+      nextCursorTime = data?.next_cursor_time || '';
+      nextCursorId = data?.next_cursor_id || '';
       status = 'ready';
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      errorMessage = err instanceof Error
+      const msg = err instanceof Error
         ? err.message
         : 'Unable to load contacts from the server. Try again.';
-      status = 'error';
+      if (append) {
+        actionError = msg;
+      } else {
+        errorMessage = msg;
+        status = 'error';
+      }
+    } finally {
+      if (append) {
+        loadingMore = false;
+      }
     }
+  }
+
+  function handleLoadMore() {
+    if (!activeLogbook?.id || !hasMore || loadingMore) return;
+    loadQsos(
+      activeLogbook.id,
+      {
+        search: searchQuery.trim(),
+        band: bandFilter,
+        mode: modeFilter,
+        qsl_confirmed: qslFilter === 'confirmed' ? 'true' : '',
+        cursor_time: nextCursorTime,
+        cursor_id: nextCursorId
+      },
+      { append: true }
+    );
   }
 
   function clearFilters() {
@@ -126,7 +191,17 @@
     bandFilter = '';
     modeFilter = '';
     qslFilter = 'all';
-    scopeToLogbook = false;
+  }
+
+  function toDateInput(iso) {
+    if (!iso) return '';
+    return String(iso).slice(0, 10);
+  }
+
+  function fromDateInput(yyyyMmDd) {
+    const clean = String(yyyyMmDd || '').trim();
+    if (!clean) return null;
+    return `${clean}T00:00:00Z`;
   }
 
   function formatUtc(iso) {
@@ -136,33 +211,103 @@
     return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
   }
 
-  function normalizeQslSet(qsl = {}) {
-    const empty = () => ({
-      sent: 'N',
-      rcvd: 'N',
-      sent_date: '',
-      rcvd_date: '',
-      msg_sent: '',
-      msg_rcvd: ''
-    });
-    const out = {};
-    for (const tab of QSL_TABS) {
-      const src = qsl?.[tab.key] || {};
-      out[tab.key] = {
-        ...empty(),
-        sent: src.sent || 'N',
-        rcvd: src.rcvd || 'N',
-        sent_date: src.sent_date || '',
-        rcvd_date: src.rcvd_date || '',
-        msg_sent: src.msg_sent || '',
-        msg_rcvd: src.msg_rcvd || ''
-      };
-    }
-    return out;
+  function normalizeQslSet(qso = {}) {
+    const nested = qso?.qsl || {};
+    return {
+      paper: {
+        sent: qso?.qsl_sent || nested.paper?.sent || 'N',
+        rcvd: qso?.qsl_rcvd || nested.paper?.rcvd || 'N',
+        sent_date: toDateInput(qso?.qsl_sent_date || nested.paper?.sent_date),
+        rcvd_date: toDateInput(qso?.qsl_rcvd_date || nested.paper?.rcvd_date),
+        msg_sent: qso?.qsl_msg_sent || nested.paper?.msg_sent || '',
+        msg_rcvd: qso?.qsl_msg_rcvd || nested.paper?.msg_rcvd || ''
+      },
+      lotw: {
+        sent: qso?.lotw_qsl_sent || nested.lotw?.sent || 'N',
+        rcvd: qso?.lotw_qsl_rcvd || nested.lotw?.rcvd || 'N',
+        sent_date: toDateInput(qso?.lotw_qsl_sent_date || nested.lotw?.sent_date),
+        rcvd_date: toDateInput(qso?.lotw_qsl_rcvd_date || nested.lotw?.rcvd_date),
+        msg_sent: '',
+        msg_rcvd: ''
+      },
+      eqsl: {
+        sent: qso?.eqsl_qsl_sent || nested.eqsl?.sent || 'N',
+        rcvd: qso?.eqsl_qsl_rcvd || nested.eqsl?.rcvd || 'N',
+        sent_date: toDateInput(qso?.eqsl_qsl_sent_date || nested.eqsl?.sent_date),
+        rcvd_date: toDateInput(qso?.eqsl_qsl_rcvd_date || nested.eqsl?.rcvd_date),
+        msg_sent: '',
+        msg_rcvd: ''
+      },
+      qrz: {
+        sent: qso?.qrz_upload_status || nested.qrz?.sent || 'N',
+        rcvd: qso?.qrz_qsl_rcvd || nested.qrz?.rcvd || 'N',
+        sent_date: toDateInput(qso?.qrz_upload_date || nested.qrz?.sent_date),
+        rcvd_date: toDateInput(qso?.qrz_qsl_rcvd_date || nested.qrz?.rcvd_date),
+        msg_sent: '',
+        msg_rcvd: ''
+      },
+      clublog: {
+        sent: qso?.clublog_upload_status || nested.clublog?.sent || 'N',
+        rcvd: qso?.clublog_qsl_rcvd || nested.clublog?.rcvd || 'N',
+        sent_date: toDateInput(qso?.clublog_upload_date || nested.clublog?.sent_date),
+        rcvd_date: toDateInput(qso?.clublog_qsl_rcvd_date || nested.clublog?.rcvd_date),
+        msg_sent: '',
+        msg_rcvd: ''
+      },
+      hrdlog: {
+        sent: qso?.hrdlog_upload_status || nested.hrdlog?.sent || 'N',
+        rcvd: 'N',
+        sent_date: toDateInput(qso?.hrdlog_upload_date || nested.hrdlog?.sent_date),
+        rcvd_date: '',
+        msg_sent: '',
+        msg_rcvd: ''
+      },
+      dcl: {
+        sent: qso?.dcl_qsl_sent || nested.dcl?.sent || 'N',
+        rcvd: qso?.dcl_qsl_rcvd || nested.dcl?.rcvd || 'N',
+        sent_date: toDateInput(qso?.dcl_qsl_sent_date || nested.dcl?.sent_date),
+        rcvd_date: toDateInput(qso?.dcl_qsl_rcvd_date || nested.dcl?.rcvd_date),
+        msg_sent: '',
+        msg_rcvd: ''
+      }
+    };
+  }
+
+  function qslDraftToModelFields(draft) {
+    return {
+      qsl_sent: draft.paper.sent || 'N',
+      qsl_rcvd: draft.paper.rcvd || 'N',
+      qsl_sent_date: fromDateInput(draft.paper.sent_date),
+      qsl_rcvd_date: fromDateInput(draft.paper.rcvd_date),
+      qsl_msg_sent: draft.paper.msg_sent || '',
+      qsl_msg_rcvd: draft.paper.msg_rcvd || '',
+      lotw_qsl_sent: draft.lotw.sent || 'N',
+      lotw_qsl_rcvd: draft.lotw.rcvd || 'N',
+      lotw_qsl_sent_date: fromDateInput(draft.lotw.sent_date),
+      lotw_qsl_rcvd_date: fromDateInput(draft.lotw.rcvd_date),
+      eqsl_qsl_sent: draft.eqsl.sent || 'N',
+      eqsl_qsl_rcvd: draft.eqsl.rcvd || 'N',
+      eqsl_qsl_sent_date: fromDateInput(draft.eqsl.sent_date),
+      eqsl_qsl_rcvd_date: fromDateInput(draft.eqsl.rcvd_date),
+      qrz_upload_status: draft.qrz.sent || 'N',
+      qrz_upload_date: fromDateInput(draft.qrz.sent_date),
+      qrz_qsl_rcvd: draft.qrz.rcvd || 'N',
+      qrz_qsl_rcvd_date: fromDateInput(draft.qrz.rcvd_date),
+      clublog_upload_status: draft.clublog.sent || 'N',
+      clublog_upload_date: fromDateInput(draft.clublog.sent_date),
+      clublog_qsl_rcvd: draft.clublog.rcvd || 'N',
+      clublog_qsl_rcvd_date: fromDateInput(draft.clublog.rcvd_date),
+      hrdlog_upload_status: draft.hrdlog.sent || 'N',
+      hrdlog_upload_date: fromDateInput(draft.hrdlog.sent_date),
+      dcl_qsl_sent: draft.dcl.sent || 'N',
+      dcl_qsl_rcvd: draft.dcl.rcvd || 'N',
+      dcl_qsl_sent_date: fromDateInput(draft.dcl.sent_date),
+      dcl_qsl_rcvd_date: fromDateInput(draft.dcl.rcvd_date)
+    };
   }
 
   function summarizeQsl(qso) {
-    const qsl = normalizeQslSet(qso?.qsl);
+    const qsl = normalizeQslSet(qso);
     const confirmed = QSL_TABS.filter((t) => qsl[t.key].rcvd === 'Y').map((t) => t.label);
     if (confirmed.length > 0) {
       return {
@@ -204,7 +349,7 @@
 
   function openQslModal(qso) {
     qslTarget = qso;
-    qslDraft = normalizeQslSet(qso.qsl);
+    qslDraft = normalizeQslSet(qso);
     qslActiveTab = 'paper';
     qslModalError = '';
     if (qslDialogEl && !qslDialogEl.open) {
@@ -251,7 +396,7 @@
 
   async function saveQslChanges(event) {
     event.preventDefault();
-    if (!qslTarget || !qslDraft) return;
+    if (!qslTarget || !qslDraft || !activeLogbook?.id) return;
 
     qslSaving = true;
     qslModalError = '';
@@ -260,11 +405,14 @@
 
     const updatedPayload = {
       ...qslTarget,
-      qsl: qslDraft
+      ...qslDraftToModelFields(qslDraft)
     };
 
     try {
-      const res = await api.put(`/demo/qsos/${encodeURIComponent(qslTarget.id)}`, updatedPayload);
+      const res = await api.put(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qslTarget.id)}`,
+        updatedPayload
+      );
       const saved = res?.qso || updatedPayload;
       qsos = qsos.map((item) => (item.id === qslTarget.id ? { ...item, ...saved } : item));
       actionNotice = `Saved QSL status for ${qslTarget.call}.`;
@@ -359,7 +507,10 @@
     };
 
     try {
-      const res = await api.put(`/demo/qsos/${encodeURIComponent(editTarget.id)}`, payload);
+      const res = await api.put(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(editTarget.id)}`,
+        payload
+      );
       const saved = res?.qso || payload;
       qsos = qsos.map((item) => (item.id === editTarget.id ? { ...item, ...saved } : item));
       actionNotice = `Updated contact ${saved.call}.`;
@@ -374,11 +525,14 @@
   }
 
   async function confirmDelete(qso) {
+    if (!activeLogbook?.id) return;
     deletingId = qso.id;
     actionNotice = '';
     actionError = '';
     try {
-      await api.delete(`/demo/qsos/${encodeURIComponent(qso.id)}`);
+      await api.delete(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qso.id)}`
+      );
       qsos = qsos.filter((item) => item.id !== qso.id);
       pendingDeleteId = '';
       actionNotice = `Deleted contact ${qso.call} (${formatUtc(qso.qso_start)}).`;
@@ -437,13 +591,6 @@
       </div>
 
       <div class="filter-actions">
-        {#if activeLogbook?.id}
-          <label class="scope-check">
-            <input type="checkbox" bind:checked={scopeToLogbook} />
-            <span>Only <span class="mono">{activeLogbook.station_callsign || activeLogbook.name}</span></span>
-          </label>
-        {/if}
-
         {#if hasActiveFilters}
           <button type="button" class="btn btn-sm" onclick={clearFilters}>
             Clear filters
@@ -476,11 +623,11 @@
       state="error"
       title="Could not load logbook"
       message={errorMessage}
-      onRetry={() => loadQsos({
-        q: searchQuery.trim(),
+      onRetry={() => loadQsos(activeLogbook?.id || '', {
+        search: searchQuery.trim(),
         band: bandFilter,
         mode: modeFilter,
-        logbook_id: scopeToLogbook && activeLogbook?.id ? activeLogbook.id : ''
+        qsl_confirmed: qslFilter === 'confirmed' ? 'true' : ''
       })}
     />
   {:else if filteredQsos.length === 0}
@@ -621,6 +768,19 @@
           </tbody>
         </table>
       </div>
+
+      {#if hasMore}
+        <div class="card-footer load-more-footer">
+          <button
+            type="button"
+            class="btn"
+            disabled={loadingMore}
+            onclick={handleLoadMore}
+          >
+            {loadingMore ? 'Loading more contacts...' : 'Load more'}
+          </button>
+        </div>
+      {/if}
     </section>
   {/if}
 </div>
@@ -721,18 +881,20 @@
                   </select>
                 </div>
 
-                <div class="field">
-                  <label for={`qsl-rcvd-${tab.key}`}>Received status (ADIF)</label>
-                  <select
-                    id={`qsl-rcvd-${tab.key}`}
-                    class="select"
-                    bind:value={current.rcvd}
-                  >
-                    {#each ADIF_RCVD_OPTIONS as opt}
-                      <option value={opt.value}>{opt.label}</option>
-                    {/each}
-                  </select>
-                </div>
+                {#if tab.supportsRcvd}
+                  <div class="field">
+                    <label for={`qsl-rcvd-${tab.key}`}>Received status (ADIF)</label>
+                    <select
+                      id={`qsl-rcvd-${tab.key}`}
+                      class="select"
+                      bind:value={current.rcvd}
+                    >
+                      {#each ADIF_RCVD_OPTIONS as opt}
+                        <option value={opt.value}>{opt.label}</option>
+                      {/each}
+                    </select>
+                  </div>
+                {/if}
               </div>
 
               <div class="form-row">
@@ -746,40 +908,44 @@
                   />
                 </div>
 
-                <div class="field">
-                  <label for={`qsl-rcvd-date-${tab.key}`}>Received date (UTC)</label>
-                  <input
-                    id={`qsl-rcvd-date-${tab.key}`}
-                    type="date"
-                    class="input mono"
-                    bind:value={current.rcvd_date}
-                  />
-                </div>
+                {#if tab.supportsRcvd}
+                  <div class="field">
+                    <label for={`qsl-rcvd-date-${tab.key}`}>Received date (UTC)</label>
+                    <input
+                      id={`qsl-rcvd-date-${tab.key}`}
+                      type="date"
+                      class="input mono"
+                      bind:value={current.rcvd_date}
+                    />
+                  </div>
+                {/if}
               </div>
 
-              <div class="form-row">
-                <div class="field">
-                  <label for={`qsl-msg-sent-${tab.key}`}>Message sent</label>
-                  <input
-                    id={`qsl-msg-sent-${tab.key}`}
-                    type="text"
-                    class="input"
-                    placeholder="TNX QSO 73"
-                    bind:value={current.msg_sent}
-                  />
-                </div>
+              {#if tab.supportsMsg}
+                <div class="form-row">
+                  <div class="field">
+                    <label for={`qsl-msg-sent-${tab.key}`}>Message sent</label>
+                    <input
+                      id={`qsl-msg-sent-${tab.key}`}
+                      type="text"
+                      class="input"
+                      placeholder="TNX QSO 73"
+                      bind:value={current.msg_sent}
+                    />
+                  </div>
 
-                <div class="field">
-                  <label for={`qsl-msg-rcvd-${tab.key}`}>Message received</label>
-                  <input
-                    id={`qsl-msg-rcvd-${tab.key}`}
-                    type="text"
-                    class="input"
-                    placeholder="Confirmed via bureau"
-                    bind:value={current.msg_rcvd}
-                  />
+                  <div class="field">
+                    <label for={`qsl-msg-rcvd-${tab.key}`}>Message received</label>
+                    <input
+                      id={`qsl-msg-rcvd-${tab.key}`}
+                      type="text"
+                      class="input"
+                      placeholder="Confirmed via bureau"
+                      bind:value={current.msg_rcvd}
+                    />
+                  </div>
                 </div>
-              </div>
+              {/if}
 
               {#if tab.supportsImage}
                 <div class="qsl-image-box">
@@ -1005,19 +1171,13 @@
     min-height: 36px;
   }
 
-  .scope-check {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
   .table-flush {
     border: none;
     border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
+
+  .load-more-footer {
+    justify-content: center;
   }
 
   .utc-col {
