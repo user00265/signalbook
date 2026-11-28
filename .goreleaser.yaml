@@ -1,0 +1,50 @@
+version: 2
+
+project_name: signalbook
+force_token: github
+
+env:
+  - CGO_ENABLED=0
+  - CLUBLOG_API_KEY={{ if index .Env "CLUBLOG_API_KEY" }}{{ .Env.CLUBLOG_API_KEY }}{{ end }}
+  - HAMDASH_API_KEY={{ if index .Env "HAMDASH_API_KEY" }}{{ .Env.HAMDASH_API_KEY }}{{ end }}
+
+builds:
+  - id: signalbook
+    main: ./cmd/signalbook
+    binary: signalbook
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/user00265/signalbook/internal/app.Version={{ .Version }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey={{ .Env.CLUBLOG_API_KEY }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey={{ .Env.HAMDASH_API_KEY }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+release:
+  github:
+    owner: user00265
+    name: signalbook

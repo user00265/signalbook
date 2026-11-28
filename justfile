@@ -12,6 +12,7 @@ doctor:
         go.sum
         justfile
         .golangci.yml
+        .goreleaser.yaml
         .air.toml
         .pre-commit-config.yaml
         cmd/signalbook/main.go
@@ -43,25 +44,9 @@ doctor:
 lint:
     golangci-lint run && staticcheck ./...
 
-# Build the signalbook binary (optionally injecting build-time API keys from env)
+# Build the signalbook binary for the current host via goreleaser
 build:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ldflags=()
-    if [ -n "${SIGNALBOOK_VERSION:-}" ]; then
-        ldflags+=("-X" "github.com/user00265/signalbook/internal/app.Version=${SIGNALBOOK_VERSION}")
-    fi
-    if [ -n "${CLUBLOG_API_KEY:-}" ]; then
-        ldflags+=("-X" "github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey=${CLUBLOG_API_KEY}")
-    fi
-    if [ -n "${HAMDASH_API_KEY:-}" ]; then
-        ldflags+=("-X" "github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey=${HAMDASH_API_KEY}")
-    fi
-    if [ "${#ldflags[@]}" -gt 0 ]; then
-        go build -ldflags "${ldflags[*]}" -o bin/signalbook ./cmd/signalbook
-    else
-        go build -o bin/signalbook ./cmd/signalbook
-    fi
+    goreleaser build --single-target --snapshot --clean -o bin/signalbook
 
 # Run local dev server with live reload
 dev:
