@@ -24,6 +24,7 @@ type Config struct {
 	Redis         RedisConfig      `yaml:"redis"`
 	Encryption    EncryptionConfig `yaml:"encryption"`
 	Storage       StorageConfig    `yaml:"storage"`
+	OIDC          OIDCConfig       `yaml:"oidc"`
 	Proxy         ProxyConfig      `yaml:"proxy"`
 	Worker        WorkerConfig     `yaml:"worker"`
 	Log           LogConfig        `yaml:"log"`
@@ -68,9 +69,33 @@ type EncryptionConfig struct {
 
 // StorageConfig configures blob storage for uploads and exports.
 type StorageConfig struct {
-	Backend    string `yaml:"backend"`
-	UploadsDir string `yaml:"uploads_dir"`
-	ExportsDir string `yaml:"exports_dir"`
+	Backend    string   `yaml:"backend"`
+	UploadsDir string   `yaml:"uploads_dir"`
+	ExportsDir string   `yaml:"exports_dir"`
+	S3         S3Config `yaml:"s3"`
+}
+
+// S3Config configures an S3-compatible object storage backend.
+type S3Config struct {
+	Endpoint        string `yaml:"endpoint"`
+	Region          string `yaml:"region"`
+	Bucket          string `yaml:"bucket"`
+	AccessKeyID     string `yaml:"access_key_id"`
+	SecretAccessKey string `yaml:"secret_access_key"`
+	Prefix          string `yaml:"prefix"`
+	ForcePathStyle  bool   `yaml:"force_path_style"`
+}
+
+// OIDCConfig configures optional OpenID Connect authentication.
+type OIDCConfig struct {
+	Enabled       bool     `yaml:"enabled"`
+	IssuerURL     string   `yaml:"issuer_url"`
+	ClientID      string   `yaml:"client_id"`
+	ClientSecret  string   `yaml:"client_secret"`
+	RedirectURL   string   `yaml:"redirect_url"`
+	Scopes        []string `yaml:"scopes"`
+	DisplayName   string   `yaml:"display_name"`
+	AutoProvision bool     `yaml:"auto_provision"`
 }
 
 // ProxyConfig configures reverse-proxy header trust.
@@ -120,6 +145,13 @@ func defaults() *Config {
 			Backend:    "fs",
 			UploadsDir: "/data/uploads",
 			ExportsDir: "/data/exports",
+			S3: S3Config{
+				Region: "us-east-1",
+			},
+		},
+		OIDC: OIDCConfig{
+			Scopes:      []string{"openid", "profile", "email"},
+			DisplayName: "Single sign-on",
 		},
 		Worker: WorkerConfig{
 			Concurrency:       4,
@@ -204,8 +236,42 @@ func (c *Config) Validate() error {
 			return errors.New("storage.exports_dir must not be empty when storage.backend is fs")
 		}
 	case "db":
+	case "s3":
+		if strings.TrimSpace(c.Storage.S3.Bucket) == "" {
+			return errors.New("storage.s3.bucket must not be empty when storage.backend is s3")
+		}
+		if strings.TrimSpace(c.Storage.S3.Region) == "" {
+			return errors.New("storage.s3.region must not be empty when storage.backend is s3")
+		}
+		if strings.TrimSpace(c.Storage.S3.AccessKeyID) == "" {
+			return errors.New("storage.s3.access_key_id must not be empty when storage.backend is s3")
+		}
+		if strings.TrimSpace(c.Storage.S3.SecretAccessKey) == "" {
+			return errors.New("storage.s3.secret_access_key must not be empty when storage.backend is s3")
+		}
 	default:
-		return fmt.Errorf("invalid storage.backend %q: must be fs or db", c.Storage.Backend)
+		return fmt.Errorf("invalid storage.backend %q: must be fs, db, or s3", c.Storage.Backend)
+	}
+
+	if c.OIDC.Enabled {
+		if strings.TrimSpace(c.OIDC.IssuerURL) == "" {
+			return errors.New("oidc.issuer_url must not be empty when oidc.enabled is true")
+		}
+		if strings.TrimSpace(c.OIDC.ClientID) == "" {
+			return errors.New("oidc.client_id must not be empty when oidc.enabled is true")
+		}
+		if strings.TrimSpace(c.OIDC.ClientSecret) == "" {
+			return errors.New("oidc.client_secret must not be empty when oidc.enabled is true")
+		}
+		if strings.TrimSpace(c.OIDC.RedirectURL) == "" {
+			return errors.New("oidc.redirect_url must not be empty when oidc.enabled is true")
+		}
+		if len(c.OIDC.Scopes) == 0 {
+			c.OIDC.Scopes = []string{"openid", "profile", "email"}
+		}
+		if strings.TrimSpace(c.OIDC.DisplayName) == "" {
+			c.OIDC.DisplayName = "Single sign-on"
+		}
 	}
 
 	c.Encryption.KEKProvider = strings.ToLower(strings.TrimSpace(c.Encryption.KEKProvider))
@@ -301,6 +367,28 @@ func applyEnv(cfg *Config) error {
 	envString("SIGNALBOOK_STORAGE_BACKEND", &cfg.Storage.Backend)
 	envString("SIGNALBOOK_STORAGE_UPLOADS_DIR", &cfg.Storage.UploadsDir)
 	envString("SIGNALBOOK_STORAGE_EXPORTS_DIR", &cfg.Storage.ExportsDir)
+	envString("SIGNALBOOK_STORAGE_S3_ENDPOINT", &cfg.Storage.S3.Endpoint)
+	envString("SIGNALBOOK_STORAGE_S3_REGION", &cfg.Storage.S3.Region)
+	envString("SIGNALBOOK_STORAGE_S3_BUCKET", &cfg.Storage.S3.Bucket)
+	envString("SIGNALBOOK_STORAGE_S3_ACCESS_KEY_ID", &cfg.Storage.S3.AccessKeyID)
+	envString("SIGNALBOOK_STORAGE_S3_SECRET_ACCESS_KEY", &cfg.Storage.S3.SecretAccessKey)
+	envString("SIGNALBOOK_STORAGE_S3_PREFIX", &cfg.Storage.S3.Prefix)
+	if err := envBool("SIGNALBOOK_STORAGE_S3_FORCE_PATH_STYLE", &cfg.Storage.S3.ForcePathStyle); err != nil {
+		return err
+	}
+
+	if err := envBool("SIGNALBOOK_OIDC_ENABLED", &cfg.OIDC.Enabled); err != nil {
+		return err
+	}
+	envString("SIGNALBOOK_OIDC_ISSUER_URL", &cfg.OIDC.IssuerURL)
+	envString("SIGNALBOOK_OIDC_CLIENT_ID", &cfg.OIDC.ClientID)
+	envString("SIGNALBOOK_OIDC_CLIENT_SECRET", &cfg.OIDC.ClientSecret)
+	envString("SIGNALBOOK_OIDC_REDIRECT_URL", &cfg.OIDC.RedirectURL)
+	envStringSlice("SIGNALBOOK_OIDC_SCOPES", &cfg.OIDC.Scopes)
+	envString("SIGNALBOOK_OIDC_DISPLAY_NAME", &cfg.OIDC.DisplayName)
+	if err := envBool("SIGNALBOOK_OIDC_AUTO_PROVISION", &cfg.OIDC.AutoProvision); err != nil {
+		return err
+	}
 
 	envStringSlice("SIGNALBOOK_PROXY_TRUSTED_PROXIES", &cfg.Proxy.TrustedProxies)
 	envStringSlice("SIGNALBOOK_TRUSTED_PROXIES", &cfg.Proxy.TrustedProxies)
