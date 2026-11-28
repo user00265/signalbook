@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/user00265/signalbook/internal/app"
@@ -58,9 +59,9 @@ func run(ctx context.Context, args []string) error {
 	case "keyring":
 		return runKeyring(ctx, configPath, cmdArgs)
 	case "user":
-		return runUser(cmdArgs)
+		return runUser(ctx, configPath, cmdArgs)
 	case "import":
-		return runImport(cmdArgs)
+		return runImport(ctx, configPath, cmdArgs)
 	case "version":
 		fmt.Println(app.Version)
 		return nil
@@ -183,32 +184,99 @@ func runKeyring(ctx context.Context, configPath string, args []string) error {
 	return application.RunKeyring(ctx, action, newKeyEnv, newKeyFile)
 }
 
-func runUser(args []string) error {
+func runUser(ctx context.Context, configPath string, args []string) error {
+	const usage = "usage: signalbook user create --username NAME --email ADDR --password PASS --callsign CALL [--admin]"
 	if len(args) == 0 {
-		return errors.New("usage: signalbook user create [--admin]")
+		return errors.New(usage)
 	}
 	if args[0] != "create" {
 		return fmt.Errorf("unknown user subcommand %q: expected create", args[0])
 	}
 
 	fs := flag.NewFlagSet("user create", flag.ContinueOnError)
-	var admin bool
+	var (
+		username string
+		email    string
+		password string
+		callsign string
+		admin    bool
+	)
+	fs.StringVar(&username, "username", "", "login username")
+	fs.StringVar(&email, "email", "", "user email address")
+	fs.StringVar(&password, "password", "", "user password (minimum 8 characters)")
+	fs.StringVar(&callsign, "callsign", "", "active station callsign")
 	fs.BoolVar(&admin, "admin", false, "grant administrator privileges")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments for user create: %v", fs.Args())
+	}
+	if strings.TrimSpace(username) == "" || strings.TrimSpace(email) == "" || password == "" || strings.TrimSpace(callsign) == "" {
+		return errors.New(usage)
+	}
 
-	fmt.Println("user create: local user accounts and tables arrive in M1")
-	return nil
-}
+	application, err := app.New(ctx, app.Options{
+		ConfigPath:        configPath,
+		Role:              "user",
+		RequireEncryption: true,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = application.Close()
+	}()
 
-func runImport(args []string) error {
-	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	user, err := application.CreateUser(ctx, username, email, password, callsign, admin)
+	if err != nil {
 		return err
 	}
 
-	fmt.Println("import: ADIF import arrives in M1")
+	fmt.Printf("created user %s (id=%s)\n", user.Username, user.ID)
+	return nil
+}
+
+func runImport(ctx context.Context, configPath string, args []string) error {
+	const usage = "usage: signalbook import --logbook ID --location ID [--operator CALL] <file.adi>"
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	var (
+		logbookID  string
+		locationID string
+		operator   string
+	)
+	fs.StringVar(&logbookID, "logbook", "", "target logbook ID")
+	fs.StringVar(&locationID, "location", "", "station location ID")
+	fs.StringVar(&operator, "operator", "", "operator callsign")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(logbookID) == "" || strings.TrimSpace(locationID) == "" {
+		return errors.New(usage)
+	}
+
+	application, err := app.New(ctx, app.Options{
+		ConfigPath:        configPath,
+		Role:              "import",
+		RequireEncryption: true,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = application.Close()
+	}()
+
+	report, err := application.ImportADIFFile(ctx, logbookID, locationID, operator, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("import: added=%d merged=%d skipped=%d errors=%d\n",
+		report.Added, report.Merged, report.Skipped, len(report.Errors))
+	for _, msg := range report.Errors {
+		fmt.Fprintf(os.Stderr, "import error: %s\n", msg)
+	}
 	return nil
 }
 
@@ -220,7 +288,9 @@ Commands:
   worker                                       Run the background worker runtime
   migrate <up|down|clear|status>               Run database schema migrations
   keyring <init|rotate-dek|rewrap-kek|status>  Manage envelope encryption keys
-  user create [--admin]                        Create a local user (M1)
-  import                                       Import ADIF logs (M1)
+  user create --username NAME --email ADDR --password PASS --callsign CALL [--admin]
+                                               Create a local user account
+  import --logbook ID --location ID [--operator CALL] <file.adi>
+                                               Import an ADIF file into a logbook
   version                                      Print binary version`)
 }

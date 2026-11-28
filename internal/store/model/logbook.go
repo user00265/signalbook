@@ -4,9 +4,9 @@ import "time"
 
 // InstanceSetting stores an instance-wide configuration key-value pair.
 type InstanceSetting struct {
-	Key       string    `gorm:"type:varchar(64);primaryKey"`
-	Value     string    `gorm:"type:text;not null"`
-	UpdatedAt time.Time `gorm:"not null"`
+	Key       string    `gorm:"type:varchar(64);primaryKey" json:"key"`
+	Value     string    `gorm:"type:text;not null" json:"value"`
+	UpdatedAt time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for InstanceSetting.
@@ -16,17 +16,17 @@ func (InstanceSetting) TableName() string {
 
 // User represents a local or federated Signal Book user account.
 type User struct {
-	ID              string    `gorm:"type:char(36);primaryKey"`
-	Username        string    `gorm:"type:varchar(64);not null;uniqueIndex"`
-	Email           string    `gorm:"type:text;not null" encrypt:"true"`
-	EmailBlindIndex string    `gorm:"type:char(32);index"`
-	PasswordHash    string    `gorm:"type:varchar(255);not null"`
-	ActiveCallsign  string    `gorm:"type:varchar(32);not null;index"`
-	Timezone        string    `gorm:"type:varchar(64);not null;default:'UTC'"`
-	IsAdmin         bool      `gorm:"not null;default:false"`
-	Disabled        bool      `gorm:"not null;default:false"`
-	CreatedAt       time.Time `gorm:"not null"`
-	UpdatedAt       time.Time `gorm:"not null"`
+	ID              string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Username        string    `gorm:"type:varchar(64);not null;uniqueIndex" json:"username"`
+	Email           string    `gorm:"type:text;not null" encrypt:"true" json:"email"`
+	EmailBlindIndex string    `gorm:"type:char(32);index" json:"-"`
+	PasswordHash    string    `gorm:"type:varchar(255);not null" json:"-"`
+	ActiveCallsign  string    `gorm:"type:varchar(32);not null;index" json:"active_callsign"`
+	Timezone        string    `gorm:"type:varchar(64);not null;default:'UTC'" json:"timezone"`
+	IsAdmin         bool      `gorm:"not null;default:false" json:"is_admin"`
+	Disabled        bool      `gorm:"not null;default:false" json:"disabled"`
+	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for User.
@@ -36,13 +36,13 @@ func (User) TableName() string {
 
 // UserCallsign records a personal callsign held by a user, including prior history.
 type UserCallsign struct {
-	ID        string     `gorm:"type:char(36);primaryKey"`
-	UserID    string     `gorm:"type:char(36);not null;index"`
-	Callsign  string     `gorm:"type:varchar(32);not null"`
-	IsActive  bool       `gorm:"not null;default:false"`
-	StartDate *time.Time `gorm:""`
-	EndDate   *time.Time `gorm:""`
-	CreatedAt time.Time  `gorm:"not null"`
+	ID        string     `gorm:"type:char(36);primaryKey" json:"id"`
+	UserID    string     `gorm:"type:char(36);not null;index" json:"user_id"`
+	Callsign  string     `gorm:"type:varchar(32);not null" json:"callsign"`
+	IsActive  bool       `gorm:"not null;default:false" json:"is_active"`
+	StartDate *time.Time `gorm:"" json:"start_date"`
+	EndDate   *time.Time `gorm:"" json:"end_date"`
+	CreatedAt time.Time  `gorm:"not null" json:"created_at"`
 }
 
 // TableName returns the database table name for UserCallsign.
@@ -52,14 +52,14 @@ func (UserCallsign) TableName() string {
 
 // APIKey stores a scoped, hashed bearer token for non-browser API clients.
 type APIKey struct {
-	ID         string     `gorm:"type:char(36);primaryKey"`
-	UserID     string     `gorm:"type:char(36);not null;index"`
-	Name       string     `gorm:"type:varchar(128);not null"`
-	KeyHash    string     `gorm:"type:char(64);not null;uniqueIndex"`
-	Scopes     string     `gorm:"type:varchar(255);not null"`
-	LastUsedAt *time.Time `gorm:""`
-	ExpiresAt  *time.Time `gorm:""`
-	CreatedAt  time.Time  `gorm:"not null"`
+	ID         string     `gorm:"type:char(36);primaryKey" json:"id"`
+	UserID     string     `gorm:"type:char(36);not null;index" json:"user_id"`
+	Name       string     `gorm:"type:varchar(128);not null" json:"name"`
+	KeyHash    string     `gorm:"type:char(64);not null;uniqueIndex" json:"-"`
+	Scopes     string     `gorm:"type:varchar(255);not null" json:"scopes"`
+	LastUsedAt *time.Time `gorm:"" json:"last_used_at"`
+	ExpiresAt  *time.Time `gorm:"" json:"expires_at"`
+	CreatedAt  time.Time  `gorm:"not null" json:"created_at"`
 }
 
 // TableName returns the database table name for APIKey.
@@ -69,14 +69,14 @@ func (APIKey) TableName() string {
 
 // Logbook represents a personal or club station logbook tied to a callsign.
 type Logbook struct {
-	ID          string    `gorm:"type:char(36);primaryKey"`
-	Name        string    `gorm:"type:varchar(128);not null"`
-	Callsign    string    `gorm:"type:varchar(32);not null;index"`
-	IsClub      bool      `gorm:"not null;default:false"`
-	Description string    `gorm:"type:text"`
-	CreatedBy   string    `gorm:"type:char(36);not null;index"`
-	CreatedAt   time.Time `gorm:"not null"`
-	UpdatedAt   time.Time `gorm:"not null"`
+	ID          string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Name        string    `gorm:"type:varchar(128);not null" json:"name"`
+	Callsign    string    `gorm:"type:varchar(32);not null;index" json:"callsign"`
+	IsClub      bool      `gorm:"not null;default:false" json:"is_club"`
+	Description string    `gorm:"type:text" json:"description"`
+	CreatedBy   string    `gorm:"type:char(36);not null;index" json:"created_by"`
+	CreatedAt   time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt   time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for Logbook.
@@ -86,12 +86,12 @@ func (Logbook) TableName() string {
 
 // LogbookMember grants a user a role within a logbook.
 type LogbookMember struct {
-	ID        string    `gorm:"type:char(36);primaryKey"`
-	LogbookID string    `gorm:"type:char(36);not null;uniqueIndex:idx_lb_member,priority:1"`
-	UserID    string    `gorm:"type:char(36);not null;uniqueIndex:idx_lb_member,priority:2"`
-	Role      string    `gorm:"type:varchar(24);not null"`
-	CreatedAt time.Time `gorm:"not null"`
-	UpdatedAt time.Time `gorm:"not null"`
+	ID        string    `gorm:"type:char(36);primaryKey" json:"id"`
+	LogbookID string    `gorm:"type:char(36);not null;uniqueIndex:idx_lb_member,priority:1" json:"logbook_id"`
+	UserID    string    `gorm:"type:char(36);not null;uniqueIndex:idx_lb_member,priority:2" json:"user_id"`
+	Role      string    `gorm:"type:varchar(24);not null" json:"role"`
+	CreatedAt time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for LogbookMember.
@@ -101,26 +101,26 @@ func (LogbookMember) TableName() string {
 
 // StationLocation stores operating site metadata snapshotted onto QSOs at log time.
 type StationLocation struct {
-	ID              string    `gorm:"type:char(36);primaryKey"`
-	LogbookID       string    `gorm:"type:char(36);not null;index"`
-	Name            string    `gorm:"type:varchar(128);not null"`
-	StationCallsign string    `gorm:"type:varchar(32);not null"`
-	Gridsquare      string    `gorm:"type:varchar(12)"`
-	DXCC            int       `gorm:""`
-	CQZone          int       `gorm:""`
-	ITUZone         int       `gorm:""`
-	State           string    `gorm:"type:varchar(32)"`
-	County          string    `gorm:"type:varchar(64)"`
-	IOTA            string    `gorm:"type:varchar(16)"`
-	SOTARef         string    `gorm:"type:varchar(32)"`
-	POTARef         string    `gorm:"type:varchar(64)"`
-	WWFFRef         string    `gorm:"type:varchar(32)"`
-	SIG             string    `gorm:"type:varchar(32)"`
-	SIGInfo         string    `gorm:"type:varchar(64)"`
-	PowerWatts      int       `gorm:""`
-	IsDefault       bool      `gorm:"not null;default:false"`
-	CreatedAt       time.Time `gorm:"not null"`
-	UpdatedAt       time.Time `gorm:"not null"`
+	ID              string    `gorm:"type:char(36);primaryKey" json:"id"`
+	LogbookID       string    `gorm:"type:char(36);not null;index" json:"logbook_id"`
+	Name            string    `gorm:"type:varchar(128);not null" json:"name"`
+	StationCallsign string    `gorm:"type:varchar(32);not null" json:"station_callsign"`
+	Gridsquare      string    `gorm:"type:varchar(12)" json:"gridsquare"`
+	DXCC            int       `gorm:"" json:"dxcc"`
+	CQZone          int       `gorm:"" json:"cq_zone"`
+	ITUZone         int       `gorm:"" json:"itu_zone"`
+	State           string    `gorm:"type:varchar(32)" json:"state"`
+	County          string    `gorm:"type:varchar(64)" json:"county"`
+	IOTA            string    `gorm:"type:varchar(16)" json:"iota"`
+	SOTARef         string    `gorm:"type:varchar(32)" json:"sota_ref"`
+	POTARef         string    `gorm:"type:varchar(64)" json:"pota_ref"`
+	WWFFRef         string    `gorm:"type:varchar(32)" json:"wwff_ref"`
+	SIG             string    `gorm:"type:varchar(32)" json:"sig"`
+	SIGInfo         string    `gorm:"type:varchar(64)" json:"sig_info"`
+	PowerWatts      int       `gorm:"" json:"power_watts"`
+	IsDefault       bool      `gorm:"not null;default:false" json:"is_default"`
+	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for StationLocation.
@@ -130,83 +130,83 @@ func (StationLocation) TableName() string {
 
 // QSO represents a logged amateur radio contact with station location snapshots and QSL tracking.
 type QSO struct {
-	ID                  string     `gorm:"type:char(36);primaryKey"`
-	LogbookID           string     `gorm:"type:char(36);not null;index:idx_qso_keyset,priority:1;index:idx_qso_dedupe,priority:1"`
-	StationLocationID   string     `gorm:"type:char(36);not null;index"`
-	Call                string     `gorm:"type:varchar(32);not null;index:idx_qso_dedupe,priority:2"`
-	QSOStart            time.Time  `gorm:"not null;index:idx_qso_keyset,priority:2;index:idx_qso_dedupe,priority:3"`
-	QSOEnd              *time.Time `gorm:""`
-	Band                string     `gorm:"type:varchar(16);not null;index:idx_qso_dedupe,priority:4"`
-	FreqHz              int64      `gorm:"type:bigint"`
-	RXBand              string     `gorm:"type:varchar(16)"`
-	RXFreqHz            int64      `gorm:"type:bigint"`
-	Mode                string     `gorm:"type:varchar(32);not null"`
-	Submode             string     `gorm:"type:varchar(32)"`
-	MainMode            string     `gorm:"type:varchar(32);not null;index:idx_qso_dedupe,priority:5"`
-	RSTSent             string     `gorm:"type:varchar(16)"`
-	RSTRcvd             string     `gorm:"type:varchar(16)"`
-	Name                string     `gorm:"type:varchar(128)"`
-	QTH                 string     `gorm:"type:varchar(128)"`
-	Grid                string     `gorm:"type:varchar(12)"`
-	DXCC                int        `gorm:"index"`
-	Country             string     `gorm:"type:varchar(128)"`
-	CountryCode         string     `gorm:"type:varchar(8)"`
-	CQZone              int        `gorm:""`
-	ITUZone             int        `gorm:""`
-	State               string     `gorm:"type:varchar(32)"`
-	County              string     `gorm:"type:varchar(64)"`
-	IOTA                string     `gorm:"type:varchar(16)"`
-	SOTARef             string     `gorm:"type:varchar(32)"`
-	POTARef             string     `gorm:"type:varchar(64)"`
-	WWFFRef             string     `gorm:"type:varchar(32)"`
-	DOK                 string     `gorm:"type:varchar(32)"`
-	PropMode            string     `gorm:"type:varchar(16)"`
-	SatName             string     `gorm:"type:varchar(32)"`
-	SatMode             string     `gorm:"type:varchar(16)"`
-	DistanceKm          int        `gorm:""`
-	Comment             string     `gorm:"type:text"`
-	Notes               string     `gorm:"type:text"`
-	StationCallsign     string     `gorm:"type:varchar(32);not null;index"`
-	Operator            string     `gorm:"type:varchar(32)"`
-	MyGridsquare        string     `gorm:"type:varchar(12)"`
-	MyDXCC              int        `gorm:""`
-	MyState             string     `gorm:"type:varchar(32)"`
-	MyCounty            string     `gorm:"type:varchar(64)"`
-	MyIOTA              string     `gorm:"type:varchar(16)"`
-	MySOTARef           string     `gorm:"type:varchar(32)"`
-	MyPOTARef           string     `gorm:"type:varchar(64)"`
-	MyWWFFRef           string     `gorm:"type:varchar(32)"`
-	QSLSent             string     `gorm:"type:varchar(4);not null;default:'N'"`
-	QSLRcvd             string     `gorm:"type:varchar(4);not null;default:'N'"`
-	QSLSentDate         *time.Time `gorm:""`
-	QSLRcvdDate         *time.Time `gorm:""`
-	QSLMsgSent          string     `gorm:"type:text"`
-	QSLMsgRcvd          string     `gorm:"type:text"`
-	LoTWQSLSent         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	LoTWQSLRcvd         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	LoTWQSLSentDate     *time.Time `gorm:""`
-	LoTWQSLRcvdDate     *time.Time `gorm:""`
-	EQSLQSLSent         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	EQSLQSLRcvd         string     `gorm:"type:varchar(4);not null;default:'N'"`
-	EQSLQSLSentDate     *time.Time `gorm:""`
-	EQSLQSLRcvdDate     *time.Time `gorm:""`
-	QRZUploadStatus     string     `gorm:"type:varchar(4);not null;default:'N'"`
-	QRZUploadDate       *time.Time `gorm:""`
-	QRZQSLRcvd          string     `gorm:"type:varchar(4);not null;default:'N'"`
-	QRZQSLRcvdDate      *time.Time `gorm:""`
-	ClubLogUploadStatus string     `gorm:"type:varchar(4);not null;default:'N'"`
-	ClubLogUploadDate   *time.Time `gorm:""`
-	ClubLogQSLRcvd      string     `gorm:"type:varchar(4);not null;default:'N'"`
-	ClubLogQSLRcvdDate  *time.Time `gorm:""`
-	HRDLogUploadStatus  string     `gorm:"type:varchar(4);not null;default:'N'"`
-	HRDLogUploadDate    *time.Time `gorm:""`
-	DCLQSLSent          string     `gorm:"type:varchar(4);not null;default:'N'"`
-	DCLQSLRcvd          string     `gorm:"type:varchar(4);not null;default:'N'"`
-	DCLQSLSentDate      *time.Time `gorm:""`
-	DCLQSLRcvdDate      *time.Time `gorm:""`
-	ExtraADIF           string     `gorm:"type:text"`
-	CreatedAt           time.Time  `gorm:"not null"`
-	UpdatedAt           time.Time  `gorm:"not null"`
+	ID                  string     `gorm:"type:char(36);primaryKey" json:"id"`
+	LogbookID           string     `gorm:"type:char(36);not null;index:idx_qso_keyset,priority:1;index:idx_qso_dedupe,priority:1" json:"logbook_id"`
+	StationLocationID   string     `gorm:"type:char(36);not null;index" json:"station_location_id"`
+	Call                string     `gorm:"type:varchar(32);not null;index:idx_qso_dedupe,priority:2" json:"call"`
+	QSOStart            time.Time  `gorm:"not null;index:idx_qso_keyset,priority:2;index:idx_qso_dedupe,priority:3" json:"qso_start"`
+	QSOEnd              *time.Time `gorm:"" json:"qso_end"`
+	Band                string     `gorm:"type:varchar(16);not null;index:idx_qso_dedupe,priority:4" json:"band"`
+	FreqHz              int64      `gorm:"type:bigint" json:"freq_hz"`
+	RXBand              string     `gorm:"type:varchar(16)" json:"rx_band"`
+	RXFreqHz            int64      `gorm:"type:bigint" json:"rx_freq_hz"`
+	Mode                string     `gorm:"type:varchar(32);not null" json:"mode"`
+	Submode             string     `gorm:"type:varchar(32)" json:"submode"`
+	MainMode            string     `gorm:"type:varchar(32);not null;index:idx_qso_dedupe,priority:5" json:"main_mode"`
+	RSTSent             string     `gorm:"type:varchar(16)" json:"rst_sent"`
+	RSTRcvd             string     `gorm:"type:varchar(16)" json:"rst_rcvd"`
+	Name                string     `gorm:"type:varchar(128)" json:"name"`
+	QTH                 string     `gorm:"type:varchar(128)" json:"qth"`
+	Grid                string     `gorm:"type:varchar(12)" json:"grid"`
+	DXCC                int        `gorm:"index" json:"dxcc"`
+	Country             string     `gorm:"type:varchar(128)" json:"country"`
+	CountryCode         string     `gorm:"type:varchar(8)" json:"country_code"`
+	CQZone              int        `gorm:"" json:"cq_zone"`
+	ITUZone             int        `gorm:"" json:"itu_zone"`
+	State               string     `gorm:"type:varchar(32)" json:"state"`
+	County              string     `gorm:"type:varchar(64)" json:"county"`
+	IOTA                string     `gorm:"type:varchar(16)" json:"iota"`
+	SOTARef             string     `gorm:"type:varchar(32)" json:"sota_ref"`
+	POTARef             string     `gorm:"type:varchar(64)" json:"pota_ref"`
+	WWFFRef             string     `gorm:"type:varchar(32)" json:"wwff_ref"`
+	DOK                 string     `gorm:"type:varchar(32)" json:"dok"`
+	PropMode            string     `gorm:"type:varchar(16)" json:"prop_mode"`
+	SatName             string     `gorm:"type:varchar(32)" json:"sat_name"`
+	SatMode             string     `gorm:"type:varchar(16)" json:"sat_mode"`
+	DistanceKm          int        `gorm:"" json:"distance_km"`
+	Comment             string     `gorm:"type:text" json:"comment"`
+	Notes               string     `gorm:"type:text" json:"notes"`
+	StationCallsign     string     `gorm:"type:varchar(32);not null;index" json:"station_callsign"`
+	Operator            string     `gorm:"type:varchar(32)" json:"operator"`
+	MyGridsquare        string     `gorm:"type:varchar(12)" json:"my_gridsquare"`
+	MyDXCC              int        `gorm:"" json:"my_dxcc"`
+	MyState             string     `gorm:"type:varchar(32)" json:"my_state"`
+	MyCounty            string     `gorm:"type:varchar(64)" json:"my_county"`
+	MyIOTA              string     `gorm:"type:varchar(16)" json:"my_iota"`
+	MySOTARef           string     `gorm:"type:varchar(32)" json:"my_sota_ref"`
+	MyPOTARef           string     `gorm:"type:varchar(64)" json:"my_pota_ref"`
+	MyWWFFRef           string     `gorm:"type:varchar(32)" json:"my_wwff_ref"`
+	QSLSent             string     `gorm:"type:varchar(4);not null;default:'N'" json:"qsl_sent"`
+	QSLRcvd             string     `gorm:"type:varchar(4);not null;default:'N'" json:"qsl_rcvd"`
+	QSLSentDate         *time.Time `gorm:"" json:"qsl_sent_date"`
+	QSLRcvdDate         *time.Time `gorm:"" json:"qsl_rcvd_date"`
+	QSLMsgSent          string     `gorm:"type:text" json:"qsl_msg_sent"`
+	QSLMsgRcvd          string     `gorm:"type:text" json:"qsl_msg_rcvd"`
+	LoTWQSLSent         string     `gorm:"type:varchar(4);not null;default:'N'" json:"lotw_qsl_sent"`
+	LoTWQSLRcvd         string     `gorm:"type:varchar(4);not null;default:'N'" json:"lotw_qsl_rcvd"`
+	LoTWQSLSentDate     *time.Time `gorm:"" json:"lotw_qsl_sent_date"`
+	LoTWQSLRcvdDate     *time.Time `gorm:"" json:"lotw_qsl_rcvd_date"`
+	EQSLQSLSent         string     `gorm:"type:varchar(4);not null;default:'N'" json:"eqsl_qsl_sent"`
+	EQSLQSLRcvd         string     `gorm:"type:varchar(4);not null;default:'N'" json:"eqsl_qsl_rcvd"`
+	EQSLQSLSentDate     *time.Time `gorm:"" json:"eqsl_qsl_sent_date"`
+	EQSLQSLRcvdDate     *time.Time `gorm:"" json:"eqsl_qsl_rcvd_date"`
+	QRZUploadStatus     string     `gorm:"type:varchar(4);not null;default:'N'" json:"qrz_upload_status"`
+	QRZUploadDate       *time.Time `gorm:"" json:"qrz_upload_date"`
+	QRZQSLRcvd          string     `gorm:"type:varchar(4);not null;default:'N'" json:"qrz_qsl_rcvd"`
+	QRZQSLRcvdDate      *time.Time `gorm:"" json:"qrz_qsl_rcvd_date"`
+	ClubLogUploadStatus string     `gorm:"type:varchar(4);not null;default:'N'" json:"clublog_upload_status"`
+	ClubLogUploadDate   *time.Time `gorm:"" json:"clublog_upload_date"`
+	ClubLogQSLRcvd      string     `gorm:"type:varchar(4);not null;default:'N'" json:"clublog_qsl_rcvd"`
+	ClubLogQSLRcvdDate  *time.Time `gorm:"" json:"clublog_qsl_rcvd_date"`
+	HRDLogUploadStatus  string     `gorm:"type:varchar(4);not null;default:'N'" json:"hrdlog_upload_status"`
+	HRDLogUploadDate    *time.Time `gorm:"" json:"hrdlog_upload_date"`
+	DCLQSLSent          string     `gorm:"type:varchar(4);not null;default:'N'" json:"dcl_qsl_sent"`
+	DCLQSLRcvd          string     `gorm:"type:varchar(4);not null;default:'N'" json:"dcl_qsl_rcvd"`
+	DCLQSLSentDate      *time.Time `gorm:"" json:"dcl_qsl_sent_date"`
+	DCLQSLRcvdDate      *time.Time `gorm:"" json:"dcl_qsl_rcvd_date"`
+	ExtraADIF           string     `gorm:"type:text" json:"extra_adif"`
+	CreatedAt           time.Time  `gorm:"not null" json:"created_at"`
+	UpdatedAt           time.Time  `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for QSO.

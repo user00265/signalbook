@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,13 +19,17 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/auth"
+	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/config"
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/db"
 	"github.com/user00265/signalbook/internal/store/migrate"
@@ -37,8 +42,11 @@ import (
 var Version = "dev"
 
 const (
-	frontendRole     = "frontend"
-	redisPingTimeout = 5 * time.Second
+	frontendRole          = "frontend"
+	redisPingTimeout      = 5 * time.Second
+	defaultLogbookName    = "General"
+	defaultLocationName   = "Default"
+	emailBlindIndexDomain = "users.email"
 )
 
 // Options configures application construction in New.
@@ -57,6 +65,7 @@ type App struct {
 	Redis      *redis.Client
 	Keyring    *crypto.Keyring
 	Blobs      blobstore.Store
+	QSOs       *qso.Service
 	Leases     lease.Store
 	Sessions   session.Store
 	Queue      queue.Queue
@@ -168,6 +177,9 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		a.Queue = queue.NewDB(gormDB, instanceID, cfg.Worker.Concurrency, cfg.Worker.PollInterval, logger)
 	}
 
+	qsoSvc := qso.NewService(gormDB)
+	a.QSOs = qsoSvc
+
 	a.HTTPClient = httpx.NewClient(httpx.Options{
 		UserAgent: "signalbook/" + Version,
 	}, logger)
@@ -183,10 +195,15 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: initialize worker runtime: %w", err)
 	}
+	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
 	a.Worker = rt
 
 	router, err := web.NewRouter(web.Deps{
 		Config:     cfg,
+		DB:         gormDB,
+		Keyring:    a.Keyring,
+		Blobs:      a.Blobs,
+		QSOs:       qsoSvc,
 		Sessions:   a.Sessions,
 		Leases:     a.Leases,
 		Queue:      a.Queue,
@@ -402,6 +419,174 @@ func (a *App) RunKeyring(ctx context.Context, action string, newKeyEnv, newKeyFi
 	default:
 		return fmt.Errorf("app: unknown keyring action %q: expected init, rotate-dek, rewrap-kek, or status", action)
 	}
+}
+
+// CreateUser creates a local user account together with a default active callsign,
+// default "General" logbook, officer membership, and default station location in
+// a single database transaction.
+func (a *App) CreateUser(ctx context.Context, username, email, password, callsign string, isAdmin bool) (model.User, error) {
+	username = strings.TrimSpace(username)
+	email = strings.TrimSpace(email)
+	normalizedCall := radio.ParseCallsign(callsign).Normalized
+
+	if username == "" {
+		return model.User{}, errors.New("app: username is required")
+	}
+	if email == "" {
+		return model.User{}, errors.New("app: email is required")
+	}
+	if normalizedCall == "" {
+		return model.User{}, errors.New("app: callsign is required")
+	}
+
+	passwordHash, err := auth.HashPassword(password)
+	if err != nil {
+		return model.User{}, fmt.Errorf("app: hash password: %w", err)
+	}
+
+	var emailBlindIndex string
+	if a.Keyring != nil {
+		if _, err := a.Keyring.EnsureActiveDEK(ctx); err != nil {
+			return model.User{}, fmt.Errorf("app: ensure active DEK: %w", err)
+		}
+		bidx, err := a.Keyring.BlindIndex(emailBlindIndexDomain, email)
+		if err != nil {
+			return model.User{}, fmt.Errorf("app: compute email blind index: %w", err)
+		}
+		emailBlindIndex = hex.EncodeToString(bidx)
+	}
+
+	userID, err := id.New()
+	if err != nil {
+		return model.User{}, fmt.Errorf("app: generate user id: %w", err)
+	}
+	callsignID, err := id.New()
+	if err != nil {
+		return model.User{}, fmt.Errorf("app: generate callsign id: %w", err)
+	}
+	logbookID, err := id.New()
+	if err != nil {
+		return model.User{}, fmt.Errorf("app: generate logbook id: %w", err)
+	}
+	memberID, err := id.New()
+	if err != nil {
+		return model.User{}, fmt.Errorf("app: generate member id: %w", err)
+	}
+	locationID, err := id.New()
+	if err != nil {
+		return model.User{}, fmt.Errorf("app: generate location id: %w", err)
+	}
+
+	now := time.Now().UTC()
+	user := model.User{
+		ID:              userID,
+		Username:        username,
+		Email:           email,
+		EmailBlindIndex: emailBlindIndex,
+		PasswordHash:    passwordHash,
+		ActiveCallsign:  normalizedCall,
+		Timezone:        "UTC",
+		IsAdmin:         isAdmin,
+		Disabled:        false,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	err = a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing int64
+		if err := tx.Model(&model.User{}).Where("username = ?", username).Count(&existing).Error; err != nil {
+			return fmt.Errorf("app: check existing username: %w", err)
+		}
+		if existing > 0 {
+			return fmt.Errorf("app: username %q already exists", username)
+		}
+
+		if err := tx.Create(&user).Error; err != nil {
+			return fmt.Errorf("app: create user: %w", err)
+		}
+
+		uc := model.UserCallsign{
+			ID:        callsignID,
+			UserID:    user.ID,
+			Callsign:  normalizedCall,
+			IsActive:  true,
+			CreatedAt: now,
+		}
+		if err := tx.Create(&uc).Error; err != nil {
+			return fmt.Errorf("app: create default callsign: %w", err)
+		}
+
+		lb := model.Logbook{
+			ID:        logbookID,
+			Name:      defaultLogbookName,
+			Callsign:  normalizedCall,
+			IsClub:    false,
+			CreatedBy: user.ID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := tx.Create(&lb).Error; err != nil {
+			return fmt.Errorf("app: create default logbook: %w", err)
+		}
+
+		member := model.LogbookMember{
+			ID:        memberID,
+			LogbookID: lb.ID,
+			UserID:    user.ID,
+			Role:      authz.RoleOfficer,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := tx.Create(&member).Error; err != nil {
+			return fmt.Errorf("app: create default logbook member: %w", err)
+		}
+
+		loc := model.StationLocation{
+			ID:              locationID,
+			LogbookID:       lb.ID,
+			Name:            defaultLocationName,
+			StationCallsign: normalizedCall,
+			IsDefault:       true,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if err := tx.Create(&loc).Error; err != nil {
+			return fmt.Errorf("app: create default station location: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return model.User{}, err
+	}
+
+	return user, nil
+}
+
+// ImportADIFFile opens an ADIF file from disk and imports its records into the
+// specified logbook and station location.
+func (a *App) ImportADIFFile(ctx context.Context, logbookID, locationID, operatorCallsign, filePath string) (qso.ImportReport, error) {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return qso.ImportReport{}, errors.New("app: ADIF file path is required")
+	}
+	if a.QSOs == nil {
+		return qso.ImportReport{}, errors.New("app: QSO service is not initialized")
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return qso.ImportReport{}, fmt.Errorf("app: open ADIF file: %w", err)
+	}
+
+	report, importErr := a.QSOs.ImportADIF(ctx, logbookID, locationID, operatorCallsign, f)
+	closeErr := f.Close()
+	if importErr != nil {
+		return report, fmt.Errorf("app: import ADIF file: %w", importErr)
+	}
+	if closeErr != nil {
+		return report, fmt.Errorf("app: close ADIF file: %w", closeErr)
+	}
+	return report, nil
 }
 
 // Close releases queue, Redis, and SQL database resources held by the App.

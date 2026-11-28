@@ -23,10 +23,10 @@ const (
 
 // ImportReport summarizes the outcome of an ADIF import run.
 type ImportReport struct {
-	Added   int
-	Merged  int
-	Skipped int
-	Errors  []string
+	Added   int      `json:"added"`
+	Merged  int      `json:"merged"`
+	Skipped int      `json:"skipped"`
+	Errors  []string `json:"errors,omitempty"`
 }
 
 // ImportADIF streams ADIF 3.1.8 records from r, maps each record into a
