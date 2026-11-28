@@ -1,12 +1,19 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema-pro.json
 version: 2
+pro: true
 
 project_name: signalbook
 force_token: github
 
+metadata:
+  maintainers:
+    - 'Elisamuel Resto <sam@samresto.dev>'
+  license: 'MIT'
+  homepage: 'https://github.com/user00265/signalbook'
+  description: 'Multi-user amateur radio QSO logging application.'
+
 env:
   - CGO_ENABLED=0
-  - CLUBLOG_API_KEY={{ if index .Env "CLUBLOG_API_KEY" }}{{ .Env.CLUBLOG_API_KEY }}{{ end }}
-  - HAMDASH_API_KEY={{ if index .Env "HAMDASH_API_KEY" }}{{ .Env.HAMDASH_API_KEY }}{{ end }}
 
 builds:
   - id: signalbook
@@ -16,9 +23,13 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
+      - -buildid={{ .Version }}
       - -X github.com/user00265/signalbook/internal/app.Version={{ .Version }}
-      - -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey={{ .Env.CLUBLOG_API_KEY }}
-      - -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey={{ .Env.HAMDASH_API_KEY }}
+      - -X github.com/user00265/signalbook/internal/app.Revision={{ .FullCommit }}
+      - -X github.com/user00265/signalbook/internal/app.BuildTime={{ .Date }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey={{ envOrDefault "CLUBLOG_API_KEY" "" }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey={{ envOrDefault "HAMDASH_API_KEY" "" }}
+    mod_timestamp: '{{ .CommitTimestamp }}'
     goos:
       - linux
       - darwin
@@ -41,10 +52,75 @@ archives:
 checksum:
   name_template: checksums.txt
 
+dockers_v2:
+  - id: signalbook-frontend
+    ids:
+      - signalbook
+    dockerfile: Containerfile.goreleaser
+    flags:
+      - --target=frontend
+    images:
+      - ghcr.io/user00265/signalbook
+    tags:
+      - 'v{{ .Version }}'
+      - '{{ if not .IsSnapshot }}v{{ .Major }}.{{ .Minor }}{{ end }}'
+      - '{{ if not .IsSnapshot }}v{{ .Major }}{{ end }}'
+      - '{{ if not .IsSnapshot }}latest{{ end }}'
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      'org.opencontainers.image.authors': 'Elisamuel Resto'
+      'org.opencontainers.image.url': '{{ .Metadata.Homepage }}'
+      'org.opencontainers.image.documentation': 'https://github.com/user00265/signalbook/blob/master/README.md'
+      'org.opencontainers.image.source': '{{ .Metadata.Homepage }}'
+      'org.opencontainers.image.version': 'v{{ .Version }}'
+      'org.opencontainers.image.revision': '{{ .FullCommit }}'
+      'org.opencontainers.image.created': '{{ .Date }}'
+      'org.opencontainers.image.licenses': '{{ .Metadata.License }}'
+      'org.opencontainers.image.title': 'Signal Book'
+      'org.opencontainers.image.description': '{{ .Metadata.Description }}'
+
+  - id: signalbook-worker
+    ids:
+      - signalbook
+    dockerfile: Containerfile.goreleaser
+    flags:
+      - --target=worker
+    images:
+      - ghcr.io/user00265/signalbook-worker
+    tags:
+      - 'v{{ .Version }}'
+      - '{{ if not .IsSnapshot }}v{{ .Major }}.{{ .Minor }}{{ end }}'
+      - '{{ if not .IsSnapshot }}v{{ .Major }}{{ end }}'
+      - '{{ if not .IsSnapshot }}latest{{ end }}'
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      'org.opencontainers.image.authors': 'Elisamuel Resto'
+      'org.opencontainers.image.url': '{{ .Metadata.Homepage }}'
+      'org.opencontainers.image.documentation': 'https://github.com/user00265/signalbook/blob/master/README.md'
+      'org.opencontainers.image.source': '{{ .Metadata.Homepage }}'
+      'org.opencontainers.image.version': 'v{{ .Version }}'
+      'org.opencontainers.image.revision': '{{ .FullCommit }}'
+      'org.opencontainers.image.created': '{{ .Date }}'
+      'org.opencontainers.image.licenses': '{{ .Metadata.License }}'
+      'org.opencontainers.image.title': 'Signal Book Worker'
+      'org.opencontainers.image.description': 'Background worker for Signal Book.'
+
 snapshot:
-  version_template: "{{ incpatch .Version }}-next"
+  version_template: '{{ incpatch .Version }}-next'
 
 release:
   github:
     owner: user00265
     name: signalbook
+  draft: true
+  use_existing_draft: true
+  replace_existing_draft: false
+  replace_existing_artifacts: true
+  prerelease: auto
+  make_latest: true
+  mode: replace
+  name_template: '{{ .Tag }}'

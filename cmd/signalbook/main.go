@@ -64,7 +64,7 @@ func run(ctx context.Context, args []string) error {
 	case "import":
 		return runImport(ctx, configPath, cmdArgs)
 	case "version":
-		fmt.Println(app.Version)
+		fmt.Printf("signalbook %s (commit %s, built %s)\n", app.Version, app.Revision, app.BuildTime)
 		return nil
 	default:
 		printUsage(os.Stderr)

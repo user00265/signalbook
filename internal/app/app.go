@@ -43,8 +43,12 @@ import (
 	"github.com/user00265/signalbook/internal/worker"
 )
 
-// Version is the binary version string, overridable via -ldflags -X.
-var Version = "dev"
+// Build metadata injected at build time via -ldflags -X.
+var (
+	Version   = "dev"
+	Revision  = "unknown"
+	BuildTime = "unknown"
+)
 
 const (
 	frontendRole          = "frontend"

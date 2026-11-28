@@ -5,6 +5,10 @@ FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_TIME=unknown
+ARG CLUBLOG_API_KEY=""
+ARG HAMDASH_API_KEY=""
 
 WORKDIR /src
 
@@ -16,7 +20,7 @@ COPY internal ./internal
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath \
-    -ldflags "-s -w -X github.com/user00265/signalbook/internal/app.Version=${VERSION}" \
+    -ldflags "-s -w -buildid=${VERSION} -X github.com/user00265/signalbook/internal/app.Version=${VERSION} -X github.com/user00265/signalbook/internal/app.Revision=${REVISION} -X github.com/user00265/signalbook/internal/app.BuildTime=${BUILD_TIME} -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey=${CLUBLOG_API_KEY} -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey=${HAMDASH_API_KEY}" \
     -o /out/signalbook ./cmd/signalbook
 
 RUN mkdir -p /data/uploads /data/exports && chown -R 65532:65532 /data
