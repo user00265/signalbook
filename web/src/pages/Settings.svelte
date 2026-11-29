@@ -74,6 +74,12 @@
   let oqrsEnabled = $state(false);
   let oqrsNotifyEmail = $state(true);
   let oqrsNote = $state('');
+  let oqrsAllowBureau = $state(true);
+  let oqrsAllowDirect = $state(true);
+  let oqrsAllowElectronic = $state(false);
+  let oqrsAutoMatch = $state(true);
+  let oqrsAutoMatchDirect = $state(true);
+  let oqrsLinkCopied = $state(false);
 
   let availableContests = $derived(Array.isArray(bootstrap?.contests) ? bootstrap.contests : []);
   let instanceDefaults = $derived(bootstrap?.app_defaults || {});
@@ -103,6 +109,12 @@
     oqrsEnabled = Boolean(lb.oqrs_enabled);
     oqrsNotifyEmail = lb.oqrs_notify_email !== false;
     oqrsNote = lb.oqrs_note || '';
+    oqrsAllowBureau = lb.oqrs_allow_bureau !== false;
+    oqrsAllowDirect = lb.oqrs_allow_direct !== false;
+    oqrsAllowElectronic = Boolean(lb.oqrs_allow_electronic);
+    oqrsAutoMatch = lb.oqrs_auto_match !== false;
+    oqrsAutoMatchDirect = lb.oqrs_auto_match_direct !== false;
+    oqrsLinkCopied = false;
   });
 
   function toggleWatchedContest(name) {
@@ -141,6 +153,22 @@
     }
   }
 
+  async function handleCopyOQRSLink() {
+    const lb = selectedMembersLogbook;
+    const call = (lb?.callsign || lb?.station_callsign || '').trim().toUpperCase();
+    if (!call || typeof window === 'undefined') return;
+    const fullUrl = `${window.location.origin}/oqrs/${encodeURIComponent(call)}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      oqrsLinkCopied = true;
+      window.setTimeout(() => {
+        oqrsLinkCopied = false;
+      }, 2500);
+    } catch {
+      sectionError = `Could not copy to clipboard. Share ${fullUrl} manually.`;
+    }
+  }
+
   async function handleSaveLogbookOQRS(event) {
     event.preventDefault();
     clearFeedback();
@@ -155,7 +183,12 @@
         description: lb.description || '',
         oqrs_enabled: oqrsEnabled,
         oqrs_notify_email: oqrsNotifyEmail,
-        oqrs_note: oqrsNote.trim()
+        oqrs_note: oqrsNote.trim(),
+        oqrs_allow_bureau: oqrsAllowBureau,
+        oqrs_allow_direct: oqrsAllowDirect,
+        oqrs_allow_electronic: oqrsAllowElectronic,
+        oqrs_auto_match: oqrsAutoMatch,
+        oqrs_auto_match_direct: oqrsAutoMatch ? oqrsAutoMatchDirect : false
       });
       sectionMessage = `Saved OQRS settings for "${lb.name}".`;
       await refreshParent();
@@ -2351,8 +2384,10 @@
 
               <!-- Separate Per-Logbook OQRS Settings Card -->
               {#if selectedMembersLogbook}
+                {@const oqrsCallsign = (selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign || '').trim().toUpperCase()}
+                {@const oqrsPublicPath = oqrsCallsign ? `/oqrs/${encodeURIComponent(oqrsCallsign)}` : '/oqrs'}
                 <form
-                  class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                  class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3.5"
                   onsubmit={handleSaveLogbookOQRS}
                 >
                   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2363,21 +2398,82 @@
                       </p>
                     </div>
                     <span class="callsign text-xs">
-                      {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
+                      {oqrsCallsign}
                     </span>
                   </div>
+
+                  {#if oqrsCallsign}
+                    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-border bg-surface">
+                      <div class="min-w-0 flex flex-col gap-0.5">
+                        <span class="text-xs text-muted">Public OQRS link</span>
+                        <a
+                          href={oqrsPublicPath}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="mono text-xs truncate"
+                        >
+                          {oqrsPublicPath}
+                        </a>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-sm shrink-0"
+                        onclick={handleCopyOQRSLink}
+                      >
+                        {oqrsLinkCopied ? 'Copied' : 'Copy link'}
+                      </button>
+                    </div>
+                  {/if}
+
                   {#if canManageSelectedMembers}
-                    <label class="flex items-center gap-2 text-sm">
-                      <input type="checkbox" bind:checked={oqrsEnabled} />
-                      <span>Enable OQRS requests for this logbook</span>
-                    </label>
-                    <label class="flex items-center gap-2 text-sm">
-                      <input type="checkbox" bind:checked={oqrsNotifyEmail} />
-                      <span>Email logbook operators on new OQRS requests</span>
-                    </label>
+                    <div class="flex flex-col gap-2">
+                      <label class="flex items-center gap-2 text-sm">
+                        <input type="checkbox" bind:checked={oqrsEnabled} />
+                        <span>Enable OQRS requests for this logbook</span>
+                      </label>
+                      <label class="flex items-center gap-2 text-sm">
+                        <input type="checkbox" bind:checked={oqrsNotifyEmail} />
+                        <span>Email logbook officers on new OQRS requests</span>
+                      </label>
+                    </div>
+
+                    <fieldset class="border-0 p-0 m-0 flex flex-col gap-2 pt-2 border-t border-border-muted">
+                      <legend class="text-xs font-semibold text-muted mb-1">Allowed delivery methods</legend>
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <label class="flex items-center gap-2 text-sm">
+                          <input type="checkbox" bind:checked={oqrsAllowBureau} />
+                          <span>Bureau (B)</span>
+                        </label>
+                        <label class="flex items-center gap-2 text-sm">
+                          <input type="checkbox" bind:checked={oqrsAllowDirect} />
+                          <span>Direct (D)</span>
+                        </label>
+                        <label class="flex items-center gap-2 text-sm">
+                          <input type="checkbox" bind:checked={oqrsAllowElectronic} />
+                          <span>Electronic (LoTW / eQSL)</span>
+                        </label>
+                      </div>
+                    </fieldset>
+
+                    <fieldset class="border-0 p-0 m-0 flex flex-col gap-2 pt-2 border-t border-border-muted">
+                      <legend class="text-xs font-semibold text-muted mb-1">Automatic matching</legend>
+                      <label class="flex items-center gap-2 text-sm">
+                        <input type="checkbox" bind:checked={oqrsAutoMatch} />
+                        <span>Auto-match Bureau and Electronic requests (±50 min)</span>
+                      </label>
+                      <label class="flex items-center gap-2 text-sm {oqrsAutoMatch ? '' : 'opacity-60'}">
+                        <input
+                          type="checkbox"
+                          bind:checked={oqrsAutoMatchDirect}
+                          disabled={!oqrsAutoMatch}
+                        />
+                        <span>Auto-match Direct requests (±50 min)</span>
+                      </label>
+                    </fieldset>
+
                     <div class="field">
                       <label for="oqrs-note">OQRS instructions / QSL manager note</label>
-                      <textarea id="oqrs-note" rows="2" class="textarea" bind:value={oqrsNote} placeholder="Direct QSL via bureau or PayPal..."></textarea>
+                      <textarea id="oqrs-note" rows="2" class="textarea" bind:value={oqrsNote} placeholder="Direct QSL via bureau or SASE..."></textarea>
                     </div>
                     <div class="flex justify-end">
                       <button type="submit" class="btn btn-primary btn-sm" disabled={savingSection === 'oqrs'}>

@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/analysis"
@@ -101,16 +102,20 @@ func NewRouter(deps Deps) (http.Handler, error) {
 	}
 
 	rateLimiter := NewRateLimiter(defaultRateLimit, defaultRateBurst, defaultRateTTL)
+	oqrsLookupLimiter := NewRateLimiter(rate.Every(time.Minute/10), 20, defaultRateTTL)
+	oqrsSubmitLimiter := NewRateLimiter(rate.Every(time.Minute/5), 10, defaultRateTTL)
 	csrf := http.NewCrossOriginProtection()
 	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, "cross-origin request rejected")
 	}))
 
 	s := &server{
-		deps:       deps,
-		proxyGuard: proxyGuard,
-		webFS:      webFS,
-		fileServer: http.FileServerFS(webFS),
+		deps:              deps,
+		proxyGuard:        proxyGuard,
+		webFS:             webFS,
+		fileServer:        http.FileServerFS(webFS),
+		oqrsLookupLimiter: oqrsLookupLimiter,
+		oqrsSubmitLimiter: oqrsSubmitLimiter,
 	}
 
 	r := chi.NewRouter()
@@ -139,6 +144,13 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		api.Post("/auth/accept-invite", s.handleAcceptInvite)
 		api.Get("/auth/oidc/login", s.handleOIDCLogin)
 		api.Get("/auth/callback", s.handleOIDCCallback)
+
+		api.Route("/public/oqrs", func(oqrs chi.Router) {
+			oqrs.Get("/status", s.handlePublicOQRSStatus)
+			oqrs.With(s.oqrsLookupLimiter.Middleware).Get("/lookup", s.handlePublicOQRSLookup)
+			oqrs.With(s.oqrsSubmitLimiter.Middleware).Post("/requests", s.handlePublicOQRSRequest)
+			oqrs.With(s.oqrsSubmitLimiter.Middleware).Post("/nil", s.handlePublicOQRSNIL)
+		})
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
@@ -194,6 +206,13 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/logbooks/{id}/schedules", s.handleListSyncSchedules)
 			authed.Put("/logbooks/{id}/schedules", s.handleUpsertSyncSchedule)
 
+			authed.Get("/logbooks/{id}/oqrs/requests", s.handleListOQRSRequests)
+			authed.Get("/logbooks/{id}/oqrs/requests/{reqId}/candidates", s.handleOQRSCandidates)
+			authed.Post("/logbooks/{id}/oqrs/requests/{reqId}/match", s.handleMatchOQRSRequest)
+			authed.Delete("/logbooks/{id}/oqrs/requests/{reqId}/match", s.handleUnmatchOQRSRequest)
+			authed.Post("/logbooks/{id}/oqrs/requests/{reqId}/upload-electronic", s.handleUploadOQRSElectronic)
+			authed.Post("/logbooks/{id}/oqrs/requests/bulk", s.handleBulkOQRSRequests)
+
 			authed.Get("/map", s.handleMap)
 			authed.Get("/stats", s.handleStats)
 			authed.Get("/awards", s.handleAwards)
@@ -248,10 +267,12 @@ func NewRouter(deps Deps) (http.Handler, error) {
 }
 
 type server struct {
-	deps       Deps
-	proxyGuard *ProxyGuard
-	webFS      fs.FS
-	fileServer http.Handler
+	deps              Deps
+	proxyGuard        *ProxyGuard
+	webFS             fs.FS
+	fileServer        http.Handler
+	oqrsLookupLimiter *RateLimiter
+	oqrsSubmitLimiter *RateLimiter
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {

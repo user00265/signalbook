@@ -10,6 +10,8 @@
   import LogQSO from './pages/LogQSO.svelte';
   import Logbook from './pages/Logbook.svelte';
   import Maps from './pages/Maps.svelte';
+  import OQRS from './pages/OQRS.svelte';
+  import PublicOQRS from './pages/PublicOQRS.svelte';
   import Satellites from './pages/Satellites.svelte';
   import Settings from './pages/Settings.svelte';
   import Statistics from './pages/Statistics.svelte';
@@ -18,6 +20,7 @@
     { id: 'dashboard', path: '/', label: 'Dashboard', description: 'Recent contacts, band summary, and live solar conditions.' },
     { id: 'log-qso', path: '/log-qso', label: 'Log QSO', description: 'Record a new contact with mode-aware signal reports.' },
     { id: 'logbook', path: '/logbook', label: 'Logbook', description: 'Search, filter, edit, and manage QSL status for logged contacts.' },
+    { id: 'oqrs-manage', path: '/logbook/oqrs', label: 'OQRS', description: 'Review incoming paper and electronic QSL requests for the active logbook.' },
     { id: 'maps', path: '/maps', label: 'Maps', description: 'Great-circle QSO paths and worked or confirmed Maidenhead grids.' },
     { id: 'statistics', path: '/statistics', label: 'Statistics', description: 'Contact totals by band, mode, year, and DXCC entity.' },
     { id: 'awards', path: '/awards', label: 'Awards', description: 'Progress toward DXCC, WAS, VUCC, IOTA, SOTA, POTA, and other awards.' },
@@ -62,6 +65,25 @@
     return match ? match.id : 'dashboard';
   }
 
+  function parsePublicOQRSPath(pathname) {
+    if (!pathname) return null;
+    const trimmed = pathname.replace(/\/+$/, '');
+    if (trimmed.toLowerCase() === '/oqrs') {
+      return { station: '' };
+    }
+    const match = /^\/oqrs\/(.+)$/i.exec(trimmed);
+    if (match) {
+      let decoded = match[1];
+      try {
+        decoded = decodeURIComponent(match[1]);
+      } catch {
+        // Keep raw segment if percent-encoding is malformed.
+      }
+      return { station: decoded.trim().toUpperCase() };
+    }
+    return null;
+  }
+
   function initialTheme() {
     if (typeof window === 'undefined') return 'light';
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -81,6 +103,7 @@
   }
 
   let theme = $state(initialTheme());
+  let publicOQRS = $state(typeof window !== 'undefined' ? parsePublicOQRSPath(window.location.pathname) : null);
   let currentRoute = $state(typeof window !== 'undefined' ? routeFromPath(window.location.pathname) : 'dashboard');
   let openMenu = $state(''); // '' | 'logbook' | 'qso' | 'analytics' | 'awards' | 'tools' | 'active-logbook' | 'operator'
   let mobileNavOpen = $state(false);
@@ -111,6 +134,8 @@
   let logbooks = $state([]);
   let stationLocations = $state([]);
   let activeLogbookId = $state('');
+  let isDemoMode = $state(false);
+  let oqrsOpenCount = $state(0);
   let awardsPersonalScope = $state(false);
   let adminInitialTab = $state('general');
 
@@ -171,8 +196,16 @@
     bootstrap?.preferences?.palette || bootstrap?.app_defaults?.default_palette || defaultPalette || 'primer'
   );
 
+  let canManageOQRS = $derived(
+    Boolean(
+      activeLogbook &&
+        (isDemoMode || activeLogbook.role === 'officer' || activeLogbook.role === 'editor')
+    )
+  );
+
   function isNavGroupActive(groupId) {
     if (groupId === 'logbook') return currentRoute === 'logbook';
+    if (groupId === 'oqrs') return currentRoute === 'oqrs-manage';
     if (groupId === 'qso') return currentRoute === 'log-qso' || (currentRoute === 'import-export' && importInitialTab === 'simplefle');
     if (groupId === 'analytics') return currentRoute === 'statistics' || currentRoute === 'maps';
     if (groupId === 'awards') return currentRoute === 'awards';
@@ -226,7 +259,11 @@
 
   $effect(() => {
     function handlePopState() {
-      currentRoute = routeFromPath(window.location.pathname);
+      const nextPublic = parsePublicOQRSPath(window.location.pathname);
+      publicOQRS = nextPublic;
+      if (!nextPublic) {
+        currentRoute = routeFromPath(window.location.pathname);
+      }
       openMenu = '';
       mobileNavOpen = false;
     }
@@ -255,9 +292,42 @@
     };
   });
 
+  let sessionBooted = false;
   $effect(() => {
-    bootstrapSession();
+    if (!publicOQRS && !sessionBooted) {
+      sessionBooted = true;
+      bootstrapSession();
+    }
   });
+
+  $effect(() => {
+    if (authStatus !== 'authenticated' || !canManageOQRS || !activeLogbook?.id) {
+      oqrsOpenCount = 0;
+      return;
+    }
+    const lbId = String(activeLogbook.id);
+    let cancelled = false;
+    api
+      .get(`/logbooks/${encodeURIComponent(lbId)}/oqrs/requests`, { query: { limit: 1 } })
+      .then((res) => {
+        if (cancelled) return;
+        oqrsOpenCount = (Number(res?.counts?.open) || 0) + (Number(res?.counts?.nil) || 0);
+      })
+      .catch(() => {
+        if (!cancelled) oqrsOpenCount = 0;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function handlePublicOQRSSignIn() {
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    currentRoute = 'dashboard';
+    publicOQRS = null;
+  }
 
   function normalizeLogbookEntry(entry) {
     if (!entry || typeof entry !== 'object') return null;
@@ -291,6 +361,7 @@
 
   function applyMe(data) {
     if (!data || typeof data !== 'object') return;
+    isDemoMode = false;
     const rawLogbooks = Array.isArray(data.logbooks) ? data.logbooks : [];
     const normalizedLogbooks = rawLogbooks.map(normalizeLogbookEntry).filter(Boolean);
     const allLocations = normalizedLogbooks.flatMap((lb) => lb.locations || []);
@@ -329,6 +400,7 @@
 
   function applyDemoBootstrap(data) {
     if (!data || typeof data !== 'object') return;
+    isDemoMode = true;
     const rawLogbooks = Array.isArray(data.logbooks) ? data.logbooks : [];
     const normalizedLogbooks = rawLogbooks.map(normalizeLogbookEntry).filter(Boolean);
     const allLocations = Array.isArray(data.station_locations)
@@ -590,7 +662,9 @@
 
   <ProxyWarningBanner visible={proxyWarning.detected} docsUrl={proxyWarning.docsUrl} />
 
-  {#if authStatus === 'checking'}
+  {#if publicOQRS}
+    <PublicOQRS initialStation={publicOQRS.station} onSignIn={handlePublicOQRSSignIn} />
+  {:else if authStatus === 'checking'}
     <main id="main-content" class="max-w-[560px] mx-auto w-full px-4 py-12 flex-1 flex flex-col justify-center">
       <StateBox
         state="loading"
@@ -1138,6 +1212,26 @@
               {/if}
             </div>
 
+            {#if canManageOQRS}
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('oqrs')
+                  ? 'bg-confirmed-bg text-confirmed font-semibold'
+                  : 'bg-transparent text-ink hover:bg-subtle'}"
+                onclick={() => navigateToRoute('oqrs-manage')}
+              >
+                <span>OQRS</span>
+                {#if oqrsOpenCount > 0}
+                  <span
+                    class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] mono font-semibold tabular-nums bg-worked-bg text-worked border border-worked/30"
+                    title={`${oqrsOpenCount} open or Not in log OQRS request(s)`}
+                  >
+                    {oqrsOpenCount}
+                  </span>
+                {/if}
+              </button>
+            {/if}
+
             {#if currentUser?.is_admin}
               <button
                 type="button"
@@ -1400,6 +1494,16 @@
               <div class="px-2 text-xs font-semibold text-muted">Logbook</div>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}>Logbook overview</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'confirmed' })}>QSL cards</button>
+              {#if canManageOQRS}
+                <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer inline-flex items-center justify-between gap-2" onclick={() => navigateToRoute('oqrs-manage')}>
+                  <span>OQRS</span>
+                  {#if oqrsOpenCount > 0}
+                    <span class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] mono font-semibold tabular-nums bg-worked-bg text-worked border border-worked/30">
+                      {oqrsOpenCount}
+                    </span>
+                  {/if}
+                </button>
+              {/if}
             </div>
 
             <div class="flex flex-col gap-1">
@@ -1482,6 +1586,13 @@
           initialSearch={logbookInitialSearch}
           initialQslFilter={logbookInitialQslFilter}
           navigationNonce={navNonce}
+        />
+      {:else if currentRoute === 'oqrs-manage'}
+        <OQRS
+          logbook={activeLogbook}
+          onCountChange={(nextCount) => {
+            oqrsOpenCount = Number(nextCount) || 0;
+          }}
         />
       {:else if currentRoute === 'maps'}
         <Maps

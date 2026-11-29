@@ -50,13 +50,18 @@ type apiKeyResponse struct {
 }
 
 type logbookRequest struct {
-	Name            string `json:"name"`
-	Callsign        string `json:"callsign"`
-	IsClub          bool   `json:"is_club"`
-	Description     string `json:"description"`
-	OQRSEnabled     *bool  `json:"oqrs_enabled"`
-	OQRSNote        *string `json:"oqrs_note"`
-	OQRSNotifyEmail *bool  `json:"oqrs_notify_email"`
+	Name                string  `json:"name"`
+	Callsign            string  `json:"callsign"`
+	IsClub              bool    `json:"is_club"`
+	Description         string  `json:"description"`
+	OQRSEnabled         *bool   `json:"oqrs_enabled"`
+	OQRSNote            *string `json:"oqrs_note"`
+	OQRSNotifyEmail     *bool   `json:"oqrs_notify_email"`
+	OQRSAllowBureau     *bool   `json:"oqrs_allow_bureau"`
+	OQRSAllowDirect     *bool   `json:"oqrs_allow_direct"`
+	OQRSAllowElectronic *bool   `json:"oqrs_allow_electronic"`
+	OQRSAutoMatch       *bool   `json:"oqrs_auto_match"`
+	OQRSAutoMatchDirect *bool   `json:"oqrs_auto_match_direct"`
 }
 
 type logbookWithRole struct {
@@ -756,6 +761,33 @@ func (s *server) handleListLogbooks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func applyLogbookOQRSFields(lb *model.Logbook, req logbookRequest) {
+	if req.OQRSEnabled != nil {
+		lb.OQRSEnabled = *req.OQRSEnabled
+	}
+	if req.OQRSNote != nil {
+		lb.OQRSNote = strings.TrimSpace(*req.OQRSNote)
+	}
+	if req.OQRSNotifyEmail != nil {
+		lb.OQRSNotifyEmail = *req.OQRSNotifyEmail
+	}
+	if req.OQRSAllowBureau != nil {
+		lb.OQRSAllowBureau = *req.OQRSAllowBureau
+	}
+	if req.OQRSAllowDirect != nil {
+		lb.OQRSAllowDirect = *req.OQRSAllowDirect
+	}
+	if req.OQRSAllowElectronic != nil {
+		lb.OQRSAllowElectronic = *req.OQRSAllowElectronic
+	}
+	if req.OQRSAutoMatch != nil {
+		lb.OQRSAutoMatch = *req.OQRSAutoMatch
+	}
+	if req.OQRSAutoMatchDirect != nil {
+		lb.OQRSAutoMatchDirect = *req.OQRSAutoMatchDirect
+	}
+}
+
 func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 	if !s.requireDB(w) {
 		return
@@ -804,15 +836,22 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	lb := model.Logbook{
-		ID:          logbookID,
-		Name:        name,
-		Callsign:    callsign,
-		IsClub:      req.IsClub,
-		Description: strings.TrimSpace(req.Description),
-		CreatedBy:   userID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:                  logbookID,
+		Name:                name,
+		Callsign:            callsign,
+		IsClub:              req.IsClub,
+		Description:         strings.TrimSpace(req.Description),
+		OQRSNotifyEmail:     true,
+		OQRSAllowBureau:     true,
+		OQRSAllowDirect:     true,
+		OQRSAllowElectronic: false,
+		OQRSAutoMatch:       true,
+		OQRSAutoMatchDirect: true,
+		CreatedBy:           userID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
+	applyLogbookOQRSFields(&lb, req)
 	loc := model.StationLocation{
 		ID:              locID,
 		LogbookID:       lb.ID,
@@ -824,7 +863,7 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&lb).Error; err != nil {
+		if err := tx.Select("*").Create(&lb).Error; err != nil {
 			return err
 		}
 		member := model.LogbookMember{
@@ -861,30 +900,23 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		oqrsEnabled := false
-		if req.OQRSEnabled != nil {
-			oqrsEnabled = *req.OQRSEnabled
+		demoLB := model.Logbook{
+			ID:                  logbookID,
+			Name:                req.Name,
+			Callsign:            req.Callsign,
+			IsClub:              req.IsClub,
+			Description:         strings.TrimSpace(req.Description),
+			OQRSNotifyEmail:     true,
+			OQRSAllowBureau:     true,
+			OQRSAllowDirect:     true,
+			OQRSAllowElectronic: false,
+			OQRSAutoMatch:       true,
+			OQRSAutoMatchDirect: true,
+			UpdatedAt:           time.Now().UTC(),
 		}
-		oqrsNotify := true
-		if req.OQRSNotifyEmail != nil {
-			oqrsNotify = *req.OQRSNotifyEmail
-		}
-		oqrsNote := ""
-		if req.OQRSNote != nil {
-			oqrsNote = strings.TrimSpace(*req.OQRSNote)
-		}
+		applyLogbookOQRSFields(&demoLB, req)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"logbook": model.Logbook{
-				ID:              logbookID,
-				Name:            req.Name,
-				Callsign:        req.Callsign,
-				IsClub:          req.IsClub,
-				Description:     strings.TrimSpace(req.Description),
-				OQRSEnabled:     oqrsEnabled,
-				OQRSNote:        oqrsNote,
-				OQRSNotifyEmail: oqrsNotify,
-				UpdatedAt:       time.Now().UTC(),
-			},
+			"logbook": demoLB,
 		})
 		return
 	}
@@ -917,15 +949,7 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 	}
 	lb.IsClub = req.IsClub
 	lb.Description = strings.TrimSpace(req.Description)
-	if req.OQRSEnabled != nil {
-		lb.OQRSEnabled = *req.OQRSEnabled
-	}
-	if req.OQRSNote != nil {
-		lb.OQRSNote = strings.TrimSpace(*req.OQRSNote)
-	}
-	if req.OQRSNotifyEmail != nil {
-		lb.OQRSNotifyEmail = *req.OQRSNotifyEmail
-	}
+	applyLogbookOQRSFields(&lb, req)
 	lb.UpdatedAt = time.Now().UTC()
 
 	if err := s.deps.DB.WithContext(r.Context()).Save(&lb).Error; err != nil {

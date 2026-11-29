@@ -75,6 +75,7 @@
     enable_club_stations: true,
     enable_eqsl_massdownload: false,
     enable_version_check: true,
+    enable_oqrs: true,
     default_palette: 'primer',
     show_dashboard_map: true,
     enable_public_maps: false,
@@ -530,6 +531,10 @@
             <label class="flex items-center gap-2 text-sm">
               <input type="checkbox" bind:checked={settings.enable_version_check} />
               <span>Check for newer Signal Book releases</span>
+            </label>
+            <label class="flex items-center gap-2 text-sm">
+              <input type="checkbox" bind:checked={settings.enable_oqrs} />
+              <span>Enable public OQRS</span>
             </label>
           </div>
         </div>

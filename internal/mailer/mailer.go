@@ -54,6 +54,16 @@ func (s *Service) baseURL() string {
 // Send delivers a single plain-text email. If force is false and email is disabled,
 // Send returns nil silently.
 func (s *Service) Send(ctx context.Context, to, subject, body string, force bool) error {
+	return s.send(ctx, to, "", subject, body, force)
+}
+
+// SendWithReplyTo delivers a single plain-text email with an optional Reply-To header.
+// If force is false and email is disabled, SendWithReplyTo returns nil silently.
+func (s *Service) SendWithReplyTo(ctx context.Context, to, replyTo, subject, body string, force bool) error {
+	return s.send(ctx, to, replyTo, subject, body, force)
+}
+
+func (s *Service) send(ctx context.Context, to, replyTo, subject, body string, force bool) error {
 	if s == nil || s.settings == nil {
 		if force {
 			return errors.New("mailer: settings service is not available")
@@ -143,7 +153,7 @@ func (s *Service) Send(ctx context.Context, to, subject, body string, force bool
 		return fmt.Errorf("mailer: DATA: %w", err)
 	}
 
-	msg := buildMessage(fromName, fromAddr, to, subject, body)
+	msg := buildMessage(fromName, fromAddr, to, replyTo, subject, body)
 	if _, err := w.Write([]byte(msg)); err != nil {
 		_ = w.Close()
 		return fmt.Errorf("mailer: write body: %w", err)
@@ -157,7 +167,7 @@ func (s *Service) Send(ctx context.Context, to, subject, body string, force bool
 	return nil
 }
 
-func buildMessage(fromName, fromAddr, to, subject, body string) string {
+func buildMessage(fromName, fromAddr, to, replyTo, subject, body string) string {
 	cleanHeader := func(s string) string {
 		return strings.NewReplacer("\r", "", "\n", "").Replace(s)
 	}
@@ -170,6 +180,11 @@ func buildMessage(fromName, fromAddr, to, subject, body string) string {
 	b.WriteString("To: ")
 	b.WriteString(cleanHeader(to))
 	b.WriteString("\r\n")
+	if rt := strings.TrimSpace(cleanHeader(replyTo)); rt != "" {
+		b.WriteString("Reply-To: ")
+		b.WriteString(rt)
+		b.WriteString("\r\n")
+	}
 	b.WriteString("Subject: ")
 	b.WriteString(cleanHeader(subject))
 	b.WriteString("\r\n")
@@ -204,7 +219,11 @@ func (s *Service) adminEmails(ctx context.Context) []string {
 }
 
 func (s *Service) sendBestEffort(ctx context.Context, to, subject, body string) {
-	if err := s.Send(ctx, to, subject, body, false); err != nil {
+	s.sendBestEffortWithReplyTo(ctx, to, "", subject, body)
+}
+
+func (s *Service) sendBestEffortWithReplyTo(ctx context.Context, to, replyTo, subject, body string) {
+	if err := s.SendWithReplyTo(ctx, to, replyTo, subject, body, false); err != nil {
 		s.logger.WarnContext(ctx, "failed to send notification email", "to", to, "subject", subject, "error", err)
 	}
 }
@@ -327,11 +346,107 @@ func (s *Service) SendContestReminder(ctx context.Context, user model.User, line
 	s.sendBestEffort(ctx, user.Email, "[Signal Book] Upcoming contest reminder", body)
 }
 
-// SendOQRSNotification notifies a logbook's operator(s) about a new OQRS QSL request.
-func (s *Service) SendOQRSNotification(ctx context.Context, to, logbookCall, requesterCall, band, mode, note string) {
-	body := fmt.Sprintf(
-		"New OQRS request for logbook %s.\n\nRequester: %s\nBand/Mode: %s %s\nNote: %s\n",
-		logbookCall, requesterCall, band, mode, note,
+// OQRSNotificationQSO summarizes a single QSO row in an OQRS notification email.
+type OQRSNotificationQSO struct {
+	Date string
+	Time string
+	Band string
+	Mode string
+}
+
+// OQRSNotification carries the structured fields for an OQRS officer alert email.
+type OQRSNotification struct {
+	LogbookName       string
+	StationCallsign   string
+	RequesterCallsign string
+	RequesterEmail    string
+	Route             string
+	IsNIL             bool
+	IsRerequest       bool
+	RerequestReason   string
+	MailingAddress    string
+	Note              string
+	QSOs              []OQRSNotificationQSO
+}
+
+func oqrsDeliveryLabel(route string, isNIL bool) string {
+	if isNIL {
+		return "Not in log"
+	}
+	switch strings.ToUpper(strings.TrimSpace(route)) {
+	case model.OQRSRouteBureau:
+		return "Bureau"
+	case model.OQRSRouteDirect:
+		return "Direct"
+	case model.OQRSRouteElectronic:
+		return "Electronic (LoTW/eQSL)"
+	default:
+		if r := strings.TrimSpace(route); r != "" {
+			return r
+		}
+		return "Not specified"
+	}
+}
+
+// SendOQRSNotification notifies a logbook's officer(s) about a new OQRS QSL or Not-in-Log request.
+func (s *Service) SendOQRSNotification(ctx context.Context, to string, n OQRSNotification) {
+	subjectParts := []string{"[Signal Book]"}
+	if n.IsNIL {
+		subjectParts = append(subjectParts, "[Not in Log]")
+	}
+	if n.IsRerequest {
+		subjectParts = append(subjectParts, "[Re-request]")
+	}
+	subject := fmt.Sprintf(
+		"%s New OQRS request for %s from %s",
+		strings.Join(subjectParts, " "),
+		n.StationCallsign,
+		n.RequesterCallsign,
 	)
-	s.sendBestEffort(ctx, to, fmt.Sprintf("[Signal Book] New OQRS request for %s from %s", logbookCall, requesterCall), body)
+
+	var b strings.Builder
+	switch {
+	case n.IsNIL:
+		b.WriteString("A new Not-in-Log OQRS report was submitted.\n\n")
+	case n.IsRerequest:
+		b.WriteString("A QSL re-request was submitted via OQRS.\n\n")
+	default:
+		b.WriteString("A new OQRS QSL request was submitted.\n\n")
+	}
+
+	if name := strings.TrimSpace(n.LogbookName); name != "" {
+		fmt.Fprintf(&b, "Logbook: %s\n", name)
+	}
+	fmt.Fprintf(&b, "Station callsign: %s\n", n.StationCallsign)
+	fmt.Fprintf(&b, "Requester callsign: %s\n", n.RequesterCallsign)
+	if email := strings.TrimSpace(n.RequesterEmail); email != "" {
+		fmt.Fprintf(&b, "Requester email: %s\n", email)
+	}
+	fmt.Fprintf(&b, "Delivery method: %s\n", oqrsDeliveryLabel(n.Route, n.IsNIL))
+
+	if n.IsRerequest {
+		b.WriteString("\nWARNING: A QSL card was previously marked sent for one or more of these QSOs.\n")
+		if reason := strings.TrimSpace(n.RerequestReason); reason != "" {
+			fmt.Fprintf(&b, "Re-request reason: %s\n", reason)
+		}
+	}
+
+	if len(n.QSOs) > 0 {
+		b.WriteString("\nQSOs:\n")
+		for _, q := range n.QSOs {
+			fmt.Fprintf(&b, "- %s %s UTC — %s %s\n", q.Date, q.Time, q.Band, q.Mode)
+		}
+	}
+
+	if strings.EqualFold(strings.TrimSpace(n.Route), model.OQRSRouteDirect) {
+		if addr := strings.TrimSpace(n.MailingAddress); addr != "" {
+			fmt.Fprintf(&b, "\nMailing address:\n%s\n", addr)
+		}
+	}
+
+	if note := strings.TrimSpace(n.Note); note != "" {
+		fmt.Fprintf(&b, "\nNote:\n%s\n", note)
+	}
+
+	s.sendBestEffortWithReplyTo(ctx, to, n.RequesterEmail, subject, b.String())
 }

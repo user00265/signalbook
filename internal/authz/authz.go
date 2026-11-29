@@ -24,6 +24,7 @@ const (
 	ActionManageMembers     = "manage_members"
 	ActionManageLogbook     = "manage_logbook"
 	ActionManageCredentials = "manage_credentials"
+	ActionManageOQRS        = "manage_oqrs"
 )
 
 var rolePermissions = map[string]map[string]bool{
@@ -39,6 +40,7 @@ var rolePermissions = map[string]map[string]bool{
 		ActionManageMembers:     true,
 		ActionManageLogbook:     true,
 		ActionManageCredentials: true,
+		ActionManageOQRS:        true,
 	},
 	RoleEditor: {
 		ActionViewLogbook:     true,
@@ -49,6 +51,7 @@ var rolePermissions = map[string]map[string]bool{
 		ActionImportADIF:      true,
 		ActionExportADIF:      true,
 		ActionManageLocations: true,
+		ActionManageOQRS:      true,
 	},
 	RoleOperator: {
 		ActionViewLogbook: true,

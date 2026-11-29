@@ -28,6 +28,7 @@ var qslLabelCSVHeader = []string{
 	"rst_rcvd",
 	"grid",
 	"qsl_sent",
+	"qsl_sent_via",
 	"qsl_rcvd",
 	"qsl_msg",
 	"my_grid",
@@ -80,6 +81,7 @@ func ExportQSLLabelsCSV(
 			q.RSTRcvd,
 			q.Grid,
 			q.QSLSent,
+			q.QSLSentVia,
 			q.QSLRcvd,
 			q.QSLMsgSent,
 			q.MyGridsquare,
@@ -267,9 +269,29 @@ func renderPDFLabel(buf *bytes.Buffer, q model.QSO, x, y, w, h float64) {
 	fmt.Fprintf(buf, "BT /F1 8 Tf %.2f %.2f Td (%s) Tj ET\n", x+w-46, top+1, pdfEscape(qslTag))
 	fmt.Fprintf(buf, "BT /F2 7.5 Tf %.2f %.2f Td (%s) Tj ET\n", tx, top-12, pdfEscape(truncateASCII(confirm, 34)))
 	fmt.Fprintf(buf, "BT /F3 8 Tf %.2f %.2f Td (%s) Tj ET\n", tx, top-25, pdfEscape(dateLine))
+	if via := qslViaLabel(q.QSLSentVia); via != "" {
+		fmt.Fprintf(buf, "BT /F2 7.5 Tf %.2f %.2f Td (%s) Tj ET\n", x+w-56, top-25, pdfEscape(truncateASCII("Via: "+via, 14)))
+	}
 	fmt.Fprintf(buf, "BT /F3 8 Tf %.2f %.2f Td (%s) Tj ET\n", tx, top-37, pdfEscape(truncateASCII(bandLine, 30)))
 	fmt.Fprintf(buf, "BT /F3 8 Tf %.2f %.2f Td (%s) Tj ET\n", tx, top-49, pdfEscape(truncateASCII(rstLine, 30)))
 	fmt.Fprintf(buf, "BT /F2 7 Tf %.2f %.2f Td (%s) Tj ET\n", tx, top-62, pdfEscape(truncateASCII(footer, 38)))
+}
+
+func qslViaLabel(via string) string {
+	switch strings.ToUpper(strings.TrimSpace(via)) {
+	case "":
+		return ""
+	case "B":
+		return "Bureau"
+	case "D":
+		return "Direct"
+	case "E":
+		return "Electronic"
+	case "M":
+		return "Manager"
+	default:
+		return strings.ToUpper(strings.TrimSpace(via))
+	}
 }
 
 func writePDFDocument(w io.Writer, pageStreams [][]byte, widthPt, heightPt float64) error {

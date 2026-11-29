@@ -30,7 +30,7 @@ func Modes() []ModeEntry {
 	return out
 }
 
-// ADIF QSL_SENT and QSL_RCVD status codes.
+// ADIF QSL_SENT, QSL_RCVD, and QSL_SENT_VIA status codes.
 const (
 	QSLSentNo        = "N"
 	QSLSentYes       = "Y"
@@ -42,6 +42,11 @@ const (
 	QSLRcvdYes       = "Y"
 	QSLRcvdRequested = "R"
 	QSLRcvdIgnore    = "I"
+
+	QSLViaBureau     = "B"
+	QSLViaDirect     = "D"
+	QSLViaElectronic = "E"
+	QSLViaManager    = "M"
 )
 
 // ErrInvalidRST reports a signal report that does not match the mode family.
@@ -565,6 +570,16 @@ func ValidQSLSent(code string) bool {
 func ValidQSLRcvd(code string) bool {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
 	case QSLRcvdNo, QSLRcvdYes, QSLRcvdRequested, QSLRcvdIgnore:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidQSLSentVia reports whether code is a valid ADIF QSL_SENT_VIA value (B, D, E, M).
+func ValidQSLSentVia(code string) bool {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case QSLViaBureau, QSLViaDirect, QSLViaElectronic, QSLViaManager:
 		return true
 	default:
 		return false

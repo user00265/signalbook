@@ -49,6 +49,7 @@ type AppSettings struct {
 	EnableClubStations     bool `json:"enable_club_stations"`
 	EnableEQSLMassDownload bool `json:"enable_eqsl_massdownload"`
 	EnableVersionCheck     bool `json:"enable_version_check"`
+	EnableOQRS             bool `json:"enable_oqrs"`
 
 	// Appearance
 	DefaultPalette   string `json:"default_palette"`
@@ -95,6 +96,7 @@ func Defaults() AppSettings {
 		EnableClubStations:     true,
 		EnableEQSLMassDownload: false,
 		EnableVersionCheck:     true,
+		EnableOQRS:             true,
 		DefaultPalette:         "primer",
 		ShowDashboardMap:       true,
 		EnablePublicMaps:       false,
@@ -189,6 +191,7 @@ func (s *Service) Load(ctx context.Context) (AppSettings, error) {
 	applyBool(kv, "enable_club_stations", &cfg.EnableClubStations)
 	applyBool(kv, "enable_eqsl_massdownload", &cfg.EnableEQSLMassDownload)
 	applyBool(kv, "enable_version_check", &cfg.EnableVersionCheck)
+	applyBool(kv, "enable_oqrs", &cfg.EnableOQRS)
 
 	applyString(kv, "default_palette", &cfg.DefaultPalette)
 	applyBool(kv, "show_dashboard_map", &cfg.ShowDashboardMap)
@@ -349,6 +352,7 @@ func (s *Service) Save(ctx context.Context, cfg AppSettings) (AppSettings, error
 		"enable_club_stations":     strconv.FormatBool(cfg.EnableClubStations),
 		"enable_eqsl_massdownload": strconv.FormatBool(cfg.EnableEQSLMassDownload),
 		"enable_version_check":     strconv.FormatBool(cfg.EnableVersionCheck),
+		"enable_oqrs":              strconv.FormatBool(cfg.EnableOQRS),
 		"default_palette":          cfg.DefaultPalette,
 		"show_dashboard_map":       strconv.FormatBool(cfg.ShowDashboardMap),
 		"enable_public_maps":       strconv.FormatBool(cfg.EnablePublicMaps),

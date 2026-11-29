@@ -73,17 +73,22 @@ func (APIKey) TableName() string {
 
 // Logbook represents a personal or club station logbook tied to a callsign.
 type Logbook struct {
-	ID              string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Name            string    `gorm:"type:varchar(128);not null" json:"name"`
-	Callsign        string    `gorm:"type:varchar(32);not null;index" json:"callsign"`
-	IsClub          bool      `gorm:"not null;default:false" json:"is_club"`
-	Description     string    `gorm:"type:text" json:"description"`
-	OQRSEnabled     bool      `gorm:"not null;default:false" json:"oqrs_enabled"`
-	OQRSNote        string    `gorm:"type:text" json:"oqrs_note"`
-	OQRSNotifyEmail bool      `gorm:"not null;default:true" json:"oqrs_notify_email"`
-	CreatedBy       string    `gorm:"type:char(36);not null;index" json:"created_by"`
-	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
+	ID                  string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Name                string    `gorm:"type:varchar(128);not null" json:"name"`
+	Callsign            string    `gorm:"type:varchar(32);not null;index" json:"callsign"`
+	IsClub              bool      `gorm:"not null;default:false" json:"is_club"`
+	Description         string    `gorm:"type:text" json:"description"`
+	OQRSEnabled         bool      `gorm:"not null;default:false" json:"oqrs_enabled"`
+	OQRSNote            string    `gorm:"type:text" json:"oqrs_note"`
+	OQRSNotifyEmail     bool      `gorm:"not null;default:true" json:"oqrs_notify_email"`
+	OQRSAllowBureau     bool      `gorm:"column:oqrs_allow_bureau;not null;default:true" json:"oqrs_allow_bureau"`
+	OQRSAllowDirect     bool      `gorm:"column:oqrs_allow_direct;not null;default:true" json:"oqrs_allow_direct"`
+	OQRSAllowElectronic bool      `gorm:"column:oqrs_allow_electronic;not null;default:false" json:"oqrs_allow_electronic"`
+	OQRSAutoMatch       bool      `gorm:"column:oqrs_auto_match;not null;default:true" json:"oqrs_auto_match"`
+	OQRSAutoMatchDirect bool      `gorm:"column:oqrs_auto_match_direct;not null;default:true" json:"oqrs_auto_match_direct"`
+	CreatedBy           string    `gorm:"type:char(36);not null;index" json:"created_by"`
+	CreatedAt           time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt           time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for Logbook.
@@ -184,6 +189,7 @@ type QSO struct {
 	MyPOTARef           string     `gorm:"type:varchar(64)" json:"my_pota_ref"`
 	MyWWFFRef           string     `gorm:"type:varchar(32)" json:"my_wwff_ref"`
 	QSLSent             string     `gorm:"type:varchar(4);not null;default:'N'" json:"qsl_sent"`
+	QSLSentVia          string     `gorm:"column:qsl_sent_via;type:varchar(4);not null;default:''" json:"qsl_sent_via"`
 	QSLRcvd             string     `gorm:"type:varchar(4);not null;default:'N'" json:"qsl_rcvd"`
 	QSLSentDate         *time.Time `gorm:"" json:"qsl_sent_date"`
 	QSLRcvdDate         *time.Time `gorm:"" json:"qsl_rcvd_date"`

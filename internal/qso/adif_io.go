@@ -300,6 +300,12 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.MyWWFFRef = val
 		case "QSL_SENT":
 			q.QSLSent = val
+		case "QSL_SENT_VIA":
+			via := strings.ToUpper(strings.TrimSpace(val))
+			if len(via) > 4 {
+				via = via[:4]
+			}
+			q.QSLSentVia = via
 		case "QSL_RCVD":
 			q.QSLRcvd = val
 		case "QSLSDATE":
@@ -497,6 +503,7 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 	setStr("MY_WWFF_REF", q.MyWWFFRef)
 
 	setStr("QSL_SENT", q.QSLSent)
+	setStr("QSL_SENT_VIA", q.QSLSentVia)
 	setStr("QSL_RCVD", q.QSLRcvd)
 	setDate("QSLSDATE", q.QSLSentDate)
 	setDate("QSLRDATE", q.QSLRcvdDate)

@@ -455,6 +455,11 @@ func normalizeQSLStatuses(q *model.QSO) error {
 		}
 		*f.val = v
 	}
+
+	q.QSLSentVia = strings.ToUpper(strings.TrimSpace(q.QSLSentVia))
+	if q.QSLSentVia != "" && !radio.ValidQSLSentVia(q.QSLSentVia) {
+		return fmt.Errorf("%w: invalid qsl_sent_via %q", ErrInvalidInput, q.QSLSentVia)
+	}
 	return nil
 }
 
@@ -592,6 +597,7 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 	mergeStr(&dst.MyWWFFRef, incoming.MyWWFFRef)
 
 	mergeQSL(&dst.QSLSent, incoming.QSLSent)
+	mergeStr(&dst.QSLSentVia, incoming.QSLSentVia)
 	mergeQSL(&dst.QSLRcvd, incoming.QSLRcvd)
 	mergeTimePtr(&dst.QSLSentDate, incoming.QSLSentDate)
 	mergeTimePtr(&dst.QSLRcvdDate, incoming.QSLRcvdDate)
@@ -747,6 +753,7 @@ func applyPatch(dst *model.QSO, patch *model.QSO) {
 	if patch.QSLSent != "" {
 		dst.QSLSent = patch.QSLSent
 	}
+	dst.QSLSentVia = patch.QSLSentVia
 	if patch.QSLRcvd != "" {
 		dst.QSLRcvd = patch.QSLRcvd
 	}
