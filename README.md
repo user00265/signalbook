@@ -1,5 +1,8 @@
 # Signal Book
 
+> [!WARNING]
+> Signal Book is in early development and is not ready for normal use yet. Things will change and break as work continues. If you want to follow along, please star or watch this repository for updates.
+
 Signal Book is a multi-user amateur radio QSO logging application written in Go with a Svelte 5 web interface.
 
 One binary runs in two roles:
