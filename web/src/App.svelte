@@ -1,5 +1,5 @@
 <script>
-  import { api, ApiError, subscribeProxyWarning } from './lib/api.js';
+  import { api, ApiError, subscribeProxyWarning, subscribeUnauthorized } from './lib/api.js';
   import ProxyWarningBanner from './lib/components/ProxyWarningBanner.svelte';
   import StateBox from './lib/components/StateBox.svelte';
   import TabBar from './lib/components/TabBar.svelte';
@@ -179,6 +179,24 @@
   $effect(() => {
     const unsubscribe = subscribeProxyWarning((next) => {
       proxyWarning = next;
+    });
+    return unsubscribe;
+  });
+
+  $effect(() => {
+    const unsubscribe = subscribeUnauthorized((message) => {
+      if (authStatus !== 'authenticated') return;
+      authStatus = 'unauthenticated';
+      authTab = 'login';
+      currentUser = null;
+      bootstrap = null;
+      logbooks = [];
+      stationLocations = [];
+      activeLogbookId = '';
+      openMenu = '';
+      mobileNavOpen = false;
+      authError = '';
+      authNotice = message || 'Your session has expired. Sign in again to continue.';
     });
     return unsubscribe;
   });

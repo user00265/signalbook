@@ -2,10 +2,33 @@ const UNTRUSTED_PROXY_HEADER = 'x-signalbook-untrusted-proxy';
 const DEFAULT_PROXY_DOCS_URL = 'documentation/reverse-proxy.md';
 
 const proxyListeners = new Set();
+const unauthorizedListeners = new Set();
 let proxyWarningState = {
   detected: false,
   docsUrl: DEFAULT_PROXY_DOCS_URL
 };
+
+function isAuthLifecyclePath(url) {
+  return (
+    url.startsWith('/api/auth/login') ||
+    url.startsWith('/api/auth/setup') ||
+    url.startsWith('/api/auth/logout') ||
+    url.startsWith('/api/auth/status')
+  );
+}
+
+function notifyUnauthorized(message) {
+  for (const listener of unauthorizedListeners) {
+    listener(message);
+  }
+}
+
+export function subscribeUnauthorized(listener) {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
 
 function notifyProxyWarning(detected, docsUrl = DEFAULT_PROXY_DOCS_URL) {
   if (!detected && !proxyWarningState.detected) {
@@ -150,6 +173,9 @@ export async function apiRequest(path, options = {}) {
         ? data.error.trim()
         : '';
     const message = serverMessage || defaultErrorMessage(response.status);
+    if (response.status === 401 && !isAuthLifecyclePath(url)) {
+      notifyUnauthorized(message);
+    }
     throw new ApiError(message, {
       status: response.status,
       code: data && typeof data === 'object' && typeof data.code === 'string' ? data.code : '',
