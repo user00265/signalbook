@@ -18,7 +18,6 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/blobstore"
-	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -75,6 +74,16 @@ func IsSupportedProvider(p string) bool {
 	switch strings.ToLower(strings.TrimSpace(p)) {
 	case ProviderQRZ, ProviderClubLog, ProviderEQSL, ProviderHRDLog,
 		ProviderHamQTH, ProviderDxQSO, ProviderPOTACAT, ProviderDCL, ProviderWebADIF:
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsDownload reports whether p supports confirmation downloads.
+func SupportsDownload(p string) bool {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case ProviderQRZ, ProviderEQSL:
 		return true
 	default:
 		return false
@@ -184,10 +193,6 @@ func (s *Service) Download(ctx context.Context, logbookID, provider string) (Syn
 	default:
 		return SyncReport{Provider: p, Direction: "download"}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
 	}
-}
-
-func (s *Service) effectiveClubLogAPIKey() string {
-	return buildkeys.Resolve(s.clubLogAPIKey, buildkeys.ClubLogAPIKey)
 }
 
 func (s *Service) userAgent() string {

@@ -428,7 +428,7 @@ func (s *S3Store) signRequest(req *http.Request, canonicalURI, canonicalQuery, p
 		}
 		cleaned := make([]string, len(vals))
 		for i, v := range vals {
-			cleaned[i] = collapseSpaces(v)
+			cleaned[i] = strings.Join(strings.Fields(v), " ")
 		}
 		headers[lk] = strings.Join(cleaned, ",")
 	}
@@ -547,11 +547,6 @@ func canonicalQueryString(q url.Values) string {
 		b.WriteString(p.v)
 	}
 	return b.String()
-}
-
-func collapseSpaces(s string) string {
-	fields := strings.Fields(s)
-	return strings.Join(fields, " ")
 }
 
 func metaFromS3Headers(ns Namespace, key string, h http.Header, contentLength int64) ObjectMeta {

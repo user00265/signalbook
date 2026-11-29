@@ -16,6 +16,8 @@ doctor:
         .air.toml
         .pre-commit-config.yaml
         cmd/signalbook/main.go
+        documentation/embed.go
+        documentation/reverse-proxy.md
         internal/app/app.go
         internal/buildkeys/keys.go
         internal/webui/embed.go

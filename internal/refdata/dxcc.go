@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -73,7 +74,7 @@ func (s *Service) SyncDXCC(ctx context.Context) (string, error) {
 		err    error
 	)
 
-	if key := s.clubLogAPIKey(); key != "" {
+	if key := buildkeys.Resolve(s.cfg.ClubLogAPIKey, buildkeys.ClubLogAPIKey); key != "" {
 		clubLogURL := clubLogCTYBaseURL + url.QueryEscape(key)
 		raw, err = s.fetchBytes(ctx, clubLogURL)
 		if err == nil {

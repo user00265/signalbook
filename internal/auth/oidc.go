@@ -188,9 +188,6 @@ type oidcTokenResponse struct {
 
 // Exchange swaps an authorization code for tokens and verifies the returned ID token against provider JWKS.
 func (c *OIDCClient) Exchange(ctx context.Context, code, codeVerifier, expectedNonce string) (OIDCTokenResult, error) {
-	if c.httpClient == nil {
-		return OIDCTokenResult{}, errors.New("auth: oidc http client is required")
-	}
 	disc, err := c.Discovery(ctx)
 	if err != nil {
 		return OIDCTokenResult{}, err
@@ -208,30 +205,9 @@ func (c *OIDCClient) Exchange(ctx context.Context, code, codeVerifier, expectedN
 		form.Set("code_verifier", codeVerifier)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, disc.TokenEndpoint, strings.NewReader(form.Encode()))
+	tokResp, err := c.postTokenForm(ctx, disc, form)
 	if err != nil {
-		return OIDCTokenResult{}, fmt.Errorf("auth: build token request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return OIDCTokenResult{}, fmt.Errorf("auth: exchange authorization code: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, oidcMaxResponseBytes))
-	if err != nil {
-		return OIDCTokenResult{}, fmt.Errorf("auth: read token response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return OIDCTokenResult{}, fmt.Errorf("auth: token endpoint returned status %d", resp.StatusCode)
-	}
-
-	var tokResp oidcTokenResponse
-	if err := json.Unmarshal(body, &tokResp); err != nil {
-		return OIDCTokenResult{}, fmt.Errorf("auth: decode token response: %w", err)
+		return OIDCTokenResult{}, err
 	}
 	if tokResp.IDToken == "" {
 		return OIDCTokenResult{}, errors.New("auth: token response missing id_token")
@@ -258,6 +234,91 @@ func (c *OIDCClient) Exchange(ctx context.Context, code, codeVerifier, expectedN
 		RefreshToken:      tokResp.RefreshToken,
 		ExpiresAt:         expiresAt,
 	}, nil
+}
+
+// Refresh exchanges a stored OIDC refresh token at the provider's token endpoint
+// and returns the refreshed token metadata and verified ID token claims (if returned).
+func (c *OIDCClient) Refresh(ctx context.Context, refreshToken string) (OIDCTokenResult, error) {
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return OIDCTokenResult{}, errors.New("auth: refresh token is required")
+	}
+
+	disc, err := c.Discovery(ctx)
+	if err != nil {
+		return OIDCTokenResult{}, err
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("client_id", c.opts.ClientID)
+	if c.opts.ClientSecret != "" {
+		form.Set("client_secret", c.opts.ClientSecret)
+	}
+
+	tokResp, err := c.postTokenForm(ctx, disc, form)
+	if err != nil {
+		return OIDCTokenResult{}, err
+	}
+
+	var result OIDCTokenResult
+	result.Issuer = disc.Issuer
+	result.RefreshToken = tokResp.RefreshToken
+
+	now := time.Now().UTC()
+	if tokResp.ExpiresIn > 0 {
+		result.ExpiresAt = now.Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+	}
+
+	if tokResp.IDToken != "" {
+		claims, err := c.verifyIDToken(ctx, disc, tokResp.IDToken, "")
+		if err != nil {
+			return OIDCTokenResult{}, err
+		}
+		result.Subject = claims.Sub
+		result.Issuer = claims.Iss
+		result.Email = claims.Email
+		result.PreferredUsername = claims.PreferredUsername
+		if result.ExpiresAt.IsZero() && claims.Exp > 0 {
+			result.ExpiresAt = time.Unix(claims.Exp, 0).UTC()
+		}
+	}
+
+	return result, nil
+}
+
+func (c *OIDCClient) postTokenForm(ctx context.Context, disc OIDCDiscovery, form url.Values) (oidcTokenResponse, error) {
+	if c.httpClient == nil {
+		return oidcTokenResponse{}, errors.New("auth: oidc http client is required")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, disc.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return oidcTokenResponse{}, fmt.Errorf("auth: build token request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return oidcTokenResponse{}, fmt.Errorf("auth: token request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, oidcMaxResponseBytes))
+	if err != nil {
+		return oidcTokenResponse{}, fmt.Errorf("auth: read token response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return oidcTokenResponse{}, fmt.Errorf("auth: token endpoint returned status %d", resp.StatusCode)
+	}
+
+	var tokResp oidcTokenResponse
+	if err := json.Unmarshal(body, &tokResp); err != nil {
+		return oidcTokenResponse{}, fmt.Errorf("auth: decode token response: %w", err)
+	}
+	return tokResp, nil
 }
 
 type jwtHeader struct {

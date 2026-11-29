@@ -17,6 +17,7 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
@@ -228,7 +229,7 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string) (SyncReport
 func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderClubLog, Direction: "upload"}
 
-	apiKey := s.effectiveClubLogAPIKey()
+	apiKey := buildkeys.Resolve(s.clubLogAPIKey, buildkeys.ClubLogAPIKey)
 	if apiKey == "" {
 		return report, ErrMissingClubLogAPIKey
 	}

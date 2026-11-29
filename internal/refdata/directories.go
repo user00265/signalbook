@@ -407,7 +407,7 @@ func (s *Service) SyncRDA(ctx context.Context) (string, error) {
 
 		if m := rdaDistrictRe.FindStringSubmatch(line); m != nil {
 			ref := m[1]
-			name := collapseSpaces(m[2])
+			name := strings.Join(strings.Fields(m[2]), " ")
 			active := !strings.HasPrefix(strings.ToLower(name), "deleted")
 
 			entry := model.AwardReference{
@@ -426,7 +426,7 @@ func (s *Service) SyncRDA(ctx context.Context) (string, error) {
 		}
 
 		if m := rdaOblastRe.FindStringSubmatch(line); m != nil {
-			currentOblast = collapseSpaces(m[1]) + " (" + m[2] + ")"
+			currentOblast = strings.Join(strings.Fields(m[1]), " ") + " (" + m[2] + ")"
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -618,8 +618,4 @@ func truncateRunes(s string, max int) string {
 		count++
 	}
 	return s
-}
-
-func collapseSpaces(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }

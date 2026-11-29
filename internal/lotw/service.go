@@ -92,12 +92,6 @@ func NewService(
 	}
 }
 
-// RenewalWarning returns the mandatory TrustedQSL warning explaining that renewing
-// a certificate before expiry immediately invalidates the existing certificate.
-func (s *Service) RenewalWarning() string {
-	return gabbi.RenewalWarning
-}
-
 func (s *Service) ident() gabbi.Ident {
 	return gabbi.Ident{
 		Program: programName,

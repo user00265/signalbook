@@ -82,7 +82,7 @@ func (s *Service) SyncContestCalendar(ctx context.Context) (string, error) {
 		items = append(items, ContestItem{
 			Title:       title,
 			Link:        strings.TrimSpace(it.Link),
-			Description: collapseSpaces(it.Description),
+			Description: strings.Join(strings.Fields(it.Description), " "),
 			GUID:        strings.TrimSpace(it.GUID),
 			PubDate:     strings.TrimSpace(it.PubDate),
 		})
@@ -126,7 +126,7 @@ func (s *Service) SyncDXpeditions(ctx context.Context) (string, error) {
 		items = append(items, DXpeditionItem{
 			Title:       title,
 			Link:        strings.TrimSpace(it.Link),
-			Description: collapseSpaces(it.Description),
+			Description: strings.Join(strings.Fields(it.Description), " "),
 			PubDate:     strings.TrimSpace(it.PubDate),
 		})
 	}

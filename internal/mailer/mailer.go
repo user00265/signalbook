@@ -51,19 +51,9 @@ func (s *Service) baseURL() string {
 	return strings.TrimRight(strings.TrimSpace(s.cfg.Server.BaseURL), "/")
 }
 
-// Send delivers a single plain-text email. If force is false and email is disabled,
-// Send returns nil silently.
-func (s *Service) Send(ctx context.Context, to, subject, body string, force bool) error {
-	return s.send(ctx, to, "", subject, body, force)
-}
-
-// SendWithReplyTo delivers a single plain-text email with an optional Reply-To header.
-// If force is false and email is disabled, SendWithReplyTo returns nil silently.
-func (s *Service) SendWithReplyTo(ctx context.Context, to, replyTo, subject, body string, force bool) error {
-	return s.send(ctx, to, replyTo, subject, body, force)
-}
-
-func (s *Service) send(ctx context.Context, to, replyTo, subject, body string, force bool) error {
+// Send delivers a single plain-text email with an optional Reply-To header.
+// If force is false and email is disabled, Send returns nil silently.
+func (s *Service) Send(ctx context.Context, to, replyTo, subject, body string, force bool) error {
 	if s == nil || s.settings == nil {
 		if force {
 			return errors.New("mailer: settings service is not available")
@@ -218,12 +208,8 @@ func (s *Service) adminEmails(ctx context.Context) []string {
 	return emails
 }
 
-func (s *Service) sendBestEffort(ctx context.Context, to, subject, body string) {
-	s.sendBestEffortWithReplyTo(ctx, to, "", subject, body)
-}
-
-func (s *Service) sendBestEffortWithReplyTo(ctx context.Context, to, replyTo, subject, body string) {
-	if err := s.SendWithReplyTo(ctx, to, replyTo, subject, body, false); err != nil {
+func (s *Service) sendBestEffort(ctx context.Context, to, replyTo, subject, body string) {
+	if err := s.Send(ctx, to, replyTo, subject, body, false); err != nil {
 		s.logger.WarnContext(ctx, "failed to send notification email", "to", to, "subject", subject, "error", err)
 	}
 }
@@ -234,7 +220,7 @@ func (s *Service) SendTest(ctx context.Context, to string) error {
 		"This is a test email from Signal Book.\n\nSent at %s UTC.\n",
 		time.Now().UTC().Format("2006-01-02 15:04:05"),
 	)
-	return s.Send(ctx, to, "[Signal Book] SMTP test email", body, true)
+	return s.Send(ctx, to, "", "[Signal Book] SMTP test email", body, true)
 }
 
 // SendWelcome sends a welcome email to a newly registered user.
@@ -243,7 +229,7 @@ func (s *Service) SendWelcome(ctx context.Context, user model.User) {
 		"Welcome to Signal Book, %s (%s).\n\nYour account is ready. Sign in at: %s\n",
 		user.Username, user.ActiveCallsign, s.baseURL(),
 	)
-	s.sendBestEffort(ctx, user.Email, "[Signal Book] Welcome to Signal Book", body)
+	s.sendBestEffort(ctx, user.Email, "", "[Signal Book] Welcome to Signal Book", body)
 }
 
 // SendInvite sends an invitation link to an admin-created user.
@@ -254,7 +240,7 @@ func (s *Service) SendInvite(ctx context.Context, user model.User, rawToken stri
 			"Set your password within 48 hours using this link:\n\n%s\n",
 		user.Username, user.ActiveCallsign, link,
 	)
-	s.sendBestEffort(ctx, user.Email, "[Signal Book] You have been invited", body)
+	s.sendBestEffort(ctx, user.Email, "", "[Signal Book] You have been invited", body)
 }
 
 // SendPasswordReset sends a password reset link (only called when local auth is enabled).
@@ -266,7 +252,7 @@ func (s *Service) SendPasswordReset(ctx context.Context, user model.User, rawTok
 			"If you did not request this, you can ignore this message.\n",
 		user.Username, link,
 	)
-	s.sendBestEffort(ctx, user.Email, "[Signal Book] Password reset request", body)
+	s.sendBestEffort(ctx, user.Email, "", "[Signal Book] Password reset request", body)
 }
 
 // SendFailedLoginAlert notifies a user about a failed sign-in attempt on their account.
@@ -281,7 +267,7 @@ func (s *Service) SendFailedLoginAlert(ctx context.Context, user model.User, rem
 			"You can toggle failed-login alerts in Settings > Preferences.\n",
 		user.Username, time.Now().UTC().Format("2006-01-02 15:04:05"), remoteIP,
 	)
-	s.sendBestEffort(ctx, user.Email, "[Signal Book] Failed login attempt", body)
+	s.sendBestEffort(ctx, user.Email, "", "[Signal Book] Failed login attempt", body)
 }
 
 // SendAdminLockoutAlert notifies all active admins when a user account is locked out.
@@ -292,7 +278,7 @@ func (s *Service) SendAdminLockoutAlert(ctx context.Context, user model.User, at
 		attempts, user.Username, user.ActiveCallsign, remoteIP, lockedUntil.UTC().Format("2006-01-02 15:04:05"),
 	)
 	for _, adminEmail := range s.adminEmails(ctx) {
-		s.sendBestEffort(ctx, adminEmail, fmt.Sprintf("[Signal Book] Account locked: %s", user.Username), body)
+		s.sendBestEffort(ctx, adminEmail, "", fmt.Sprintf("[Signal Book] Account locked: %s", user.Username), body)
 	}
 }
 
@@ -306,7 +292,7 @@ func (s *Service) SendTaskErrorAlert(ctx context.Context, taskName string, taskE
 		taskName, time.Now().UTC().Format("2006-01-02 15:04:05"), taskErr.Error(),
 	)
 	for _, adminEmail := range s.adminEmails(ctx) {
-		s.sendBestEffort(ctx, adminEmail, fmt.Sprintf("[Signal Book] Scheduled task failed: %s", taskName), body)
+		s.sendBestEffort(ctx, adminEmail, "", fmt.Sprintf("[Signal Book] Scheduled task failed: %s", taskName), body)
 	}
 }
 
@@ -317,7 +303,7 @@ func (s *Service) SendCredentialErrorAlert(ctx context.Context, user model.User,
 			"Details: %s\n\nPlease verify or update your credentials in Settings > Sync & LoTW.\n",
 		user.Username, provider, time.Now().UTC().Format("2006-01-02 15:04:05"), detail,
 	)
-	s.sendBestEffort(ctx, user.Email, fmt.Sprintf("[Signal Book] %s credentials failed", provider), body)
+	s.sendBestEffort(ctx, user.Email, "", fmt.Sprintf("[Signal Book] %s credentials failed", provider), body)
 }
 
 // SendDailyQSLDigest sends a daily summary of newly confirmed QSOs to an opted-in user.
@@ -330,7 +316,7 @@ func (s *Service) SendDailyQSLDigest(ctx context.Context, user model.User, lines
 			"Manage digest settings in Settings > Preferences.\n",
 		user.Username, len(lines), strings.Join(lines, "\n"),
 	)
-	s.sendBestEffort(ctx, user.Email, fmt.Sprintf("[Signal Book] Daily QSL digest (%d new)", len(lines)), body)
+	s.sendBestEffort(ctx, user.Email, "", fmt.Sprintf("[Signal Book] Daily QSL digest (%d new)", len(lines)), body)
 }
 
 // SendContestReminder notifies an opted-in user about upcoming watched contests.
@@ -343,7 +329,7 @@ func (s *Service) SendContestReminder(ctx context.Context, user model.User, line
 			"Manage contest reminders in Settings > Preferences.\n",
 		user.Username, strings.Join(lines, "\n"),
 	)
-	s.sendBestEffort(ctx, user.Email, "[Signal Book] Upcoming contest reminder", body)
+	s.sendBestEffort(ctx, user.Email, "", "[Signal Book] Upcoming contest reminder", body)
 }
 
 // OQRSNotificationQSO summarizes a single QSO row in an OQRS notification email.
@@ -448,5 +434,5 @@ func (s *Service) SendOQRSNotification(ctx context.Context, to string, n OQRSNot
 		fmt.Fprintf(&b, "\nNote:\n%s\n", note)
 	}
 
-	s.sendBestEffortWithReplyTo(ctx, to, n.RequesterEmail, subject, b.String())
+	s.sendBestEffort(ctx, to, n.RequesterEmail, subject, b.String())
 }

@@ -16,7 +16,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/lease"
 	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
@@ -50,10 +49,6 @@ func NewService(db *gorm.DB, httpClient *http.Client, leases lease.Store, cfg Co
 		cfg:        cfg,
 		logger:     logger,
 	}
-}
-
-func (s *Service) clubLogAPIKey() string {
-	return buildkeys.Resolve(s.cfg.ClubLogAPIKey, buildkeys.ClubLogAPIKey)
 }
 
 func (s *Service) instanceID() string {
@@ -144,6 +139,56 @@ func (s *Service) ListTaskStates(ctx context.Context) ([]model.RefTaskState, err
 		return nil, fmt.Errorf("list ref task states: %w", err)
 	}
 	return states, nil
+}
+
+// IsTaskEnabled reports whether the named reference data task is enabled.
+// Tasks without a persisted state row default to enabled.
+func (s *Service) IsTaskEnabled(ctx context.Context, taskName string) (bool, error) {
+	var state model.RefTaskState
+	err := s.db.WithContext(ctx).Where("task_name = ?", taskName).First(&state).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return true, nil
+		}
+		return false, fmt.Errorf("load ref task enabled state %s: %w", taskName, err)
+	}
+	return state.Enabled, nil
+}
+
+// SetTaskEnabled upserts the enabled flag for a reference data task while
+// preserving its cadence and last-run metadata.
+func (s *Service) SetTaskEnabled(ctx context.Context, taskName, cadence string, enabled bool) (model.RefTaskState, error) {
+	now := time.Now().UTC()
+	state := model.RefTaskState{
+		TaskName:  taskName,
+		Enabled:   enabled,
+		Cadence:   cadence,
+		UpdatedAt: now,
+	}
+
+	var existing model.RefTaskState
+	err := s.db.WithContext(ctx).Where("task_name = ?", taskName).First(&existing).Error
+	if err == nil {
+		state.LastRunAt = existing.LastRunAt
+		state.LastSuccessAt = existing.LastSuccessAt
+		state.LastResult = existing.LastResult
+		state.LastError = existing.LastError
+		if strings.TrimSpace(existing.Cadence) != "" {
+			state.Cadence = existing.Cadence
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.RefTaskState{}, fmt.Errorf("load ref task state %s: %w", taskName, err)
+	}
+
+	if err := s.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "task_name"}},
+			UpdateAll: true,
+		}).
+		Create(&state).Error; err != nil {
+		return model.RefTaskState{}, fmt.Errorf("upsert ref task enabled state %s: %w", taskName, err)
+	}
+	return state, nil
 }
 
 func gunzipIfNeeded(data []byte) ([]byte, error) {
