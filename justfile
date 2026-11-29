@@ -46,7 +46,7 @@ lint:
 
 # Build the signalbook binary for the current host via goreleaser
 build:
-    goreleaser build --single-target --snapshot --clean -o bin/signalbook
+    goreleaser build --id signalbook --single-target --snapshot --clean -o bin/signalbook
 
 # Run local dev server with live reload
 dev:

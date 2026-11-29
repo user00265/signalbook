@@ -32,6 +32,26 @@ builds:
     mod_timestamp: '{{ .CommitTimestamp }}'
     goos:
       - linux
+    goarch:
+      - amd64
+      - arm64
+
+  - id: signalbook-desktop
+    skip: '{{ eq (index .Env "BUILD_NEXT") "true" }}'
+    main: ./cmd/signalbook
+    binary: signalbook
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -buildid={{ .Version }}
+      - -X github.com/user00265/signalbook/internal/app.Version={{ .Version }}
+      - -X github.com/user00265/signalbook/internal/app.Revision={{ .FullCommit }}
+      - -X github.com/user00265/signalbook/internal/app.BuildTime={{ .Date }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey={{ envOrDefault "CLUBLOG_API_KEY" "" }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey={{ envOrDefault "HAMDASH_API_KEY" "" }}
+    mod_timestamp: '{{ .CommitTimestamp }}'
+    goos:
       - darwin
       - windows
     goarch:
@@ -87,6 +107,7 @@ nightly:
   version_template: '{{ incpatch .Version }}-next'
 
 changelog:
+  disable: '{{ eq (index .Env "BUILD_NEXT") "true" }}'
   use: github
   sort: asc
   abbrev: 0
