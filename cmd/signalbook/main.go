@@ -78,20 +78,31 @@ func runServe(ctx context.Context, configPath string, args []string) error {
 		demo       bool
 		demoAny    bool
 		listenAddr string
+		listenPort int
 	)
-	fs.BoolVar(&demo, "demo", false, "run with in-memory demo data on 127.0.0.1:8080")
-	fs.BoolVar(&demoAny, "demo-any", false, "run with in-memory demo data on 0.0.0.0:8080")
-	fs.StringVar(&listenAddr, "listen", "", "HTTP listen address override (default :8080)")
+	fs.BoolVar(&demo, "demo", false, "run with in-memory demo data on 127.0.0.1")
+	fs.BoolVar(&demoAny, "demo-any", false, "run with in-memory demo data on all IPv4/IPv6 interfaces")
+	fs.StringVar(&listenAddr, "listen", "", "comma-separated IPv4/IPv6 listen addresses (empty = dual-stack any)")
+	fs.IntVar(&listenPort, "port", 0, "HTTP listen port override (default 8080)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	var overrideAddrs []string
+	if strings.TrimSpace(listenAddr) != "" {
+		for _, part := range strings.Split(listenAddr, ",") {
+			if addr := strings.TrimSpace(part); addr != "" {
+				overrideAddrs = append(overrideAddrs, addr)
+			}
+		}
+	}
+
 	isDemo := demo || demoAny
-	if isDemo && strings.TrimSpace(listenAddr) == "" {
+	if isDemo && len(overrideAddrs) == 0 {
 		if demoAny {
-			listenAddr = "0.0.0.0:8080"
+			overrideAddrs = []string{}
 		} else {
-			listenAddr = "127.0.0.1:8080"
+			overrideAddrs = []string{"127.0.0.1"}
 		}
 	}
 
@@ -100,7 +111,7 @@ func runServe(ctx context.Context, configPath string, args []string) error {
 		err         error
 	)
 	if isDemo {
-		application, err = app.NewDemo(ctx, configPath, listenAddr)
+		application, err = app.NewDemo(ctx, configPath, overrideAddrs, listenPort)
 	} else {
 		application, err = app.New(ctx, app.Options{
 			ConfigPath:        configPath,
@@ -116,15 +127,24 @@ func runServe(ctx context.Context, configPath string, args []string) error {
 	}()
 
 	if !isDemo {
-		if addr := strings.TrimSpace(listenAddr); addr != "" {
-			application.Config.Server.ListenAddr = addr
+		if len(overrideAddrs) > 0 {
+			application.Config.Server.ListenAddrs = overrideAddrs
+		}
+		if listenPort > 0 {
+			application.Config.Server.ListenPort = listenPort
+		}
+		if len(overrideAddrs) > 0 || listenPort > 0 {
+			if err := application.Config.Validate(); err != nil {
+				return err
+			}
 		}
 	} else {
+		targets := application.Config.Server.BindTargets()
 		application.Logger.InfoContext(
 			ctx,
 			"demo mode enabled",
-			"listen", application.Config.Server.ListenAddr,
-			"url", demoListenURL(application.Config.Server.ListenAddr),
+			"listen", strings.Join(targets, ","),
+			"url", demoListenURL(targets[0]),
 			"username", "demo",
 			"password", "demo",
 		)

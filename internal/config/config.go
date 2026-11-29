@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -38,13 +40,30 @@ type Config struct {
 }
 
 // ServerConfig configures the HTTP server for the frontend role.
+// An empty ListenAddrs list binds dual-stack IPv4 and IPv6 on all interfaces.
 type ServerConfig struct {
-	ListenAddr      string        `yaml:"listen_addr"`
+	ListenAddrs     []string      `yaml:"listen_addr"`
+	ListenPort      int           `yaml:"listen_port"`
 	BaseURL         string        `yaml:"base_url"`
 	ReadTimeout     time.Duration `yaml:"read_timeout"`
 	WriteTimeout    time.Duration `yaml:"write_timeout"`
 	IdleTimeout     time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
+}
+
+// BindTargets returns the host:port addresses to listen on.
+// When ListenAddrs is empty, it returns a single wildcard ":<port>" target for
+// dual-stack IPv4/IPv6 listening.
+func (s ServerConfig) BindTargets() []string {
+	port := strconv.Itoa(s.ListenPort)
+	if len(s.ListenAddrs) == 0 {
+		return []string{":" + port}
+	}
+	targets := make([]string, 0, len(s.ListenAddrs))
+	for _, addr := range s.ListenAddrs {
+		targets = append(targets, net.JoinHostPort(addr, port))
+	}
+	return targets
 }
 
 // DatabaseConfig configures the SQL database connection pool.
@@ -94,15 +113,20 @@ type S3Config struct {
 }
 
 // OIDCConfig configures optional OpenID Connect authentication.
+// The callback URL is derived from server.base_url + "/api/auth/oidc/callback".
 type OIDCConfig struct {
 	Enabled       bool     `yaml:"enabled"`
 	IssuerURL     string   `yaml:"issuer_url"`
 	ClientID      string   `yaml:"client_id"`
 	ClientSecret  string   `yaml:"client_secret"`
-	RedirectURL   string   `yaml:"redirect_url"`
 	Scopes        []string `yaml:"scopes"`
 	DisplayName   string   `yaml:"display_name"`
 	AutoProvision bool     `yaml:"auto_provision"`
+}
+
+// OIDCRedirectURL returns the fixed OIDC callback URL derived from server.base_url.
+func (c *Config) OIDCRedirectURL() string {
+	return strings.TrimRight(strings.TrimSpace(c.Server.BaseURL), "/") + "/api/auth/oidc/callback"
 }
 
 // ProxyConfig configures reverse-proxy header trust.
@@ -134,7 +158,7 @@ type MapConfig struct {
 func defaults() *Config {
 	return &Config{
 		Server: ServerConfig{
-			ListenAddr:      ":8080",
+			ListenPort:      8080,
 			ReadTimeout:     15 * time.Second,
 			WriteTimeout:    30 * time.Second,
 			IdleTimeout:     60 * time.Second,
@@ -230,9 +254,21 @@ func Load(path string) (*Config, error) {
 
 // Validate normalizes enum fields and checks that configuration values are valid.
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.Server.ListenAddr) == "" {
-		return errors.New("server.listen_addr must not be empty")
+	if c.Server.ListenPort < 1 || c.Server.ListenPort > 65535 {
+		return fmt.Errorf("invalid server.listen_port %d: must be between 1 and 65535", c.Server.ListenPort)
 	}
+	cleanAddrs := make([]string, 0, len(c.Server.ListenAddrs))
+	for _, raw := range c.Server.ListenAddrs {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(addr); err != nil {
+			return fmt.Errorf("invalid server.listen_addr %q: must be an IPv4 or IPv6 address without port", raw)
+		}
+		cleanAddrs = append(cleanAddrs, addr)
+	}
+	c.Server.ListenAddrs = cleanAddrs
 
 	c.Database.Driver = strings.ToLower(strings.TrimSpace(c.Database.Driver))
 	switch c.Database.Driver {
@@ -278,8 +314,8 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(c.OIDC.ClientSecret) == "" {
 			return errors.New("oidc.client_secret must not be empty when oidc.enabled is true")
 		}
-		if strings.TrimSpace(c.OIDC.RedirectURL) == "" {
-			return errors.New("oidc.redirect_url must not be empty when oidc.enabled is true")
+		if strings.TrimSpace(c.Server.BaseURL) == "" {
+			return errors.New("server.base_url must not be empty when oidc.enabled is true")
 		}
 		if len(c.OIDC.Scopes) == 0 {
 			c.OIDC.Scopes = []string{"openid", "profile", "email"}
@@ -323,7 +359,10 @@ func (c *Config) Validate() error {
 }
 
 func applyEnv(cfg *Config) error {
-	envString("SIGNALBOOK_SERVER_LISTEN_ADDR", &cfg.Server.ListenAddr)
+	envStringSlice("SIGNALBOOK_SERVER_LISTEN_ADDR", &cfg.Server.ListenAddrs)
+	if err := envInt("SIGNALBOOK_SERVER_LISTEN_PORT", &cfg.Server.ListenPort); err != nil {
+		return err
+	}
 	envString("SIGNALBOOK_SERVER_BASE_URL", &cfg.Server.BaseURL)
 	if err := envDuration("SIGNALBOOK_SERVER_READ_TIMEOUT", &cfg.Server.ReadTimeout); err != nil {
 		return err
@@ -386,7 +425,6 @@ func applyEnv(cfg *Config) error {
 	envString("SIGNALBOOK_OIDC_ISSUER_URL", &cfg.OIDC.IssuerURL)
 	envString("SIGNALBOOK_OIDC_CLIENT_ID", &cfg.OIDC.ClientID)
 	envString("SIGNALBOOK_OIDC_CLIENT_SECRET", &cfg.OIDC.ClientSecret)
-	envString("SIGNALBOOK_OIDC_REDIRECT_URL", &cfg.OIDC.RedirectURL)
 	envStringSlice("SIGNALBOOK_OIDC_SCOPES", &cfg.OIDC.Scopes)
 	envString("SIGNALBOOK_OIDC_DISPLAY_NAME", &cfg.OIDC.DisplayName)
 	if err := envBool("SIGNALBOOK_OIDC_AUTO_PROVISION", &cfg.OIDC.AutoProvision); err != nil {

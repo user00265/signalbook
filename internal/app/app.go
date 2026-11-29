@@ -236,7 +236,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 			IssuerURL:    cfg.OIDC.IssuerURL,
 			ClientID:     cfg.OIDC.ClientID,
 			ClientSecret: cfg.OIDC.ClientSecret,
-			RedirectURL:  cfg.OIDC.RedirectURL,
+			RedirectURL:  cfg.OIDCRedirectURL(),
 			Scopes:       cfg.OIDC.Scopes,
 		}, a.HTTPClient)
 	}
@@ -307,15 +307,19 @@ func New(ctx context.Context, opts Options) (*App, error) {
 
 // NewDemo constructs a lightweight frontend-only App backed by in-memory
 // sessions and realistic demo data, requiring no database, Redis, or encryption key.
-func NewDemo(_ context.Context, configPath, listenAddr string) (*App, error) {
+func NewDemo(_ context.Context, configPath string, listenAddrs []string, listenPort int) (*App, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("app: load config: %w", err)
 	}
-	if addr := strings.TrimSpace(listenAddr); addr != "" {
-		cfg.Server.ListenAddr = addr
-	} else if strings.TrimSpace(cfg.Server.ListenAddr) == "" {
-		cfg.Server.ListenAddr = ":8080"
+	if listenAddrs != nil {
+		cfg.Server.ListenAddrs = listenAddrs
+	}
+	if listenPort > 0 {
+		cfg.Server.ListenPort = listenPort
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("app: validate demo config: %w", err)
 	}
 
 	logger := newLogger(cfg.Log)
@@ -359,8 +363,23 @@ func (a *App) RunServe(ctx context.Context) error {
 		}()
 	}
 
+	targets := a.Config.Server.BindTargets()
+	listeners := make([]net.Listener, 0, len(targets))
+	lc := net.ListenConfig{}
+	for _, target := range targets {
+		ln, err := lc.Listen(ctx, "tcp", target)
+		if err != nil {
+			for _, open := range listeners {
+				_ = open.Close()
+			}
+			cancelHB()
+			hbWG.Wait()
+			return fmt.Errorf("app: listen on %s: %w", target, err)
+		}
+		listeners = append(listeners, ln)
+	}
+
 	srv := &http.Server{
-		Addr:         a.Config.Server.ListenAddr,
 		Handler:      a.Router,
 		ReadTimeout:  a.Config.Server.ReadTimeout,
 		WriteTimeout: a.Config.Server.WriteTimeout,
@@ -370,18 +389,26 @@ func (a *App) RunServe(ctx context.Context) error {
 		},
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, len(listeners))
+	var serveWG sync.WaitGroup
+	for _, ln := range listeners {
+		serveWG.Add(1)
+		go func(listener net.Listener) {
+			defer serveWG.Done()
+			a.Logger.InfoContext(
+				ctx,
+				"frontend server listening",
+				"addr", listener.Addr().String(),
+				"instance_id", a.InstanceID,
+				"version", Version,
+			)
+			if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}(ln)
+	}
 	go func() {
-		a.Logger.InfoContext(
-			ctx,
-			"frontend server listening",
-			"addr", srv.Addr,
-			"instance_id", a.InstanceID,
-			"version", Version,
-		)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
+		serveWG.Wait()
 		close(errCh)
 	}()
 
@@ -389,6 +416,11 @@ func (a *App) RunServe(ctx context.Context) error {
 	select {
 	case err := <-errCh:
 		serveErr = err
+		if serveErr != nil {
+			shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), a.Config.Server.ShutdownTimeout)
+			defer cancelShutdown()
+			_ = srv.Shutdown(shutdownCtx)
+		}
 	case <-ctx.Done():
 		a.Logger.InfoContext(
 			context.Background(),
@@ -400,13 +432,12 @@ func (a *App) RunServe(ctx context.Context) error {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			serveErr = fmt.Errorf("app: shutdown http server: %w", err)
 		}
-		if err := <-errCh; err != nil && serveErr == nil {
-			serveErr = err
-		}
 	}
 
+	serveWG.Wait()
 	cancelHB()
 	hbWG.Wait()
+
 	return serveErr
 }
 
