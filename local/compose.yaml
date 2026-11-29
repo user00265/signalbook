@@ -14,7 +14,7 @@ services:
       retries: 10
 
   mysql:
-    image: docker.io/library/mysql:8
+    image: docker.io/library/mysql:26
     environment:
       MYSQL_ROOT_PASSWORD: signalbook_root_password
       MYSQL_USER: signalbook
