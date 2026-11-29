@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="512" height="512" viewBox="0 0 512 512"
+     shape-rendering="geometricPrecision"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Signal Book</title>
+  <desc id="desc">A radio waveform enclosed by an open circular signal ring, with a check mark suggesting a successfully logged contact.</desc>
+  <defs>
+    <linearGradient id="tile-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E407A"/>
+      <stop offset="100%" stop-color="#0F2347"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App tile with subtle rim so the edge separates cleanly on dark and light backgrounds -->
+  <rect x="8" y="8" width="496" height="496" rx="96"
+        fill="url(#tile-bg)"
+        stroke="#60A5FA"
+        stroke-opacity="0.45"
+        stroke-width="16"/>
+
+  <!-- Open circular signal ring (exact center 256,256, r=164, -30° to +48°) -->
+  <path d="M 398.03 174.00
+           A 164 164 0 1 0 365.74 377.88"
+        fill="none"
+        stroke="#38BDF8"
+        stroke-width="28"
+        stroke-linecap="round"/>
+
+  <!-- Smooth radio waveform (scaled for crisp anti-aliasing down to 16px) -->
+  <path d="M 118 260
+           H 158
+           L 190 218
+           L 220 302
+           L 256 184
+           L 288 274
+           L 314 236
+           L 338 260
+           H 364"
+        fill="none"
+        stroke="#38BDF8"
+        stroke-width="26"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Logged / confirmed mark (exact 45° legs) -->
+  <path d="M 304 314
+           L 344 354
+           L 422 276"
+        fill="none"
+        stroke="#FFFFFF"
+        stroke-width="32"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+</svg>

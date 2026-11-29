@@ -602,20 +602,7 @@
     <header class="sticky top-0 z-40 bg-surface border-b border-border">
       <div class="max-w-[1040px] mx-auto px-4 lg:px-6 h-14 flex items-center justify-between gap-3">
         <div class="inline-flex items-center gap-2.5 font-bold text-base text-ink">
-          <span
-            class="w-7 h-7 rounded-md bg-accent text-accent-contrast inline-flex items-center justify-center shrink-0"
-            aria-hidden="true"
-          >
-            <svg viewBox="0 0 20 20" width="16" height="16" focusable="false">
-              <path
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                d="M10 15.5V10m0 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm-3.5-5.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M4 3.5a8.5 8.5 0 0 0 0 12m12-12a8.5 8.5 0 0 1 0 12"
-              />
-            </svg>
-          </span>
+          <img src="/favicon.svg" alt="" class="w-7 h-7 rounded-md shrink-0" aria-hidden="true" />
           <span>Signal Book</span>
         </div>
 
@@ -947,20 +934,7 @@
             onclick={() => navigateToRoute('dashboard')}
             aria-current={currentRoute === 'dashboard' ? 'page' : undefined}
           >
-            <span
-              class="w-7 h-7 rounded-md bg-accent text-accent-contrast inline-flex items-center justify-center shrink-0"
-              aria-hidden="true"
-            >
-              <svg viewBox="0 0 20 20" width="16" height="16" focusable="false">
-                <path
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  d="M10 15.5V10m0 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm-3.5-5.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M4 3.5a8.5 8.5 0 0 0 0 12m12-12a8.5 8.5 0 0 1 0 12"
-                />
-              </svg>
-            </span>
+            <img src="/favicon.svg" alt="" class="w-7 h-7 rounded-md shrink-0" aria-hidden="true" />
             <span class="whitespace-nowrap">Signal Book</span>
           </button>
 
