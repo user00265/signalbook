@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,8 +25,11 @@ import (
 )
 
 const (
-	inviteTokenTTL        = 48 * time.Hour
-	passwordResetTokenTTL = 1 * time.Hour
+	inviteTokenTTL          = 48 * time.Hour
+	passwordResetTokenTTL   = 1 * time.Hour
+	versionCheckCacheTTL    = 6 * time.Hour
+	versionCheckHTTPTimeout = 5 * time.Second
+	githubLatestReleaseURL  = "https://api.github.com/repos/user00265/signalbook/releases/latest"
 )
 
 func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) (model.User, bool) {
@@ -575,6 +580,155 @@ func (s *server) handleAdminDeleteContest(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *server) handleAdminVersionCheck(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+
+	currentVersion := strings.TrimSpace(s.deps.Version)
+	appCfg, err := s.settingsService().Load(r.Context())
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load instance settings for version check", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load application settings")
+		return
+	}
+	if !appCfg.EnableVersionCheck {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":         false,
+			"current_version": currentVersion,
+		})
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":          true,
+			"current_version":  currentVersion,
+			"latest_version":   currentVersion,
+			"update_available": false,
+		})
+		return
+	}
+
+	var latestVersion, releaseURL string
+	now := time.Now().UTC()
+	s.versionMu.Lock()
+	if !s.versionCache.checkedAt.IsZero() && now.Sub(s.versionCache.checkedAt) < versionCheckCacheTTL {
+		latestVersion = s.versionCache.latestVersion
+		releaseURL = s.versionCache.releaseURL
+	}
+	s.versionMu.Unlock()
+
+	if latestVersion == "" {
+		if s.deps.HTTPClient == nil {
+			writeError(w, http.StatusServiceUnavailable, "HTTP client is not configured")
+			return
+		}
+		reqCtx, cancel := context.WithTimeout(r.Context(), versionCheckHTTPTimeout)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, githubLatestReleaseURL, nil)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to build version check request", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check latest version")
+			return
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		if currentVersion != "" {
+			req.Header.Set("User-Agent", "SignalBook/"+currentVersion)
+		} else {
+			req.Header.Set("User-Agent", "SignalBook")
+		}
+
+		resp, err := s.deps.HTTPClient.Do(req)
+		if err != nil {
+			s.deps.Logger.WarnContext(r.Context(), "version check request failed", "error", err)
+			writeError(w, http.StatusBadGateway, "failed to check latest version")
+			return
+		}
+		defer func() {
+			_ = resp.Body.Close()
+		}()
+
+		if resp.StatusCode != http.StatusOK {
+			s.deps.Logger.WarnContext(r.Context(), "version check returned non-200 status", "status_code", resp.StatusCode)
+			writeError(w, http.StatusBadGateway, "failed to check latest version")
+			return
+		}
+
+		var release struct {
+			TagName string `json:"tag_name"`
+			HTMLURL string `json:"html_url"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&release); err != nil {
+			s.deps.Logger.WarnContext(r.Context(), "failed to decode version check response", "error", err)
+			writeError(w, http.StatusBadGateway, "failed to parse latest version response")
+			return
+		}
+
+		latestVersion = strings.TrimSpace(release.TagName)
+		releaseURL = strings.TrimSpace(release.HTMLURL)
+
+		s.versionMu.Lock()
+		s.versionCache = versionCheckCache{
+			checkedAt:     time.Now().UTC(),
+			latestVersion: latestVersion,
+			releaseURL:    releaseURL,
+		}
+		s.versionMu.Unlock()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":          true,
+		"current_version":  currentVersion,
+		"latest_version":   latestVersion,
+		"update_available": isNewerReleaseVersion(currentVersion, latestVersion),
+		"release_url":      releaseURL,
+	})
+}
+
+func isNewerReleaseVersion(current, latest string) bool {
+	cur := strings.TrimPrefix(strings.TrimSpace(current), "v")
+	lat := strings.TrimPrefix(strings.TrimSpace(latest), "v")
+	if lat == "" || cur == "" || strings.EqualFold(cur, "dev") || strings.EqualFold(cur, "next") {
+		return false
+	}
+	if cur == lat {
+		return false
+	}
+	curParts, curOK := parseSemverCore(cur)
+	latParts, latOK := parseSemverCore(lat)
+	if curOK && latOK {
+		for i := range 3 {
+			if latParts[i] != curParts[i] {
+				return latParts[i] > curParts[i]
+			}
+		}
+		return false
+	}
+	return cur != lat
+}
+
+func parseSemverCore(raw string) ([3]int, bool) {
+	var out [3]int
+	core := raw
+	if idx := strings.IndexAny(core, "-+"); idx >= 0 {
+		core = core[:idx]
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return out, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
 }
 
 func (s *server) createUserToken(ctx context.Context, userID, purpose string, ttl time.Duration) (string, error) {

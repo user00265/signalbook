@@ -182,7 +182,7 @@ func runWorker(ctx context.Context, configPath string, args []string) error {
 		_ = application.Close()
 	}()
 
-	return application.RunWorker(ctx)
+	return application.Worker.Run(ctx)
 }
 
 func runMigrate(ctx context.Context, configPath string, args []string) error {
@@ -211,7 +211,7 @@ func runMigrate(ctx context.Context, configPath string, args []string) error {
 
 func runKeyring(ctx context.Context, configPath string, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: signalbook keyring <init|rotate-dek|rewrap-kek|status> [--new-key-env VAR | --new-key-file PATH]")
+		return errors.New("usage: signalbook keyring <init|rotate-dek|rewrap-kek|re-encrypt|status> [--new-key-env VAR | --new-key-file PATH]")
 	}
 
 	var action string
@@ -234,7 +234,7 @@ func runKeyring(ctx context.Context, configPath string, args []string) error {
 	}
 	if action == "" {
 		if fs.NArg() != 1 {
-			return errors.New("usage: signalbook keyring <init|rotate-dek|rewrap-kek|status> [--new-key-env VAR | --new-key-file PATH]")
+			return errors.New("usage: signalbook keyring <init|rotate-dek|rewrap-kek|re-encrypt|status> [--new-key-env VAR | --new-key-file PATH]")
 		}
 		action = fs.Arg(0)
 	} else if fs.NArg() > 0 {
@@ -359,7 +359,8 @@ Commands:
   serve [--demo|--demo-any] [--listen ADDR]    Run the HTTP frontend server
   worker                                       Run the background worker runtime
   migrate <up|down|clear|status>               Run database schema migrations
-  keyring <init|rotate-dek|rewrap-kek|status>  Manage envelope encryption keys
+  keyring <init|rotate-dek|rewrap-kek|re-encrypt|status>
+                                               Manage envelope encryption keys
   user create --username NAME --email ADDR --password PASS --callsign CALL [--admin]
                                                Create a local user account
   import --logbook ID --location ID [--operator CALL] <file.adi>

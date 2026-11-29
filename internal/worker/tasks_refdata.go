@@ -207,6 +207,25 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 	for _, def := range refTaskDefs {
 		taskDef := def
 		rt.Register(taskDef.Name, func(ctx context.Context, job queue.Job) error {
+			enabled, checkErr := svc.IsTaskEnabled(ctx, taskDef.Name)
+			if checkErr != nil {
+				logger.WarnContext(
+					ctx,
+					"failed to check reference data task enabled state",
+					"task", taskDef.Name,
+					"job_id", job.ID,
+					"err", checkErr,
+				)
+			} else if !enabled {
+				logger.InfoContext(
+					ctx,
+					"skipping disabled reference data task",
+					"task", taskDef.Name,
+					"job_id", job.ID,
+				)
+				return nil
+			}
+
 			result, runErr := taskDef.syncFn(ctx, svc)
 			if recErr := svc.RecordTaskRun(ctx, taskDef.Name, taskDef.Cadence, result, runErr); recErr != nil {
 				logger.WarnContext(

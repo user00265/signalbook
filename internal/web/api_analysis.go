@@ -28,6 +28,7 @@ const maxSimpleFLEBytes = 16 << 20 // 16 MiB
 type simpleFLEImportRequest struct {
 	Text              string `json:"text"`
 	StationLocationID string `json:"station_location_id"`
+	DefaultDate       string `json:"default_date"`
 }
 
 func (s *server) resolveAnalysisScope(w http.ResponseWriter, r *http.Request) (string, []string, bool) {
@@ -115,13 +116,81 @@ func (s *server) handleMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tileURL, attribution := s.mapTileConfig()
+	tileCfg := s.mapTileConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"station":         resp.Station,
 		"paths":           resp.Paths,
 		"grids":           resp.Grids,
-		"map_tile_url":    tileURL,
-		"map_attribution": attribution,
+		"map_tile_url":    tileCfg.URL,
+		"map_attribution": tileCfg.Attribution,
+		"map_subdomains":  tileCfg.Subdomains,
+		"tile_config":     tileCfg,
+	})
+}
+
+func (s *server) handlePublicMap(w http.ResponseWriter, r *http.Request) {
+	appCfg, err := s.settingsService().Load(r.Context())
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load instance settings for public map", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load map settings")
+		return
+	}
+	if !appCfg.EnablePublicMaps {
+		writeError(w, http.StatusNotFound, "public maps are disabled on this instance")
+		return
+	}
+
+	station := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("station")))
+	if station == "" || len(station) > 32 {
+		writeError(w, http.StatusBadRequest, "station callsign is required")
+		return
+	}
+
+	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+	if !ok {
+		return
+	}
+	band := strings.TrimSpace(r.URL.Query().Get("band"))
+
+	if s.deps.DB == nil || s.deps.Analysis == nil {
+		if station != "KF0ACN" {
+			writeError(w, http.StatusNotFound, "public map not found for station")
+			return
+		}
+		s.handleDemoMap(w, r)
+		return
+	}
+
+	var logbookIDs []string
+	if err := s.deps.DB.WithContext(r.Context()).
+		Model(&model.Logbook{}).
+		Where("oqrs_enabled = ? AND UPPER(callsign) = ?", true, station).
+		Pluck("id", &logbookIDs).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to query public map logbooks", "station", station, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load public map")
+		return
+	}
+	if len(logbookIDs) == 0 {
+		writeError(w, http.StatusNotFound, "public map not found for station")
+		return
+	}
+
+	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, band, startPtr, endPtr)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to compute public map data", "station", station, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load public map")
+		return
+	}
+
+	tileCfg := s.mapTileConfig(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"station":         resp.Station,
+		"paths":           resp.Paths,
+		"grids":           resp.Grids,
+		"map_tile_url":    tileCfg.URL,
+		"map_attribution": tileCfg.Attribution,
+		"map_subdomains":  tileCfg.Subdomains,
+		"tile_config":     tileCfg,
 	})
 }
 
@@ -229,7 +298,7 @@ func (s *server) handleImportSimpleFLE(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.deps.DB == nil {
-		records, err := formats.ParseSimpleFLE(strings.NewReader(req.Text))
+		records, err := formats.ParseSimpleFLE(strings.NewReader(req.Text), req.DefaultDate)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -284,7 +353,7 @@ func (s *server) handleImportSimpleFLE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := formats.ImportSimpleFLE(r.Context(), s.deps.QSOs, logbookID, locID, operatorCall, strings.NewReader(req.Text))
+	report, err := formats.ImportSimpleFLE(r.Context(), s.deps.QSOs, logbookID, locID, operatorCall, strings.NewReader(req.Text), req.DefaultDate)
 	if err != nil {
 		if errors.Is(err, formats.ErrInvalidSimpleFLE) {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -320,11 +389,15 @@ func (s *server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.deps.DB == nil {
+		if isAllPersonalExportScope(r) {
+			logbookID = ""
+		}
 		s.handleDemoExportCSV(w, r, logbookID, variant, startPtr, endPtr)
 		return
 	}
 
-	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
 		return
 	}
 
@@ -332,7 +405,7 @@ func (s *server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.csv"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := formats.ExportCSV(r.Context(), s.deps.DB, logbookID, startPtr, endPtr, variant, w); err != nil {
+	if _, err := formats.ExportCSV(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, variant, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream CSV export", "logbook_id", logbookID, "variant", variant, "error", err)
 	}
 }
@@ -350,11 +423,15 @@ func (s *server) handleExportKML(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.deps.DB == nil {
+		if isAllPersonalExportScope(r) {
+			logbookID = ""
+		}
 		s.handleDemoExportKML(w, r, logbookID, startPtr, endPtr)
 		return
 	}
 
-	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
 		return
 	}
 
@@ -362,7 +439,7 @@ func (s *server) handleExportKML(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.kml"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := formats.ExportKML(r.Context(), s.deps.DB, logbookID, startPtr, endPtr, w); err != nil {
+	if _, err := formats.ExportKML(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream KML export", "logbook_id", logbookID, "error", err)
 	}
 }
@@ -389,11 +466,15 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.deps.DB == nil {
+		if isAllPersonalExportScope(r) {
+			logbookID = ""
+		}
 		s.handleDemoExportQSLLabels(w, r, logbookID, format, startPtr, endPtr)
 		return
 	}
 
-	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
 		return
 	}
 
@@ -401,7 +482,7 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="signalbook-qsl-labels.csv"`)
 		w.WriteHeader(http.StatusOK)
-		if _, err := formats.ExportQSLLabelsCSV(r.Context(), s.deps.DB, logbookID, startPtr, endPtr, w); err != nil {
+		if _, err := formats.ExportQSLLabelsCSV(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, w); err != nil {
 			s.deps.Logger.ErrorContext(r.Context(), "failed to stream QSL labels CSV export", "logbook_id", logbookID, "error", err)
 		}
 		return
@@ -410,7 +491,7 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook-qsl-labels.pdf"`)
 	w.WriteHeader(http.StatusOK)
-	if _, err := formats.ExportQSLLabelsPDF(r.Context(), s.deps.DB, logbookID, startPtr, endPtr, w); err != nil {
+	if _, err := formats.ExportQSLLabelsPDF(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream QSL labels PDF export", "logbook_id", logbookID, "error", err)
 	}
 }

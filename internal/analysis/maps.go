@@ -21,29 +21,40 @@ type MapStation struct {
 
 // MapPath represents a single QSO great-circle path endpoint.
 type MapPath struct {
-	Call       string  `json:"call"`
-	Band       string  `json:"band"`
-	Mode       string  `json:"mode"`
-	Grid       string  `json:"grid"`
-	Lat        float64 `json:"lat"`
-	Lon        float64 `json:"lon"`
-	MyLat      float64 `json:"my_lat"`
-	MyLon      float64 `json:"my_lon"`
-	Confirmed  bool    `json:"confirmed"`
-	DistanceKm int     `json:"distance_km"`
-	QSOStart   string  `json:"qso_start"`
+	Call             string  `json:"call"`
+	Band             string  `json:"band"`
+	Mode             string  `json:"mode"`
+	Grid             string  `json:"grid"`
+	Lat              float64 `json:"lat"`
+	Lon              float64 `json:"lon"`
+	MyLat            float64 `json:"my_lat"`
+	MyLon            float64 `json:"my_lon"`
+	Confirmed        bool    `json:"confirmed"`
+	ConfirmedPaper   bool    `json:"confirmed_paper"`
+	ConfirmedLoTW    bool    `json:"confirmed_lotw"`
+	ConfirmedEQSL    bool    `json:"confirmed_eqsl"`
+	ConfirmedQRZ     bool    `json:"confirmed_qrz"`
+	ConfirmedClubLog bool    `json:"confirmed_clublog"`
+	DistanceKm       int     `json:"distance_km"`
+	QSOStart         string  `json:"qso_start"`
 }
 
 // MapGrid represents a deduplicated 4-character Maidenhead grid square summary.
 type MapGrid struct {
-	Grid      string  `json:"grid"`
-	Status    string  `json:"status"`
-	Worked    bool    `json:"worked"`
-	Confirmed bool    `json:"confirmed"`
-	QSOs      int     `json:"qsos"`
-	Count     int     `json:"count"`
-	Lat       float64 `json:"lat"`
-	Lon       float64 `json:"lon"`
+	Grid             string     `json:"grid"`
+	Status           string     `json:"status"`
+	Worked           bool       `json:"worked"`
+	Confirmed        bool       `json:"confirmed"`
+	ConfirmedPaper   bool       `json:"confirmed_paper"`
+	ConfirmedLoTW    bool       `json:"confirmed_lotw"`
+	ConfirmedEQSL    bool       `json:"confirmed_eqsl"`
+	ConfirmedQRZ     bool       `json:"confirmed_qrz"`
+	ConfirmedClubLog bool       `json:"confirmed_clublog"`
+	QSOs             int        `json:"qsos"`
+	Count            int        `json:"count"`
+	Lat              float64    `json:"lat"`
+	Lon              float64    `json:"lon"`
+	LastQSO          *time.Time `json:"last_qso,omitempty"`
 }
 
 // MapResponse is the JSON payload returned for the QSO and Maidenhead grid map views.
@@ -90,12 +101,23 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 	dxccMap := s.loadDXCCMap(ctx)
 
 	type gridAgg struct {
-		confirmed bool
-		count     int
+		confirmed        bool
+		confirmedPaper   bool
+		confirmedLoTW    bool
+		confirmedEQSL    bool
+		confirmedQRZ     bool
+		confirmedClubLog bool
+		count            int
+		lastQSO          time.Time
 	}
 	grids := make(map[string]*gridAgg)
 
 	for _, q := range qsos {
+		confPaper := strings.EqualFold(strings.TrimSpace(q.QSLRcvd), radio.QSLRcvdYes)
+		confLoTW := strings.EqualFold(strings.TrimSpace(q.LoTWQSLRcvd), radio.QSLRcvdYes)
+		confEQSL := strings.EqualFold(strings.TrimSpace(q.EQSLQSLRcvd), radio.QSLRcvdYes)
+		confQRZ := strings.EqualFold(strings.TrimSpace(q.QRZQSLRcvd), radio.QSLRcvdYes)
+		confClubLog := strings.EqualFold(strings.TrimSpace(q.ClubLogQSLRcvd), radio.QSLRcvdYes)
 		confirmed := isConfirmed(q)
 
 		if g4 := normalizeGrid4(q.Grid); g4 != "" {
@@ -107,6 +129,25 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 			agg.count++
 			if confirmed {
 				agg.confirmed = true
+			}
+			if confPaper {
+				agg.confirmedPaper = true
+			}
+			if confLoTW {
+				agg.confirmedLoTW = true
+			}
+			if confEQSL {
+				agg.confirmedEQSL = true
+			}
+			if confQRZ {
+				agg.confirmedQRZ = true
+			}
+			if confClubLog {
+				agg.confirmedClubLog = true
+			}
+			qsoUTC := q.QSOStart.UTC()
+			if !qsoUTC.IsZero() && (agg.lastQSO.IsZero() || qsoUTC.After(agg.lastQSO)) {
+				agg.lastQSO = qsoUTC
 			}
 		}
 
@@ -135,17 +176,22 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 		}
 
 		resp.Paths = append(resp.Paths, MapPath{
-			Call:       q.Call,
-			Band:       q.Band,
-			Mode:       mode,
-			Grid:       strings.ToUpper(strings.TrimSpace(q.Grid)),
-			Lat:        lat,
-			Lon:        lon,
-			MyLat:      myLat,
-			MyLon:      myLon,
-			Confirmed:  confirmed,
-			DistanceKm: distKm,
-			QSOStart:   q.QSOStart.UTC().Format(time.RFC3339),
+			Call:             q.Call,
+			Band:             q.Band,
+			Mode:             mode,
+			Grid:             strings.ToUpper(strings.TrimSpace(q.Grid)),
+			Lat:              lat,
+			Lon:              lon,
+			MyLat:            myLat,
+			MyLon:            myLon,
+			Confirmed:        confirmed,
+			ConfirmedPaper:   confPaper,
+			ConfirmedLoTW:    confLoTW,
+			ConfirmedEQSL:    confEQSL,
+			ConfirmedQRZ:     confQRZ,
+			ConfirmedClubLog: confClubLog,
+			DistanceKm:       distKm,
+			QSOStart:         q.QSOStart.UTC().Format(time.RFC3339),
 		})
 	}
 
@@ -156,15 +202,26 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 		if agg.confirmed {
 			status = "confirmed"
 		}
+		var lastQSO *time.Time
+		if !agg.lastQSO.IsZero() {
+			t := agg.lastQSO
+			lastQSO = &t
+		}
 		resp.Grids = append(resp.Grids, MapGrid{
-			Grid:      g4,
-			Status:    status,
-			Worked:    true,
-			Confirmed: agg.confirmed,
-			QSOs:      agg.count,
-			Count:     agg.count,
-			Lat:       lat,
-			Lon:       lon,
+			Grid:             g4,
+			Status:           status,
+			Worked:           true,
+			Confirmed:        agg.confirmed,
+			ConfirmedPaper:   agg.confirmedPaper,
+			ConfirmedLoTW:    agg.confirmedLoTW,
+			ConfirmedEQSL:    agg.confirmedEQSL,
+			ConfirmedQRZ:     agg.confirmedQRZ,
+			ConfirmedClubLog: agg.confirmedClubLog,
+			QSOs:             agg.count,
+			Count:            agg.count,
+			Lat:              lat,
+			Lon:              lon,
+			LastQSO:          lastQSO,
 		})
 	}
 

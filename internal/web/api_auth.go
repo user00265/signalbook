@@ -383,10 +383,6 @@ func (s *server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	s.handleSetPasswordFromToken(w, r, model.TokenPurposePasswordReset)
 }
 
-func (s *server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
-	s.handleSetPasswordFromToken(w, r, model.TokenPurposeInvite)
-}
-
 func (s *server) handleSetPasswordFromToken(w http.ResponseWriter, r *http.Request, purpose string) {
 	var req struct {
 		Token    string `json:"token"`

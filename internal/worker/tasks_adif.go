@@ -28,18 +28,22 @@ const (
 
 // ADIFImportPayload carries the parameters for a background ADIF import job.
 type ADIFImportPayload struct {
-	LogbookID         string `json:"logbook_id"`
-	StationLocationID string `json:"station_location_id"`
-	OperatorCallsign  string `json:"operator_callsign"`
-	BlobKey           string `json:"blob_key"`
+	LogbookID         string   `json:"logbook_id"`
+	StationLocationID string   `json:"station_location_id"`
+	OperatorCallsign  string   `json:"operator_callsign"`
+	UserID            string   `json:"user_id,omitempty"`
+	BlobNamespace     string   `json:"blob_namespace,omitempty"`
+	BlobKey           string   `json:"blob_key"`
+	MarkUploaded      []string `json:"mark_uploaded,omitempty"`
 }
 
 // ADIFExportPayload carries the parameters for a background ADIF export job.
 type ADIFExportPayload struct {
-	LogbookID string     `json:"logbook_id"`
-	ExportKey string     `json:"export_key"`
-	Start     *time.Time `json:"start,omitempty"`
-	End       *time.Time `json:"end,omitempty"`
+	LogbookID  string     `json:"logbook_id,omitempty"`
+	LogbookIDs []string   `json:"logbook_ids,omitempty"`
+	ExportKey  string     `json:"export_key"`
+	Start      *time.Time `json:"start,omitempty"`
+	End        *time.Time `json:"end,omitempty"`
 }
 
 // RegisterADIFTasks registers the ADIF import and export job handlers on rt.
@@ -74,6 +78,7 @@ func RegisterADIFTasks(
 			payload.StationLocationID,
 			payload.OperatorCallsign,
 			rc,
+			qso.ImportOptions{MarkUploaded: payload.MarkUploaded},
 		)
 		closeErr := rc.Close()
 		if importErr != nil {
@@ -114,6 +119,11 @@ func RegisterADIFTasks(
 			return fmt.Errorf("worker: decode adif export payload: %w", err)
 		}
 
+		logbookIDs := payload.LogbookIDs
+		if len(logbookIDs) == 0 && payload.LogbookID != "" {
+			logbookIDs = []string{payload.LogbookID}
+		}
+
 		pr, pw := io.Pipe()
 		var (
 			exported  int
@@ -123,7 +133,7 @@ func RegisterADIFTasks(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			exported, exportErr = qsos.ExportADIF(ctx, payload.LogbookID, payload.Start, payload.End, pw, version)
+			exported, exportErr = qsos.ExportADIF(ctx, logbookIDs, payload.Start, payload.End, pw, version)
 			_ = pw.CloseWithError(exportErr)
 		}()
 

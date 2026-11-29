@@ -278,7 +278,10 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		HeartbeatInterval: cfg.Worker.HeartbeatInterval,
 		HeartbeatTTL:      cfg.Worker.HeartbeatTTL,
 		OnTaskError: func(taskCtx context.Context, taskType string, taskErr error) {
-			if strings.HasPrefix(taskType, "refdata.") || strings.HasPrefix(taskType, "notifications.") || taskType == worker.TaskScheduledSyncDispatch {
+			if strings.HasPrefix(taskType, "refdata.") ||
+				strings.HasPrefix(taskType, "notifications.") ||
+				strings.HasPrefix(taskType, "maintenance.") ||
+				taskType == worker.TaskScheduledSyncDispatch {
 				mailerSvc.SendTaskErrorAlert(taskCtx, taskType, taskErr)
 			}
 		},
@@ -287,6 +290,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: initialize worker runtime: %w", err)
 	}
 	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
+	worker.RegisterMaintenanceTasks(rt, a.Blobs, logger)
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
 	worker.RegisterSyncTasks(rt, syncerSvc, gormDB, mailerSvc, logger)
@@ -297,6 +301,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	router, err := web.NewRouter(web.Deps{
 		Config:     cfg,
 		DB:         gormDB,
+		HTTPClient: a.HTTPClient,
 		Keyring:    a.Keyring,
 		Blobs:      a.Blobs,
 		Settings:   settingsSvc,
@@ -462,24 +467,19 @@ func (a *App) RunServe(ctx context.Context) error {
 	return serveErr
 }
 
-// RunWorker executes the background worker runtime until ctx is cancelled.
-func (a *App) RunWorker(ctx context.Context) error {
-	return a.Worker.Run(ctx)
-}
-
 // RunMigrate executes a schema migration command (up, down, clear, status).
 func (a *App) RunMigrate(ctx context.Context, action string) error {
-	runner, err := migrate.NewRunner(a.DB, a.Config.Database.Driver)
+	provider, err := migrate.NewProvider(a.DB, a.Config.Database.Driver)
 	if err != nil {
-		return fmt.Errorf("app: create migration runner: %w", err)
+		return fmt.Errorf("app: create migration provider: %w", err)
 	}
 	defer func() {
-		_ = runner.Close()
+		_ = provider.Close()
 	}()
 
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "up":
-		results, err := runner.Up(ctx)
+		results, err := provider.Up(ctx)
 		if err != nil {
 			return fmt.Errorf("app: migrate up: %w", err)
 		}
@@ -493,7 +493,7 @@ func (a *App) RunMigrate(ctx context.Context, action string) error {
 		return nil
 
 	case "down":
-		res, err := runner.Down(ctx)
+		res, err := provider.Down(ctx)
 		if err != nil {
 			return fmt.Errorf("app: migrate down: %w", err)
 		}
@@ -505,7 +505,7 @@ func (a *App) RunMigrate(ctx context.Context, action string) error {
 		return nil
 
 	case "clear":
-		results, err := runner.Clear(ctx)
+		results, err := provider.DownTo(ctx, 0)
 		if err != nil {
 			return fmt.Errorf("app: migrate clear: %w", err)
 		}
@@ -519,7 +519,7 @@ func (a *App) RunMigrate(ctx context.Context, action string) error {
 		return nil
 
 	case "status":
-		statuses, err := runner.Status(ctx)
+		statuses, err := provider.Status(ctx)
 		if err != nil {
 			return fmt.Errorf("app: migrate status: %w", err)
 		}
@@ -537,7 +537,7 @@ func (a *App) RunMigrate(ctx context.Context, action string) error {
 	}
 }
 
-// RunKeyring executes a keyring management command (init, rotate-dek, rewrap-kek, status).
+// RunKeyring executes a keyring management command (init, rotate-dek, rewrap-kek, re-encrypt, status).
 func (a *App) RunKeyring(ctx context.Context, action string, newKeyEnv, newKeyFile string) error {
 	if a.Keyring == nil {
 		return errors.New("app: encryption is disabled or keyring is not initialized")
@@ -578,6 +578,14 @@ func (a *App) RunKeyring(ctx context.Context, action string, newKeyEnv, newKeyFi
 		fmt.Println("keyring: re-wrapped all DEKs with new KEK")
 		return nil
 
+	case "re-encrypt":
+		count, err := a.ReEncryptAll(ctx)
+		if err != nil {
+			return fmt.Errorf("app: re-encrypt rows: %w", err)
+		}
+		fmt.Printf("keyring: re-encrypted %d rows with active DEK\n", count)
+		return nil
+
 	case "status":
 		entries, err := a.Keyring.Status(ctx)
 		if err != nil {
@@ -598,8 +606,118 @@ func (a *App) RunKeyring(ctx context.Context, action string, newKeyEnv, newKeyFi
 		return nil
 
 	default:
-		return fmt.Errorf("app: unknown keyring action %q: expected init, rotate-dek, rewrap-kek, or status", action)
+		return fmt.Errorf("app: unknown keyring action %q: expected init, rotate-dek, rewrap-kek, re-encrypt, or status", action)
 	}
+}
+
+// ReEncryptAll loads every table containing encrypted columns in batches via GORM
+// (decrypting with the original DEK) and saves each row back inside a single
+// transaction so GORM re-encrypts all fields with the active DEK and refreshes
+// blind indexes.
+func (a *App) ReEncryptAll(ctx context.Context) (int, error) {
+	if a.DB == nil {
+		return 0, errors.New("app: database is not configured")
+	}
+	if a.Keyring == nil {
+		return 0, errors.New("app: encryption is disabled or keyring is not initialized")
+	}
+	if _, err := a.Keyring.EnsureActiveDEK(ctx); err != nil {
+		return 0, fmt.Errorf("ensure active DEK: %w", err)
+	}
+
+	var total int
+	err := a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		n, err := reEncryptModel(tx, func(u *model.User) error {
+			if strings.TrimSpace(u.Email) == "" {
+				return nil
+			}
+			bidx, err := a.Keyring.BlindIndex(emailBlindIndexDomain, u.Email)
+			if err != nil {
+				return fmt.Errorf("compute email blind index for user %s: %w", u.ID, err)
+			}
+			u.EmailBlindIndex = hex.EncodeToString(bidx)
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("users: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.InstanceSecret](tx, nil)
+		if err != nil {
+			return fmt.Errorf("instance_secrets: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.ProviderAccount](tx, nil)
+		if err != nil {
+			return fmt.Errorf("provider_accounts: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.StationLocationCredential](tx, nil)
+		if err != nil {
+			return fmt.Errorf("station_location_credentials: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.LoTWCert](tx, nil)
+		if err != nil {
+			return fmt.Errorf("lotw_certs: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.LoTWPendingRenewal](tx, nil)
+		if err != nil {
+			return fmt.Errorf("lotw_pending_renewals: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.OIDCIdentity](tx, nil)
+		if err != nil {
+			return fmt.Errorf("oidc_identities: %w", err)
+		}
+		total += n
+
+		n, err = reEncryptModel[model.OQRSRequest](tx, nil)
+		if err != nil {
+			return fmt.Errorf("oqrs_requests: %w", err)
+		}
+		total += n
+
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+func reEncryptModel[T any](tx *gorm.DB, beforeSave func(*T) error) (int, error) {
+	const batchSize = 100
+	saveDB := tx.Session(&gorm.Session{NewDB: true})
+	var (
+		batch []T
+		count int
+	)
+	err := tx.Session(&gorm.Session{NewDB: true}).FindInBatches(&batch, batchSize, func(_ *gorm.DB, _ int) error {
+		for i := range batch {
+			if beforeSave != nil {
+				if err := beforeSave(&batch[i]); err != nil {
+					return err
+				}
+			}
+			if err := saveDB.Save(&batch[i]).Error; err != nil {
+				return err
+			}
+			count++
+		}
+		return nil
+	}).Error
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // CreateUser creates a local user account together with a default active callsign,
@@ -759,7 +877,7 @@ func (a *App) ImportADIFFile(ctx context.Context, logbookID, locationID, operato
 		return qso.ImportReport{}, fmt.Errorf("app: open ADIF file: %w", err)
 	}
 
-	report, importErr := a.QSOs.ImportADIF(ctx, logbookID, locationID, operatorCallsign, f)
+	report, importErr := a.QSOs.ImportADIF(ctx, logbookID, locationID, operatorCallsign, f, qso.ImportOptions{})
 	closeErr := f.Close()
 	if importErr != nil {
 		return report, fmt.Errorf("app: import ADIF file: %w", importErr)

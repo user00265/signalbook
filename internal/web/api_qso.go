@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,26 +22,14 @@ import (
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/worker"
 )
 
 const (
-	// TaskTypeADIFImport is the queue task type for asynchronous ADIF imports.
-	TaskTypeADIFImport = "adif.import"
-
 	maxADIFUploadBytes    = 64 << 20 // 64 MiB
 	adifMultipartMemBytes = 32 << 20 // 32 MiB
 	adifUploadTTL         = 24 * time.Hour
 )
-
-// ADIFImportPayload is the JSON payload enqueued for background ADIF import jobs.
-type ADIFImportPayload struct {
-	LogbookID         string `json:"logbook_id"`
-	StationLocationID string `json:"station_location_id"`
-	OperatorCallsign  string `json:"operator_callsign"`
-	UserID            string `json:"user_id"`
-	BlobNamespace     string `json:"blob_namespace"`
-	BlobKey           string `json:"blob_key"`
-}
 
 func (s *server) requireQSOService(w http.ResponseWriter) bool {
 	if s.deps.QSOs == nil {
@@ -141,6 +130,19 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid QSO payload")
 		return
+	}
+
+	if s.deps.Settings != nil {
+		modes, err := s.deps.Settings.ListModes(r.Context())
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load configured modes for QSO validation", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate QSO mode")
+			return
+		}
+		if isModeDisabled(modes, input.Mode, input.Submode) {
+			writeError(w, http.StatusBadRequest, "mode is disabled by the instance administrator")
+			return
+		}
 	}
 
 	input.LogbookID = logbookID
@@ -412,9 +414,13 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	markUploaded := parseMarkUploadedForm(r)
 	syncParam := strings.TrimSpace(r.URL.Query().Get("sync"))
-	if syncParam == "1" || strings.EqualFold(syncParam, "true") {
-		report, err := s.deps.QSOs.ImportADIF(r.Context(), logbookID, locID, operatorCall, file)
+	modeParam := strings.TrimSpace(r.FormValue("mode"))
+	if syncParam == "1" || strings.EqualFold(syncParam, "true") || strings.EqualFold(modeParam, "sync") {
+		report, err := s.deps.QSOs.ImportADIF(r.Context(), logbookID, locID, operatorCall, file, qso.ImportOptions{
+			MarkUploaded: markUploaded,
+		})
 		if err != nil {
 			s.deps.Logger.ErrorContext(r.Context(), "inline ADIF import failed", "logbook_id", logbookID, "error", err)
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -447,13 +453,14 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payloadBytes, err := json.Marshal(ADIFImportPayload{
+	payloadBytes, err := json.Marshal(worker.ADIFImportPayload{
 		LogbookID:         logbookID,
 		StationLocationID: locID,
 		OperatorCallsign:  operatorCall,
 		UserID:            userID,
 		BlobNamespace:     string(blobstore.NamespaceUploads),
 		BlobKey:           blobKey,
+		MarkUploaded:      markUploaded,
 	})
 	if err != nil {
 		_ = s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, blobKey)
@@ -462,7 +469,7 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID, err := s.deps.Queue.Enqueue(r.Context(), TaskTypeADIFImport, payloadBytes, queue.EnqueueOptions{})
+	jobID, err := s.deps.Queue.Enqueue(r.Context(), worker.TaskADIFImport, payloadBytes, queue.EnqueueOptions{})
 	if err != nil {
 		_ = s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, blobKey)
 		s.deps.Logger.ErrorContext(r.Context(), "failed to enqueue ADIF import job", "logbook_id", logbookID, "error", err)
@@ -476,8 +483,186 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func parseMarkUploadedForm(r *http.Request) []string {
+	var rawVals []string
+	if r.MultipartForm != nil {
+		rawVals = append(rawVals, r.MultipartForm.Value["mark_uploaded"]...)
+	} else if r.Form != nil {
+		rawVals = append(rawVals, r.Form["mark_uploaded"]...)
+	}
+	if len(rawVals) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(rawVals))
+	out := make([]string, 0, len(rawVals))
+	for _, entry := range rawVals {
+		for _, part := range strings.Split(entry, ",") {
+			svc := strings.ToLower(strings.TrimSpace(part))
+			if svc == "" {
+				continue
+			}
+			if _, dup := seen[svc]; dup {
+				continue
+			}
+			seen[svc] = struct{}{}
+			out = append(out, svc)
+		}
+	}
+	return out
+}
+
+func isAllPersonalExportScope(r *http.Request) bool {
+	q := r.URL.Query()
+	if strings.EqualFold(strings.TrimSpace(q.Get("scope")), "all_personal") {
+		return true
+	}
+	raw := strings.TrimSpace(q.Get("personal_scope"))
+	return raw == "1" || strings.EqualFold(raw, "true")
+}
+
+func (s *server) resolveExportLogbookIDs(w http.ResponseWriter, r *http.Request, logbookID string) ([]string, bool) {
+	if !isAllPersonalExportScope(r) {
+		if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+			return nil, false
+		}
+		return []string{logbookID}, true
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return nil, false
+	}
+
+	type memberLogbook struct {
+		LogbookID string
+		Role      string
+	}
+	var rows []memberLogbook
+	err := s.deps.DB.WithContext(r.Context()).
+		Table("logbook_members").
+		Select("logbook_members.logbook_id, logbook_members.role").
+		Joins("JOIN logbooks ON logbooks.id = logbook_members.logbook_id").
+		Where("logbook_members.user_id = ? AND logbooks.is_club = ?", userID, false).
+		Order("logbooks.created_at ASC").
+		Scan(&rows).Error
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to resolve personal export logbooks", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to resolve export scope")
+		return nil, false
+	}
+
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if authz.Can(row.Role, authz.ActionExportADIF) {
+			ids = append(ids, row.LogbookID)
+		}
+	}
+	if len(ids) == 0 {
+		writeError(w, http.StatusForbidden, "no exportable personal logbooks found")
+		return nil, false
+	}
+	return ids, true
+}
+
 func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		if isAllPersonalExportScope(r) {
+			logbookID = ""
+		}
+		s.handleDemoLogbookExportADIF(w, r, logbookID)
+		return
+	}
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+	if !ok {
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.adi"`)
+	w.WriteHeader(http.StatusOK)
+
+	if _, err := s.deps.QSOs.ExportADIF(r.Context(), logbookIDs, startPtr, endPtr, w, s.deps.Version); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to stream ADIF export", "logbook_id", logbookID, "error", err)
+	}
+}
+
+func (s *server) handleEnqueueADIFExport(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		s.handleDemoExport(w, r)
+		return
+	}
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+	if s.deps.Blobs == nil || s.deps.Queue == nil {
+		writeError(w, http.StatusServiceUnavailable, "background export queue or blob storage is not configured")
+		return
+	}
+
+	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+	if !ok {
+		return
+	}
+
+	exportID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate ADIF export ID", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue ADIF export")
+		return
+	}
+
+	exportKey := fmt.Sprintf("adif/%s/%s.adi", logbookID, exportID)
+	payloadBytes, err := json.Marshal(worker.ADIFExportPayload{
+		LogbookID:  logbookID,
+		LogbookIDs: logbookIDs,
+		ExportKey:  exportKey,
+		Start:      startPtr,
+		End:        endPtr,
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to encode ADIF export job payload", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue ADIF export")
+		return
+	}
+
+	jobID, err := s.deps.Queue.Enqueue(r.Context(), worker.TaskADIFExport, payloadBytes, queue.EnqueueOptions{})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to enqueue ADIF export job", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to enqueue ADIF export")
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id":       jobID,
+		"export_id":    exportID,
+		"status":       queue.StatusPending,
+		"download_url": fmt.Sprintf("/api/logbooks/%s/export/adif/%s", logbookID, exportID),
+	})
+}
+
+func (s *server) handleDownloadADIFExport(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	exportID := strings.TrimSpace(chi.URLParam(r, "exportId"))
+	if logbookID == "" || exportID == "" || strings.ContainsAny(exportID, "/\\") || strings.Contains(exportID, "..") {
+		writeError(w, http.StatusBadRequest, "invalid export identifier")
+		return
+	}
 	if s.deps.DB == nil {
 		s.handleDemoLogbookExportADIF(w, r, logbookID)
 		return
@@ -485,34 +670,39 @@ func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
 		return
 	}
-	if !s.requireQSOService(w) {
+	if s.deps.Blobs == nil {
+		writeError(w, http.StatusServiceUnavailable, "blob storage is not configured")
 		return
 	}
 
-	var startPtr, endPtr *time.Time
-	if rawStart := strings.TrimSpace(r.URL.Query().Get("start")); rawStart != "" {
-		t, err := parseQueryTimeUTC(rawStart)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid start time format")
+	exportKey := fmt.Sprintf("adif/%s/%s.adi", logbookID, exportID)
+	rc, meta, err := s.deps.Blobs.Get(r.Context(), blobstore.NamespaceExports, exportKey)
+	if err != nil {
+		if errors.Is(err, blobstore.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "ADIF export not found or expired")
 			return
 		}
-		startPtr = &t
+		s.deps.Logger.ErrorContext(r.Context(), "failed to read ADIF export blob", "logbook_id", logbookID, "export_key", exportKey, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load ADIF export")
+		return
 	}
-	if rawEnd := strings.TrimSpace(r.URL.Query().Get("end")); rawEnd != "" {
-		t, err := parseQueryTimeUTC(rawEnd)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid end time format")
-			return
-		}
-		endPtr = &t
-	}
+	defer func() {
+		_ = rc.Close()
+	}()
 
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	contentType := meta.ContentType
+	if contentType == "" {
+		contentType = "text/plain; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.adi"`)
+	if meta.Size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
+	}
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := s.deps.QSOs.ExportADIF(r.Context(), logbookID, startPtr, endPtr, w, s.deps.Version); err != nil {
-		s.deps.Logger.ErrorContext(r.Context(), "failed to stream ADIF export", "logbook_id", logbookID, "error", err)
+	if _, err := io.Copy(w, rc); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to stream ADIF export blob", "logbook_id", logbookID, "export_key", exportKey, "error", err)
 	}
 }
 
@@ -801,6 +991,38 @@ func (s *server) handleDemoLogbookExportADIF(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+}
+
+func isModeDisabled(modes []model.AppMode, rawMode, rawSubmode string) bool {
+	if len(modes) == 0 {
+		return false
+	}
+	mode := strings.ToUpper(strings.TrimSpace(rawMode))
+	submode := strings.ToUpper(strings.TrimSpace(rawSubmode))
+	if mode == "" && submode == "" {
+		return false
+	}
+
+	disabledPairs := make(map[string]bool)
+	disabledSubmodes := make(map[string]bool)
+	for _, m := range modes {
+		if m.Enabled {
+			continue
+		}
+		mm := strings.ToUpper(strings.TrimSpace(m.Mode))
+		sm := strings.ToUpper(strings.TrimSpace(m.Submode))
+		disabledPairs[mm+"|"+sm] = true
+		if sm != "" {
+			disabledSubmodes[sm] = true
+		}
+	}
+	if len(disabledPairs) == 0 {
+		return false
+	}
+	if submode != "" {
+		return disabledPairs[mode+"|"+submode]
+	}
+	return disabledPairs[mode+"|"] || disabledSubmodes[mode]
 }
 
 func stringField(m map[string]any, key string) string {

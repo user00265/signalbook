@@ -66,14 +66,37 @@ type DistanceRecord struct {
 	QSOStart    string `json:"qso_start"`
 }
 
+// QSLBreakdownRow holds per-service QSL confirmation totals grouped by band or mode.
+type QSLBreakdownRow struct {
+	Band      string `json:"band,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Total     int    `json:"total"`
+	LoTW      int    `json:"lotw"`
+	QRZ       int    `json:"qrz"`
+	EQSL      int    `json:"eqsl"`
+	Paper     int    `json:"paper"`
+	ClubLog   int    `json:"clublog"`
+	Confirmed int    `json:"confirmed"`
+}
+
+// TimelineRow holds yearly QSO and confirmation totals for the logbook timeline.
+type TimelineRow struct {
+	Year      int `json:"year"`
+	QSOs      int `json:"qsos"`
+	Confirmed int `json:"confirmed"`
+}
+
 // StatsResponse is the JSON payload returned by the statistics endpoint.
 type StatsResponse struct {
-	Summary         StatsSummary     `json:"summary"`
-	BandMode        []BandModeRow    `json:"band_mode"`
-	Yearly          []YearlyStat     `json:"yearly"`
-	Continents      []ContinentStat  `json:"continents"`
-	TopDXCC         []DXCCStat       `json:"top_dxcc"`
-	DistanceRecords []DistanceRecord `json:"distance_records"`
+	Summary         StatsSummary      `json:"summary"`
+	BandMode        []BandModeRow     `json:"band_mode"`
+	Yearly          []YearlyStat      `json:"yearly"`
+	Continents      []ContinentStat   `json:"continents"`
+	TopDXCC         []DXCCStat        `json:"top_dxcc"`
+	DistanceRecords []DistanceRecord  `json:"distance_records"`
+	QSLByBand       []QSLBreakdownRow `json:"qsl_by_band"`
+	QSLByMode       []QSLBreakdownRow `json:"qsl_by_mode"`
+	Timeline        []TimelineRow     `json:"timeline"`
 }
 
 var continentNames = map[string]string{
@@ -95,6 +118,9 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 		Continents:      make([]ContinentStat, 0),
 		TopDXCC:         make([]DXCCStat, 0),
 		DistanceRecords: make([]DistanceRecord, 0),
+		QSLByBand:       make([]QSLBreakdownRow, 0),
+		QSLByMode:       make([]QSLBreakdownRow, 0),
+		Timeline:        make([]TimelineRow, 0),
 	}
 	if len(logbookIDs) == 0 {
 		return resp, nil
@@ -126,7 +152,10 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 	dxccMap := s.loadDXCCMap(ctx)
 
 	bandModeMap := make(map[string]*BandModeRow)
+	qslByBandMap := make(map[string]*QSLBreakdownRow)
+	qslByModeMap := make(map[string]*QSLBreakdownRow)
 	yearlyMap := make(map[int]int)
+	yearlyConfirmedMap := make(map[int]int)
 	continentMap := make(map[string]int)
 	dxccCounts := make(map[int]*DXCCStat)
 	bestDistByBand := make(map[string]DistanceRecord)
@@ -134,8 +163,15 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 	gridsSeen := make(map[string]struct{})
 
 	for _, q := range qsos {
+		lotwConf := strings.EqualFold(strings.TrimSpace(q.LoTWQSLRcvd), radio.QSLRcvdYes)
+		qrzConf := strings.EqualFold(strings.TrimSpace(q.QRZQSLRcvd), radio.QSLRcvdYes)
+		eqslConf := strings.EqualFold(strings.TrimSpace(q.EQSLQSLRcvd), radio.QSLRcvdYes)
+		paperConf := strings.EqualFold(strings.TrimSpace(q.QSLRcvd), radio.QSLRcvdYes)
+		clublogConf := strings.EqualFold(strings.TrimSpace(q.ClubLogQSLRcvd), radio.QSLRcvdYes)
+		confirmed := isConfirmed(q)
+
 		resp.Summary.TotalQSOs++
-		if isConfirmed(q) {
+		if confirmed {
 			resp.Summary.ConfirmedQSOs++
 		}
 
@@ -169,11 +205,65 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 			row.Other++
 		}
 
+		qslBand, ok := qslByBandMap[band]
+		if !ok {
+			qslBand = &QSLBreakdownRow{Band: band}
+			qslByBandMap[band] = qslBand
+		}
+		qslBand.Total++
+		if lotwConf {
+			qslBand.LoTW++
+		}
+		if qrzConf {
+			qslBand.QRZ++
+		}
+		if eqslConf {
+			qslBand.EQSL++
+		}
+		if paperConf {
+			qslBand.Paper++
+		}
+		if clublogConf {
+			qslBand.ClubLog++
+		}
+		if confirmed {
+			qslBand.Confirmed++
+		}
+
+		qslMode, ok := qslByModeMap[modeKey]
+		if !ok {
+			qslMode = &QSLBreakdownRow{Mode: modeKey}
+			qslByModeMap[modeKey] = qslMode
+		}
+		qslMode.Total++
+		if lotwConf {
+			qslMode.LoTW++
+		}
+		if qrzConf {
+			qslMode.QRZ++
+		}
+		if eqslConf {
+			qslMode.EQSL++
+		}
+		if paperConf {
+			qslMode.Paper++
+		}
+		if clublogConf {
+			qslMode.ClubLog++
+		}
+		if confirmed {
+			qslMode.Confirmed++
+		}
+
 		if g4 := normalizeGrid4(q.Grid); g4 != "" {
 			gridsSeen[g4] = struct{}{}
 		}
 
-		yearlyMap[q.QSOStart.UTC().Year()]++
+		yr := q.QSOStart.UTC().Year()
+		yearlyMap[yr]++
+		if confirmed {
+			yearlyConfirmedMap[yr]++
+		}
 
 		continent := resolveContinent(q, dxccMap)
 		if continent != "" {
@@ -261,9 +351,38 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 
 	for year, count := range yearlyMap {
 		resp.Yearly = append(resp.Yearly, YearlyStat{Year: year, QSOs: count})
+		resp.Timeline = append(resp.Timeline, TimelineRow{
+			Year:      year,
+			QSOs:      count,
+			Confirmed: yearlyConfirmedMap[year],
+		})
 	}
 	sort.Slice(resp.Yearly, func(i, j int) bool {
 		return resp.Yearly[i].Year < resp.Yearly[j].Year
+	})
+	sort.Slice(resp.Timeline, func(i, j int) bool {
+		return resp.Timeline[i].Year < resp.Timeline[j].Year
+	})
+
+	for _, row := range qslByBandMap {
+		resp.QSLByBand = append(resp.QSLByBand, *row)
+	}
+	sort.Slice(resp.QSLByBand, func(i, j int) bool {
+		ri, rj := bandRank(resp.QSLByBand[i].Band), bandRank(resp.QSLByBand[j].Band)
+		if ri != rj {
+			return ri < rj
+		}
+		return resp.QSLByBand[i].Band < resp.QSLByBand[j].Band
+	})
+
+	for _, row := range qslByModeMap {
+		resp.QSLByMode = append(resp.QSLByMode, *row)
+	}
+	sort.Slice(resp.QSLByMode, func(i, j int) bool {
+		if resp.QSLByMode[i].Total != resp.QSLByMode[j].Total {
+			return resp.QSLByMode[i].Total > resp.QSLByMode[j].Total
+		}
+		return resp.QSLByMode[i].Mode < resp.QSLByMode[j].Mode
 	})
 
 	for code, count := range continentMap {

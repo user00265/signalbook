@@ -2,7 +2,6 @@
 package migrate
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,13 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// Runner executes schema migrations via Goose over a GORM handle.
-type Runner struct {
-	provider *goose.Provider
-}
-
-// NewRunner constructs a migration runner for the given GORM handle and SQL driver.
-func NewRunner(gormDB *gorm.DB, driver string) (*Runner, error) {
+// NewProvider constructs a Goose migration provider for the given GORM handle and SQL driver.
+func NewProvider(gormDB *gorm.DB, driver string) (*goose.Provider, error) {
 	if gormDB == nil {
 		return nil, errors.New("migrate: gormDB is required")
 	}
@@ -53,30 +47,5 @@ func NewRunner(gormDB *gorm.DB, driver string) (*Runner, error) {
 		return nil, fmt.Errorf("migrate: create goose provider: %w", err)
 	}
 
-	return &Runner{provider: provider}, nil
-}
-
-// Up applies all pending migrations.
-func (r *Runner) Up(ctx context.Context) ([]*goose.MigrationResult, error) {
-	return r.provider.Up(ctx)
-}
-
-// Down rolls back the most recently applied migration.
-func (r *Runner) Down(ctx context.Context) (*goose.MigrationResult, error) {
-	return r.provider.Down(ctx)
-}
-
-// Clear rolls back all applied migrations down to version 0.
-func (r *Runner) Clear(ctx context.Context) ([]*goose.MigrationResult, error) {
-	return r.provider.DownTo(ctx, 0)
-}
-
-// Status returns the current state of every registered migration.
-func (r *Runner) Status(ctx context.Context) ([]*goose.MigrationStatus, error) {
-	return r.provider.Status(ctx)
-}
-
-// Close releases resources held by the underlying Goose provider.
-func (r *Runner) Close() error {
-	return r.provider.Close()
+	return provider, nil
 }

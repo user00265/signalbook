@@ -54,14 +54,14 @@ var standardCSVHeader = []string{
 	"comment",
 }
 
-// ExportCSV streams QSOs from logbookID in keyset batches and writes CSV rows
+// ExportCSV streams QSOs from logbookIDs in keyset batches and writes CSV rows
 // to w. Supported variants are "standard" (default when empty) and "sota"
 // (SOTA CSV v2). The [start, end) time range is half-open: start is inclusive
 // and end is exclusive.
 func ExportCSV(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 	variant string,
 	w io.Writer,
@@ -85,7 +85,7 @@ func ExportCSV(
 		}
 	}
 
-	count, err := forEachQSO(ctx, db, logbookID, start, end, nil, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, logbookIDs, start, end, nil, func(q model.QSO) error {
 		var row []string
 		if v == "sota" {
 			row = formatSOTACSVRow(q)
@@ -188,12 +188,29 @@ func sotaMode(mode, submode string) string {
 	}
 }
 
+func normalizeLogbookIDs(logbookIDs []string) []string {
+	clean := make([]string, 0, len(logbookIDs))
+	seen := make(map[string]struct{}, len(logbookIDs))
+	for _, raw := range logbookIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	return clean
+}
+
 // forEachQSO streams QSOs in keyset order (qso_start ASC, id ASC) over the
 // half-open [start, end) time range, calling fn for each row.
 func forEachQSO(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 	extraWhere func(*gorm.DB) *gorm.DB,
 	fn func(model.QSO) error,
@@ -201,8 +218,8 @@ func forEachQSO(
 	if db == nil {
 		return 0, fmt.Errorf("%w: nil database", ErrInvalidExportInput)
 	}
-	logbookID = strings.TrimSpace(logbookID)
-	if logbookID == "" {
+	cleanIDs := normalizeLogbookIDs(logbookIDs)
+	if len(cleanIDs) == 0 {
 		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidExportInput)
 	}
 
@@ -217,7 +234,7 @@ func forEachQSO(
 			return processed, err
 		}
 
-		query := db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id = ?", logbookID)
+		query := db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id IN ?", cleanIDs)
 		if extraWhere != nil {
 			query = extraWhere(query)
 		}

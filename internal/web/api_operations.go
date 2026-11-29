@@ -166,6 +166,70 @@ func (s *server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
+func (s *server) handleOIDCRefresh(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Config == nil || !s.deps.Config.OIDC.Enabled || s.deps.OIDC == nil {
+		writeError(w, http.StatusNotFound, "OIDC authentication is not enabled")
+		return
+	}
+	if s.deps.DB == nil {
+		writeError(w, http.StatusBadRequest, "OIDC refresh is unavailable in demo mode")
+		return
+	}
+
+	ctx := r.Context()
+	userID, ok := userIDFromContext(ctx)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var identity model.OIDCIdentity
+	if err := s.deps.DB.WithContext(ctx).
+		Where("user_id = ? AND refresh_token <> ''", userID).
+		Order("updated_at DESC").
+		First(&identity).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "no refreshable OIDC identity found for this account")
+			return
+		}
+		s.deps.Logger.ErrorContext(ctx, "failed to load OIDC identity for refresh", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load OIDC identity")
+		return
+	}
+
+	refreshed, err := s.deps.OIDC.Refresh(ctx, identity.RefreshToken)
+	if err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to refresh OIDC token", "user_id", userID, "issuer", identity.Issuer, "error", err)
+		writeError(w, http.StatusBadGateway, "failed to refresh OIDC token with identity provider")
+		return
+	}
+
+	now := time.Now().UTC()
+	if refreshed.RefreshToken != "" {
+		identity.RefreshToken = refreshed.RefreshToken
+	}
+	if strings.TrimSpace(refreshed.Email) != "" {
+		identity.Email = strings.TrimSpace(refreshed.Email)
+	}
+	if !refreshed.ExpiresAt.IsZero() {
+		exp := refreshed.ExpiresAt.UTC()
+		identity.TokenExpiresAt = &exp
+	}
+	identity.UpdatedAt = now
+
+	if err := s.deps.DB.WithContext(ctx).Save(&identity).Error; err != nil {
+		s.deps.Logger.ErrorContext(ctx, "failed to persist refreshed OIDC identity", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to save refreshed OIDC token")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"issuer":           identity.Issuer,
+		"subject":          identity.Subject,
+		"token_expires_at": identity.TokenExpiresAt,
+	})
+}
+
 func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTokenResult) (model.User, error) {
 	now := time.Now().UTC()
 	var expiresAt *time.Time
@@ -468,11 +532,15 @@ func (s *server) handleExportCabrillo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.deps.DB == nil {
+		if isAllPersonalExportScope(r) {
+			logbookID = ""
+		}
 		s.handleDemoExportCabrillo(w, r, logbookID, startPtr, endPtr, opts)
 		return
 	}
 
-	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
 		return
 	}
 
@@ -480,7 +548,7 @@ func (s *server) handleExportCabrillo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.cbr"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := formats.ExportCabrillo(r.Context(), s.deps.DB, logbookID, startPtr, endPtr, opts, w); err != nil {
+	if _, err := formats.ExportCabrillo(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, opts, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream Cabrillo export", "logbook_id", logbookID, "error", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/worker"
@@ -555,11 +556,309 @@ func (s *server) handleRunSystemTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func isKnownRefTask(name string) bool {
+func (s *server) handleAdminUpdateSystemTask(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "task name is required")
+		return
+	}
+
+	def, ok := findRefTaskDef(name)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "unknown reference data task")
+		return
+	}
+
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled boolean is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"task": systemTaskResponse{
+				Name:    def.Name,
+				Label:   def.Label,
+				Cadence: def.Cadence,
+				Enabled: *req.Enabled,
+			},
+		})
+		return
+	}
+
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.deps.RefData == nil {
+		writeError(w, http.StatusServiceUnavailable, "reference data service is not configured")
+		return
+	}
+
+	st, err := s.deps.RefData.SetTaskEnabled(r.Context(), def.Name, def.Cadence, *req.Enabled)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to update reference data task enabled state", "task", def.Name, "enabled", *req.Enabled, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update task state")
+		return
+	}
+
+	cadence := def.Cadence
+	if strings.TrimSpace(st.Cadence) != "" {
+		cadence = st.Cadence
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task": systemTaskResponse{
+			Name:          def.Name,
+			Label:         def.Label,
+			Cadence:       cadence,
+			Enabled:       st.Enabled,
+			LastRun:       st.LastRunAt,
+			LastSuccessAt: st.LastSuccessAt,
+			LastResult:    st.LastResult,
+			LastError:     st.LastError,
+		},
+	})
+}
+
+func findRefTaskDef(name string) (worker.RefTaskDef, bool) {
 	for _, def := range worker.RefTaskDefs() {
 		if def.Name == name {
-			return true
+			return def, true
 		}
 	}
-	return false
+	return worker.RefTaskDef{}, false
+}
+
+func isKnownRefTask(name string) bool {
+	_, ok := findRefTaskDef(name)
+	return ok
+}
+
+type hamOfNoteItem struct {
+	Call        string `json:"call"`
+	Description string `json:"description"`
+	LinkName    string `json:"link_name,omitempty"`
+	LinkURL     string `json:"link_url,omitempty"`
+}
+
+type awardRefItem struct {
+	Code    string `json:"code"`
+	Name    string `json:"name"`
+	Country string `json:"country"`
+	Grid    string `json:"grid"`
+}
+
+var likeWildcardStripper = strings.NewReplacer("%", "", "_", "")
+
+func (s *server) handleRefdataLookup(w http.ResponseWriter, r *http.Request) {
+	q := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("q")))
+	scp := make([]string, 0)
+	hams := make([]hamOfNoteItem, 0)
+	if q == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scp":          scp,
+			"hams_of_note": hams,
+		})
+		return
+	}
+
+	baseCall := radio.ParseCallsign(q).Base
+
+	if s.deps.DB == nil {
+		demoSCP := []string{
+			"DL1ABC", "G3PQA", "JA1YVT", "K1JT", "K5UR", "K6WX",
+			"KF0ACN", "KP4JRS", "N0HAM", "PY2EX", "VE3VIG", "VK2BKM",
+			"W0NE", "W1AW", "W1AW/P",
+		}
+		for _, c := range demoSCP {
+			if strings.HasPrefix(c, q) {
+				scp = append(scp, c)
+				if len(scp) >= 15 {
+					break
+				}
+			}
+		}
+		demoHams := []hamOfNoteItem{
+			{Call: "W1AW", Description: "ARRL Headquarters Station"},
+			{Call: "K1JT", Description: "Joe Taylor, creator of WSJT-X and FT8"},
+			{Call: "KF0ACN", Description: "Demo Station Operator"},
+		}
+		for _, h := range demoHams {
+			if h.Call == q || (baseCall != "" && h.Call == baseCall) {
+				hams = append(hams, h)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scp":          scp,
+			"hams_of_note": hams,
+		})
+		return
+	}
+
+	prefix := likeWildcardStripper.Replace(q)
+	if prefix != "" {
+		if err := s.deps.DB.WithContext(r.Context()).
+			Model(&model.SCPCallsign{}).
+			Where("callsign LIKE ?", prefix+"%").
+			Order("callsign ASC").
+			Limit(15).
+			Pluck("callsign", &scp).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to query SCP callsigns", "prefix", prefix, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to look up SCP callsigns")
+			return
+		}
+		if scp == nil {
+			scp = make([]string, 0)
+		}
+	}
+
+	candidates := []string{q}
+	if baseCall != "" && baseCall != q {
+		candidates = append(candidates, baseCall)
+	}
+	var notes []model.HamOfNote
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("callsign IN ?", candidates).
+		Order("callsign ASC").
+		Find(&notes).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to query hams of note", "callsign", q, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to look up hams of note")
+		return
+	}
+	for _, n := range notes {
+		hams = append(hams, hamOfNoteItem{
+			Call:        n.Callsign,
+			Description: n.Description,
+			LinkName:    n.LinkName,
+			LinkURL:     n.LinkURL,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scp":          scp,
+		"hams_of_note": hams,
+	})
+}
+
+func (s *server) handleRefdataAwards(w http.ResponseWriter, r *http.Request) {
+	program := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("program")))
+	switch program {
+	case "sota", "pota", "wwff", "iota", "dok", "rda":
+	default:
+		writeError(w, http.StatusBadRequest, "program must be one of sota, pota, wwff, iota, dok, rda")
+		return
+	}
+
+	q := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("q")))
+	items := make([]awardRefItem, 0)
+
+	if s.deps.DB == nil {
+		demoRefs := map[string][]awardRefItem{
+			"pota": {
+				{Code: "US-0001", Name: "Acadia National Park", Country: "US-ME", Grid: "FN54"},
+				{Code: "US-1234", Name: "Fort Snelling State Park", Country: "US-MN", Grid: "EN34"},
+				{Code: "US-2485", Name: "Minnehaha Regional Park", Country: "US-MN", Grid: "EN34"},
+			},
+			"sota": {
+				{Code: "W0M/SD-001", Name: "Black Elk Peak", Country: "South Dakota", Grid: "DN83"},
+				{Code: "W7W/KG-001", Name: "Mount Rainier", Country: "Washington", Grid: "CN96"},
+			},
+			"wwff": {
+				{Code: "KFF-0001", Name: "Acadia National Park", Country: "United States", Grid: "FN54"},
+				{Code: "DLFF-0001", Name: "Bayerischer Wald", Country: "Germany", Grid: "JN68"},
+			},
+			"iota": {
+				{Code: "EU-005", Name: "Great Britain", Country: "United Kingdom", Grid: "IO91"},
+				{Code: "NA-001", Name: "Bahamas", Country: "Bahamas", Grid: "FL15"},
+			},
+			"dok": {
+				{Code: "A01", Name: "Freiburg", Country: "Baden", Grid: "JN37"},
+				{Code: "B12", Name: "Nuremberg", Country: "Franken", Grid: "JN59"},
+			},
+			"rda": {
+				{Code: "MO-01", Name: "Balashikha", Country: "Moscow Oblast", Grid: "KO85"},
+				{Code: "SP-01", Name: "Admiralteysky", Country: "Saint Petersburg", Grid: "KO59"},
+			},
+		}
+		for _, item := range demoRefs[program] {
+			if q == "" || strings.HasPrefix(strings.ToUpper(item.Code), q) {
+				items = append(items, item)
+				if len(items) >= 20 {
+					break
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		return
+	}
+
+	prefix := likeWildcardStripper.Replace(q)
+	query := s.deps.DB.WithContext(r.Context()).
+		Model(&model.AwardReference{}).
+		Where("program = ? AND active = ?", program, true)
+	if prefix != "" {
+		query = query.Where("UPPER(reference) LIKE ?", prefix+"%")
+	}
+
+	var rows []model.AwardReference
+	if err := query.Order("reference ASC").Limit(20).Find(&rows).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to query award references", "program", program, "prefix", prefix, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to look up award references")
+		return
+	}
+
+	for _, row := range rows {
+		items = append(items, awardRefItem{
+			Code:    row.Reference,
+			Name:    row.Name,
+			Country: row.LocationDesc,
+			Grid:    row.Grid,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *server) handleRefdataVUCC(w http.ResponseWriter, r *http.Request) {
+	grid := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("grid")))
+	if len(grid) > 4 {
+		grid = grid[:4]
+	}
+	if len(grid) != 4 {
+		writeError(w, http.StatusBadRequest, "grid must be a 4-character Maidenhead locator")
+		return
+	}
+
+	if s.deps.DB == nil {
+		valid := grid[0] >= 'A' && grid[0] <= 'R' &&
+			grid[1] >= 'A' && grid[1] <= 'R' &&
+			grid[2] >= '0' && grid[2] <= '9' &&
+			grid[3] >= '0' && grid[3] <= '9'
+		writeJSON(w, http.StatusOK, map[string]any{
+			"grid":       grid,
+			"valid_vucc": valid,
+		})
+		return
+	}
+
+	var count int64
+	if err := s.deps.DB.WithContext(r.Context()).
+		Model(&model.VUCCGrid{}).
+		Where("UPPER(gridsquare) = ?", grid).
+		Count(&count).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to query VUCC grids", "grid", grid, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to check VUCC grid")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"grid":       grid,
+		"valid_vucc": count > 0,
+	})
 }

@@ -44,7 +44,7 @@ var qslLabelCSVHeader = []string{
 func ExportQSLLabelsCSV(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 	w io.Writer,
 ) (int, error) {
@@ -52,7 +52,7 @@ func ExportQSLLabelsCSV(
 		return 0, fmt.Errorf("%w: nil writer", ErrInvalidExportInput)
 	}
 
-	extraWhere, err := qslLabelFilter(ctx, db, logbookID, start, end)
+	extraWhere, err := qslLabelFilter(ctx, db, logbookIDs, start, end)
 	if err != nil {
 		return 0, err
 	}
@@ -62,7 +62,7 @@ func ExportQSLLabelsCSV(
 		return 0, fmt.Errorf("formats: write qsl label csv header: %w", err)
 	}
 
-	count, err := forEachQSO(ctx, db, logbookID, start, end, extraWhere, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, logbookIDs, start, end, extraWhere, func(q model.QSO) error {
 		t := q.QSOStart.UTC()
 		freq := ""
 		if q.FreqHz > 0 {
@@ -112,7 +112,7 @@ func ExportQSLLabelsCSV(
 func ExportQSLLabelsPDF(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 	w io.Writer,
 ) (int, error) {
@@ -120,7 +120,7 @@ func ExportQSLLabelsPDF(
 		return 0, fmt.Errorf("%w: nil writer", ErrInvalidExportInput)
 	}
 
-	extraWhere, err := qslLabelFilter(ctx, db, logbookID, start, end)
+	extraWhere, err := qslLabelFilter(ctx, db, logbookIDs, start, end)
 	if err != nil {
 		return 0, err
 	}
@@ -143,7 +143,7 @@ func ExportQSLLabelsPDF(
 		inPage  int
 	)
 
-	count, err := forEachQSO(ctx, db, logbookID, start, end, extraWhere, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, logbookIDs, start, end, extraWhere, func(q model.QSO) error {
 		col := inPage % cols
 		row := inPage / cols
 
@@ -184,19 +184,19 @@ func ExportQSLLabelsPDF(
 func qslLabelFilter(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 ) (func(*gorm.DB) *gorm.DB, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidExportInput)
 	}
-	logbookID = strings.TrimSpace(logbookID)
-	if logbookID == "" {
+	cleanIDs := normalizeLogbookIDs(logbookIDs)
+	if len(cleanIDs) == 0 {
 		return nil, fmt.Errorf("%w: logbook_id is required", ErrInvalidExportInput)
 	}
 
 	query := db.WithContext(ctx).Model(&model.QSO{}).
-		Where("logbook_id = ? AND qsl_sent IN (?, ?)", logbookID, radio.QSLSentQueued, radio.QSLSentRequested)
+		Where("logbook_id IN ? AND qsl_sent IN (?, ?)", cleanIDs, radio.QSLSentQueued, radio.QSLSentRequested)
 	if start != nil {
 		// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
 		query = query.Where("qso_start >= ?", start.UTC())

@@ -68,7 +68,9 @@ type simpleFLEState struct {
 }
 
 // ParseSimpleFLE parses Fast Log Entry (SimpleFLE) text from r into records.
-func ParseSimpleFLE(r io.Reader) ([]SimpleFLERecord, error) {
+// If defaultDate is non-empty (YYYY-MM-DD), it seeds the initial current date
+// until overridden by an explicit `date` directive in the input.
+func ParseSimpleFLE(r io.Reader, defaultDate string) ([]SimpleFLERecord, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrInvalidSimpleFLE)
 	}
@@ -79,6 +81,15 @@ func ParseSimpleFLE(r io.Reader) ([]SimpleFLERecord, error) {
 		scanner = bufio.NewScanner(r)
 	)
 	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+
+	if trimmedDate := strings.TrimSpace(defaultDate); trimmedDate != "" {
+		d, err := parseSimpleFLEDate(trimmedDate)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid default_date %q", ErrInvalidSimpleFLE, trimmedDate)
+		}
+		state.date = d
+		state.dateSet = true
+	}
 
 	lineNum := 0
 	for scanner.Scan() {
@@ -134,13 +145,14 @@ func ImportSimpleFLE(
 	qsos *qso.Service,
 	logbookID, locationID, operatorCallsign string,
 	r io.Reader,
+	defaultDate string,
 ) (qso.ImportReport, error) {
 	var report qso.ImportReport
 	if qsos == nil {
 		return report, fmt.Errorf("%w: nil qso service", ErrInvalidSimpleFLE)
 	}
 
-	records, err := ParseSimpleFLE(r)
+	records, err := ParseSimpleFLE(r, defaultDate)
 	if err != nil {
 		return report, err
 	}

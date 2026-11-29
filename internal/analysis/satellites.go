@@ -206,16 +206,22 @@ func (s *Service) enrichHamsatLoTW(ctx context.Context, alerts []HamsatAlert) {
 	if len(alerts) == 0 {
 		return
 	}
-	calls := make([]string, 0, len(alerts))
-	seen := make(map[string]struct{}, len(alerts))
-	for _, a := range alerts {
-		c := strings.ToUpper(strings.TrimSpace(a.Call))
+	calls := make([]string, 0, len(alerts)*2)
+	seen := make(map[string]struct{}, len(alerts)*2)
+	addCall := func(c string) {
 		if c == "" {
-			continue
+			return
 		}
 		if _, ok := seen[c]; !ok {
 			seen[c] = struct{}{}
 			calls = append(calls, c)
+		}
+	}
+	for _, a := range alerts {
+		c := strings.ToUpper(strings.TrimSpace(a.Call))
+		addCall(c)
+		if base := radio.ParseCallsign(c).Base; base != "" && base != c {
+			addCall(base)
 		}
 	}
 	if len(calls) == 0 {
@@ -235,8 +241,15 @@ func (s *Service) enrichHamsatLoTW(ctx context.Context, alerts []HamsatAlert) {
 		}
 	}
 	for i := range alerts {
-		if dt, ok := byCall[strings.ToUpper(strings.TrimSpace(alerts[i].Call))]; ok {
+		c := strings.ToUpper(strings.TrimSpace(alerts[i].Call))
+		if dt, ok := byCall[c]; ok {
 			alerts[i].LoTWLastUpload = dt
+			continue
+		}
+		if base := radio.ParseCallsign(c).Base; base != "" {
+			if dt, ok := byCall[base]; ok {
+				alerts[i].LoTWLastUpload = dt
+			}
 		}
 	}
 }

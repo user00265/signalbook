@@ -46,7 +46,7 @@ const kmlFooter = `</Document>
 func ExportKML(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 	w io.Writer,
 ) (int, error) {
@@ -60,7 +60,7 @@ func ExportKML(
 	}
 
 	exported := 0
-	_, err := forEachQSO(ctx, db, logbookID, start, end, nil, func(q model.QSO) error {
+	_, err := forEachQSO(ctx, db, logbookIDs, start, end, nil, func(q model.QSO) error {
 		dstLat, dstLon, ok := radio.GridToLatLon(q.Grid)
 		if !ok {
 			return nil

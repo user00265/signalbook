@@ -146,7 +146,7 @@ func (s *server) mountDemoRoutes(r chi.Router) {
 
 func (s *server) handleDemoBootstrap(w http.ResponseWriter, r *http.Request) {
 	warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
-	tileURL, attribution := s.mapTileConfig()
+	tileCfg := s.mapTileConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"demo_mode":               true,
 		"version":                 s.deps.Version,
@@ -157,8 +157,10 @@ func (s *server) handleDemoBootstrap(w http.ResponseWriter, r *http.Request) {
 		"station_locations":       demoStationLocations(),
 		"untrusted_proxy_warning": warning,
 		"docs_url":                reverseProxyDocsPath,
-		"map_tile_url":            tileURL,
-		"map_attribution":         attribution,
+		"map_tile_url":            tileCfg.URL,
+		"map_attribution":         tileCfg.Attribution,
+		"map_subdomains":          tileCfg.Subdomains,
+		"tile_config":             tileCfg,
 	})
 }
 
@@ -532,11 +534,36 @@ func (s *server) handleDemoStats(w http.ResponseWriter, _ *http.Request) {
 			{"band": "40m", "call": "DL1ABC", "country": "Fed. Rep. of Germany", "country_code": "de", "mode": "CW", "distance_km": 7120, "qso_start": "2026-11-28T03:12:00Z"},
 			{"band": "6m", "call": "K1JT", "country": "United States", "country_code": "us", "mode": "MSK144", "distance_km": 1625, "qso_start": "2026-11-25T13:05:00Z"},
 		},
+		"qsl_by_band": []map[string]any{
+			{"band": "80m", "total": 412, "lotw": 284, "qrz": 198, "eqsl": 141, "paper": 44, "clublog": 112, "confirmed": 310},
+			{"band": "40m", "total": 1490, "lotw": 1032, "qrz": 745, "eqsl": 512, "paper": 152, "clublog": 420, "confirmed": 1118},
+			{"band": "20m", "total": 2580, "lotw": 1844, "qrz": 1318, "eqsl": 904, "paper": 248, "clublog": 790, "confirmed": 1982},
+			{"band": "15m", "total": 1120, "lotw": 818, "qrz": 564, "eqsl": 402, "paper": 98, "clublog": 356, "confirmed": 868},
+			{"band": "10m", "total": 784, "lotw": 572, "qrz": 408, "eqsl": 286, "paper": 62, "clublog": 244, "confirmed": 604},
+			{"band": "6m", "total": 168, "lotw": 128, "qrz": 88, "eqsl": 61, "paper": 14, "clublog": 42, "confirmed": 136},
+			{"band": "2m", "total": 196, "lotw": 96, "qrz": 72, "eqsl": 48, "paper": 18, "clublog": 24, "confirmed": 112},
+			{"band": "70cm", "total": 92, "lotw": 41, "qrz": 33, "eqsl": 19, "paper": 8, "clublog": 9, "confirmed": 48},
+		},
+		"qsl_by_mode": []map[string]any{
+			{"mode": "FT8", "total": 3120, "lotw": 2527, "qrz": 1810, "eqsl": 1373, "paper": 156, "clublog": 1092, "confirmed": 2610},
+			{"mode": "CW", "total": 1645, "lotw": 1168, "qrz": 757, "eqsl": 395, "paper": 296, "clublog": 540, "confirmed": 1286},
+			{"mode": "SSB", "total": 1310, "lotw": 734, "qrz": 642, "eqsl": 406, "paper": 210, "clublog": 298, "confirmed": 842},
+			{"mode": "FT4", "total": 418, "lotw": 330, "qrz": 226, "eqsl": 171, "paper": 17, "clublog": 138, "confirmed": 344},
+			{"mode": "FM", "total": 236, "lotw": 99, "qrz": 83, "eqsl": 42, "paper": 21, "clublog": 22, "confirmed": 114},
+			{"mode": "MSK144", "total": 113, "lotw": 86, "qrz": 54, "eqsl": 33, "paper": 9, "clublog": 28, "confirmed": 91},
+		},
+		"timeline": []map[string]any{
+			{"year": 2022, "qsos": 914, "confirmed": 668},
+			{"year": 2023, "qsos": 1482, "confirmed": 1094},
+			{"year": 2024, "qsos": 1590, "confirmed": 1192},
+			{"year": 2025, "qsos": 1428, "confirmed": 1076},
+			{"year": 2026, "qsos": 1428, "confirmed": 1054},
+		},
 	})
 }
 
-func (s *server) handleDemoMap(w http.ResponseWriter, _ *http.Request) {
-	tileURL, attribution := s.mapTileConfig()
+func (s *server) handleDemoMap(w http.ResponseWriter, r *http.Request) {
+	tileCfg := s.mapTileConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"station": map[string]any{
 			"call": "KF0ACN",
@@ -544,31 +571,33 @@ func (s *server) handleDemoMap(w http.ResponseWriter, _ *http.Request) {
 			"lat":  44.9778,
 			"lon":  -93.2650,
 		},
-		"map_tile_url":    tileURL,
-		"map_attribution": attribution,
+		"map_tile_url":    tileCfg.URL,
+		"map_attribution": tileCfg.Attribution,
+		"map_subdomains":  tileCfg.Subdomains,
+		"tile_config":     tileCfg,
 		"paths": []map[string]any{
-			{"call": "DL1ABC", "band": "40m", "mode": "CW", "grid": "JO62", "lat": 52.52, "lon": 13.405, "confirmed": true},
-			{"call": "JA1YVT", "band": "15m", "mode": "FT4", "grid": "PM95", "lat": 35.6762, "lon": 139.6503, "confirmed": true},
-			{"call": "G3PQA", "band": "20m", "mode": "SSB", "grid": "IO91", "lat": 51.5072, "lon": -0.1276, "confirmed": true},
-			{"call": "PY2EX", "band": "20m", "mode": "SSB", "grid": "GG66", "lat": -23.5505, "lon": -46.6333, "confirmed": false},
-			{"call": "VK2BKM", "band": "20m", "mode": "FT8", "grid": "QF56", "lat": -33.8688, "lon": 151.2093, "confirmed": true},
-			{"call": "KP4JRS", "band": "15m", "mode": "FT8", "grid": "FK68", "lat": 18.4655, "lon": -66.1057, "confirmed": true},
-			{"call": "VE3VIG", "band": "40m", "mode": "CW", "grid": "FN03", "lat": 43.6532, "lon": -79.3832, "confirmed": true},
-			{"call": "K1JT", "band": "6m", "mode": "MSK144", "grid": "FN20", "lat": 40.3573, "lon": -74.6672, "confirmed": true},
+			{"call": "DL1ABC", "band": "40m", "mode": "CW", "grid": "JO62", "lat": 52.52, "lon": 13.405, "confirmed": true, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": true, "qso_start": "2026-11-28T03:12:00Z"},
+			{"call": "JA1YVT", "band": "15m", "mode": "FT4", "grid": "PM95", "lat": 35.6762, "lon": 139.6503, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-27T22:18:00Z"},
+			{"call": "G3PQA", "band": "20m", "mode": "SSB", "grid": "IO91", "lat": 51.5072, "lon": -0.1276, "confirmed": true, "confirmed_paper": true, "confirmed_lotw": false, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-27T18:45:00Z"},
+			{"call": "PY2EX", "band": "20m", "mode": "SSB", "grid": "GG66", "lat": -23.5505, "lon": -46.6333, "confirmed": false, "confirmed_paper": false, "confirmed_lotw": false, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-26T20:15:00Z"},
+			{"call": "VK2BKM", "band": "20m", "mode": "FT8", "grid": "QF56", "lat": -33.8688, "lon": 151.2093, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": false, "confirmed_clublog": true, "qso_start": "2026-11-27T11:42:00Z"},
+			{"call": "KP4JRS", "band": "15m", "mode": "FT8", "grid": "FK68", "lat": 18.4655, "lon": -66.1057, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-26T15:20:00Z"},
+			{"call": "VE3VIG", "band": "40m", "mode": "CW", "grid": "FN03", "lat": 43.6532, "lon": -79.3832, "confirmed": true, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-25T23:40:00Z"},
+			{"call": "K1JT", "band": "6m", "mode": "MSK144", "grid": "FN20", "lat": 40.3573, "lon": -74.6672, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-25T13:05:00Z"},
 		},
 		"grids": []map[string]any{
-			{"grid": "EN34", "status": "confirmed", "qsos": 148},
-			{"grid": "FN31", "status": "confirmed", "qsos": 96},
-			{"grid": "FN20", "status": "confirmed", "qsos": 74},
-			{"grid": "FN03", "status": "confirmed", "qsos": 61},
-			{"grid": "FK68", "status": "confirmed", "qsos": 44},
-			{"grid": "JO62", "status": "confirmed", "qsos": 38},
-			{"grid": "IO91", "status": "confirmed", "qsos": 32},
-			{"grid": "PM95", "status": "confirmed", "qsos": 29},
-			{"grid": "QF56", "status": "confirmed", "qsos": 12},
-			{"grid": "GG66", "status": "worked", "qsos": 9},
-			{"grid": "DM79", "status": "worked", "qsos": 18},
-			{"grid": "CN87", "status": "confirmed", "qsos": 27},
+			{"grid": "EN34", "status": "confirmed", "qsos": 148, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": true, "last_qso": "2026-11-28T12:00:00Z"},
+			{"grid": "FN31", "status": "confirmed", "qsos": 96, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "last_qso": "2026-11-27T14:20:00Z"},
+			{"grid": "FN20", "status": "confirmed", "qsos": 74, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "last_qso": "2026-11-25T13:05:00Z"},
+			{"grid": "FN03", "status": "confirmed", "qsos": 61, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "last_qso": "2026-11-25T23:40:00Z"},
+			{"grid": "FK68", "status": "confirmed", "qsos": 44, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": false, "last_qso": "2026-11-26T15:20:00Z"},
+			{"grid": "JO62", "status": "confirmed", "qsos": 38, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": true, "last_qso": "2026-11-28T03:12:00Z"},
+			{"grid": "IO91", "status": "confirmed", "qsos": 32, "confirmed_paper": true, "confirmed_lotw": false, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "last_qso": "2026-11-27T18:45:00Z"},
+			{"grid": "PM95", "status": "confirmed", "qsos": 29, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "last_qso": "2026-11-27T22:18:00Z"},
+			{"grid": "QF56", "status": "confirmed", "qsos": 12, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": false, "confirmed_clublog": true, "last_qso": "2026-11-27T11:42:00Z"},
+			{"grid": "GG66", "status": "worked", "qsos": 9, "confirmed_paper": false, "confirmed_lotw": false, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "last_qso": "2026-11-26T20:15:00Z"},
+			{"grid": "DM79", "status": "worked", "qsos": 18, "confirmed_paper": false, "confirmed_lotw": false, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "last_qso": "2026-11-20T09:15:00Z"},
+			{"grid": "CN87", "status": "confirmed", "qsos": 27, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": false, "last_qso": "2026-11-24T17:30:00Z"},
 		},
 	})
 }

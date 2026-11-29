@@ -226,17 +226,41 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	appCfg, _ := s.settingsService().Load(r.Context())
 	contests, _ := s.settingsService().ListContests(r.Context())
+	allModes, _ := s.settingsService().ListModes(r.Context())
+	enabledModes := make([]string, 0, len(allModes))
+	seenModes := make(map[string]struct{}, len(allModes))
+	for _, m := range allModes {
+		if !m.Enabled {
+			continue
+		}
+		label := m.Mode
+		if m.Submode != "" {
+			label = m.Submode
+		}
+		if label == "" {
+			continue
+		}
+		if _, dup := seenModes[label]; dup {
+			continue
+		}
+		seenModes[label] = struct{}{}
+		enabledModes = append(enabledModes, label)
+	}
 	tileURL := appCfg.MapTileURL
 	attribution := appCfg.MapAttribution
+	subdomains := strings.TrimSpace(appCfg.MapSubdomains)
 	appDefaults := map[string]any{
-		"default_palette":      appCfg.DefaultPalette,
-		"default_units":        appCfg.DefaultUnits,
-		"default_date_format":  appCfg.DefaultDateFormat,
-		"callbook_order":       appCfg.CallbookOrder,
-		"show_dashboard_map":   appCfg.ShowDashboardMap,
-		"enable_dcl":           appCfg.EnableDCL,
-		"enable_club_stations": appCfg.EnableClubStations,
-		"local_auth_enabled":   appCfg.LocalAuthEnabled,
+		"default_palette":          appCfg.DefaultPalette,
+		"default_units":            appCfg.DefaultUnits,
+		"default_date_format":      appCfg.DefaultDateFormat,
+		"callbook_order":           appCfg.CallbookOrder,
+		"show_dashboard_map":       appCfg.ShowDashboardMap,
+		"enable_dcl":               appCfg.EnableDCL,
+		"enable_club_stations":     appCfg.EnableClubStations,
+		"enable_eqsl_massdownload": appCfg.EnableEQSLMassDownload,
+		"enable_public_maps":       appCfg.EnablePublicMaps,
+		"enable_version_check":     appCfg.EnableVersionCheck,
+		"local_auth_enabled":       appCfg.LocalAuthEnabled,
 	}
 	if s.deps.DB == nil {
 		warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
@@ -246,6 +270,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			"user":                    demoOperatorProfile("demo", "KF0ACN", "kf0acn@example.org", "UTC"),
 			"preferences":             model.UserPreferences{},
 			"app_defaults":            appDefaults,
+			"enabled_modes":           enabledModes,
 			"contests":                contests,
 			"callsigns":               demoCallsigns(),
 			"logbooks":                demoLogbooksWithLocations(),
@@ -256,6 +281,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			"docs_url":                reverseProxyDocsPath,
 			"map_tile_url":            tileURL,
 			"map_attribution":         attribution,
+			"map_subdomains":          subdomains,
 		})
 		return
 	}
@@ -301,6 +327,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"user":                    toUserProfile(user),
 		"preferences":             model.ParseUserPreferences(user.PreferencesJSON),
 		"app_defaults":            appDefaults,
+		"enabled_modes":           enabledModes,
 		"contests":                contests,
 		"callsigns":               callsigns,
 		"logbooks":                logbooks,
@@ -308,6 +335,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"docs_url":                reverseProxyDocsPath,
 		"map_tile_url":            tileURL,
 		"map_attribution":         attribution,
+		"map_subdomains":          subdomains,
 	})
 }
 
@@ -804,6 +832,19 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.IsClub {
+		appCfg, err := s.settingsService().Load(r.Context())
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load instance settings for club station check", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check instance settings")
+			return
+		}
+		if !appCfg.EnableClubStations {
+			writeError(w, http.StatusForbidden, "club stations are disabled by the instance administrator")
+			return
+		}
+	}
+
 	name := strings.TrimSpace(req.Name)
 	callsign := radio.ParseCallsign(req.Callsign).Normalized
 	if name == "" {
@@ -939,6 +980,19 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for update", "logbook_id", logbookID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load logbook")
 		return
+	}
+
+	if !lb.IsClub && req.IsClub {
+		appCfg, err := s.settingsService().Load(r.Context())
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load instance settings for club station check", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check instance settings")
+			return
+		}
+		if !appCfg.EnableClubStations {
+			writeError(w, http.StatusForbidden, "club stations are disabled by the instance administrator")
+			return
+		}
 	}
 
 	if name := strings.TrimSpace(req.Name); name != "" {

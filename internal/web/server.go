@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
+	docs "github.com/user00265/signalbook/documentation"
 	"github.com/user00265/signalbook/internal/analysis"
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/blobstore"
@@ -38,20 +40,22 @@ import (
 
 const (
 	sessionCookieName    = "signalbook_session"
-	reverseProxyDocsPath = "documentation/reverse-proxy.md"
+	reverseProxyDocsPath = "/documentation/reverse-proxy.md"
 	defaultJobsListLimit = 50
 	defaultSessionTTL    = 24 * 7 * time.Hour
 )
 
 type (
-	sessionContextKey struct{}
-	userIDContextKey  struct{}
+	sessionContextKey      struct{}
+	userIDContextKey       struct{}
+	apiKeyScopesContextKey struct{}
 )
 
 // Deps holds all runtime dependencies for the HTTP frontend router.
 type Deps struct {
 	Config     *config.Config
 	DB         *gorm.DB
+	HTTPClient *http.Client
 	Keyring    *crypto.Keyring
 	Blobs      blobstore.Store
 	Settings   *settings.Service
@@ -141,7 +145,9 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		api.Post("/auth/register", s.handleRegister)
 		api.Post("/auth/forgot-password", s.handleForgotPassword)
 		api.Post("/auth/reset-password", s.handleResetPassword)
-		api.Post("/auth/accept-invite", s.handleAcceptInvite)
+		api.Post("/auth/accept-invite", func(w http.ResponseWriter, r *http.Request) {
+			s.handleSetPasswordFromToken(w, r, model.TokenPurposeInvite)
+		})
 		api.Get("/auth/oidc/login", s.handleOIDCLogin)
 		api.Get("/auth/callback", s.handleOIDCCallback)
 
@@ -151,12 +157,18 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			oqrs.With(s.oqrsSubmitLimiter.Middleware).Post("/requests", s.handlePublicOQRSRequest)
 			oqrs.With(s.oqrsSubmitLimiter.Middleware).Post("/nil", s.handlePublicOQRSNIL)
 		})
+		api.With(s.oqrsLookupLimiter.Middleware).Get("/public/map", s.handlePublicMap)
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
+			authed.Use(s.requireAPIKeyScope)
+			authed.Post("/auth/oidc/refresh", s.handleOIDCRefresh)
 			authed.Get("/dashboard", s.handleDashboard)
 			authed.Get("/activity/{call}", s.handleLookupActivity)
 			authed.Get("/callbook/{call}", s.handleLookupCallbook)
+			authed.Get("/refdata/lookup", s.handleRefdataLookup)
+			authed.Get("/refdata/awards", s.handleRefdataAwards)
+			authed.Get("/refdata/vucc", s.handleRefdataVUCC)
 			authed.Get("/system/status", s.handleSystemStatus)
 			authed.Get("/system/tasks", s.handleSystemTasks)
 			authed.Post("/system/tasks/{name}/run", s.handleRunSystemTask)
@@ -199,6 +211,8 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Post("/logbooks/{id}/import/adif", s.handleImportADIF)
 			authed.Post("/logbooks/{id}/import/simplefle", s.handleImportSimpleFLE)
 			authed.Get("/logbooks/{id}/export/adif", s.handleExportADIF)
+			authed.Post("/logbooks/{id}/export/adif", s.handleEnqueueADIFExport)
+			authed.Get("/logbooks/{id}/export/adif/{exportId}", s.handleDownloadADIFExport)
 			authed.Get("/logbooks/{id}/export/csv", s.handleExportCSV)
 			authed.Get("/logbooks/{id}/export/kml", s.handleExportKML)
 			authed.Get("/logbooks/{id}/export/qsl-labels", s.handleExportQSLLabels)
@@ -236,6 +250,9 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Post("/logbooks/{id}/sync/{provider}/download", s.handleSyncDownload)
 
 			authed.Route("/admin", func(admin chi.Router) {
+				admin.Put("/system/tasks/{name}", s.handleAdminUpdateSystemTask)
+				admin.Get("/version-check", s.handleAdminVersionCheck)
+
 				admin.Get("/settings", s.handleAdminGetSettings)
 				admin.Put("/settings", s.handleAdminUpdateSettings)
 				admin.Post("/settings/maptiles/reset", s.handleAdminResetMapTiles)
@@ -257,13 +274,28 @@ func NewRouter(deps Deps) (http.Handler, error) {
 				admin.Delete("/contests/{id}", s.handleAdminDeleteContest)
 			})
 
-			authed.Route("/demo", s.mountDemoRoutes)
+			if s.deps.DB == nil {
+				authed.Route("/demo", s.mountDemoRoutes)
+			}
 		})
 	})
 
+	r.Get(reverseProxyDocsPath, s.handleReverseProxyDocs)
 	r.NotFound(s.handleSPA)
 
 	return r, nil
+}
+
+type versionCheckCache struct {
+	checkedAt     time.Time
+	latestVersion string
+	releaseURL    string
+}
+
+type mapTileSettings struct {
+	URL         string `json:"url"`
+	Attribution string `json:"attribution"`
+	Subdomains  string `json:"subdomains"`
 }
 
 type server struct {
@@ -273,6 +305,8 @@ type server struct {
 	fileServer        http.Handler
 	oqrsLookupLimiter *RateLimiter
 	oqrsSubmitLimiter *RateLimiter
+	versionMu         sync.Mutex
+	versionCache      versionCheckCache
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -386,8 +420,85 @@ func (s *server) requireAuth(next http.Handler) http.Handler {
 		}
 
 		ctx = context.WithValue(ctx, userIDContextKey{}, apiKey.UserID)
+		ctx = context.WithValue(ctx, apiKeyScopesContextKey{}, parseAPIKeyScopes(apiKey.Scopes))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *server) requireAPIKeyScope(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scopes, ok := r.Context().Value(apiKeyScopesContextKey{}).(map[string]struct{})
+		if !ok {
+			// Session cookie or bearer session token: unrestricted.
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if _, all := scopes["*"]; all {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, full := scopes["full"]; full {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		allowed := requiredAPIKeyScopes(r.Method, r.URL.Path)
+		for _, needed := range allowed {
+			if _, has := scopes[needed]; has {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+
+		writeError(w, http.StatusForbidden, fmt.Sprintf("API key lacks required scope %q", allowed[0]))
+	})
+}
+
+func parseAPIKeyScopes(raw string) map[string]struct{} {
+	scopes := make(map[string]struct{})
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	}) {
+		s := strings.ToLower(strings.TrimSpace(part))
+		if s != "" {
+			scopes[s] = struct{}{}
+		}
+	}
+	return scopes
+}
+
+func requiredAPIKeyScopes(method, urlPath string) []string {
+	p := strings.TrimPrefix(urlPath, "/api")
+	isReadMethod := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+
+	if p == "/admin" || strings.HasPrefix(p, "/admin/") {
+		return []string{"admin"}
+	}
+	if strings.HasPrefix(p, "/system/tasks/") && !isReadMethod {
+		return []string{"admin"}
+	}
+	if strings.Contains(p, "/import/") {
+		return []string{"import"}
+	}
+	if strings.Contains(p, "/export/") {
+		return []string{"export"}
+	}
+	if strings.HasPrefix(p, "/lotw/") ||
+		strings.Contains(p, "/lotw/") ||
+		strings.Contains(p, "/sync/") ||
+		strings.HasPrefix(p, "/provider-accounts") ||
+		strings.HasSuffix(p, "/providers") ||
+		strings.HasSuffix(p, "/schedules") {
+		if isReadMethod {
+			return []string{"read", "sync"}
+		}
+		return []string{"sync"}
+	}
+	if isReadMethod {
+		return []string{"read"}
+	}
+	return []string{"write"}
 }
 
 func (s *server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
@@ -431,6 +542,13 @@ func (s *server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jobs": jobs,
 	})
+}
+
+func (s *server) handleReverseProxyDocs(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(docs.ReverseProxyDoc)
 }
 
 func (s *server) handleSPA(w http.ResponseWriter, r *http.Request) {
@@ -481,20 +599,24 @@ func extractAuthToken(r *http.Request) string {
 	return extractBearerToken(r)
 }
 
-func (s *server) mapTileConfig() (string, string) {
-	tileURL := settings.DefaultMapTileURL
-	attribution := settings.DefaultMapAttribution
+func (s *server) mapTileConfig(ctx context.Context) mapTileSettings {
+	cfg := mapTileSettings{
+		URL:         settings.DefaultMapTileURL,
+		Attribution: settings.DefaultMapAttribution,
+		Subdomains:  settings.DefaultMapSubdomains,
+	}
 	if s.deps.Settings != nil {
-		if appCfg, err := s.deps.Settings.Load(context.Background()); err == nil {
+		if appCfg, err := s.deps.Settings.Load(ctx); err == nil {
 			if u := strings.TrimSpace(appCfg.MapTileURL); u != "" {
-				tileURL = u
+				cfg.URL = u
 			}
 			if a := strings.TrimSpace(appCfg.MapAttribution); a != "" {
-				attribution = a
+				cfg.Attribution = a
 			}
+			cfg.Subdomains = strings.TrimSpace(appCfg.MapSubdomains)
 		}
 	}
-	return tileURL, attribution
+	return cfg
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

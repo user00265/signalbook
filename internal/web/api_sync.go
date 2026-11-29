@@ -373,6 +373,18 @@ func (s *server) handleSyncUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported sync provider")
 		return
 	}
+	if provider == "dcl" {
+		appCfg, err := s.settingsService().Load(r.Context())
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load instance settings for DCL sync check", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check instance settings")
+			return
+		}
+		if !appCfg.EnableDCL {
+			writeError(w, http.StatusForbidden, "DCL sync is disabled by the instance administrator")
+			return
+		}
+	}
 
 	if s.deps.DB == nil {
 		jobID, err := id.New()
@@ -433,6 +445,26 @@ func (s *server) handleSyncDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if !syncer.IsSupportedProvider(provider) {
 		writeError(w, http.StatusBadRequest, "unsupported sync provider")
+		return
+	}
+	if provider == "dcl" || provider == "eqsl" {
+		appCfg, err := s.settingsService().Load(r.Context())
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load instance settings for sync download check", "provider", provider, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check instance settings")
+			return
+		}
+		if provider == "dcl" && !appCfg.EnableDCL {
+			writeError(w, http.StatusForbidden, "DCL sync is disabled by the instance administrator")
+			return
+		}
+		if provider == "eqsl" && !appCfg.EnableEQSLMassDownload {
+			writeError(w, http.StatusForbidden, "eQSL mass download is disabled by the instance administrator")
+			return
+		}
+	}
+	if !syncer.SupportsDownload(provider) {
+		writeError(w, http.StatusBadRequest, "provider does not support confirmation downloads")
 		return
 	}
 

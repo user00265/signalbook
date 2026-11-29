@@ -21,6 +21,11 @@ const (
 	adifProgramID   = "Signal Book"
 )
 
+// ImportOptions configures optional behavior for ADIF imports.
+type ImportOptions struct {
+	MarkUploaded []string
+}
+
 // ImportReport summarizes the outcome of an ADIF import run.
 type ImportReport struct {
 	Added   int      `json:"added"`
@@ -36,6 +41,7 @@ func (s *Service) ImportADIF(
 	ctx context.Context,
 	logbookID, locationID, operatorCallsign string,
 	r io.Reader,
+	opts ImportOptions,
 ) (ImportReport, error) {
 	var report ImportReport
 	reader := adif.NewReader(r)
@@ -60,6 +66,7 @@ func (s *Service) ImportADIF(
 			report.Errors = append(report.Errors, fmt.Sprintf("record %d: %v", recordNum, err))
 			continue
 		}
+		applyMarkUploaded(&q, opts.MarkUploaded)
 
 		_, action, err := s.Upsert(ctx, &q)
 		if err != nil {
@@ -78,18 +85,58 @@ func (s *Service) ImportADIF(
 	}
 }
 
-// ExportADIF streams QSOs from logbookID in keyset batches and writes ADIF 3.1.8
+func applyMarkUploaded(q *model.QSO, services []string) {
+	if q == nil || len(services) == 0 {
+		return
+	}
+	markIfUnset := func(field *string) {
+		v := strings.TrimSpace(*field)
+		if v == "" || strings.EqualFold(v, radio.QSLSentNo) {
+			*field = radio.QSLSentYes
+		}
+	}
+	for _, raw := range services {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "lotw":
+			markIfUnset(&q.LoTWQSLSent)
+		case "eqsl":
+			markIfUnset(&q.EQSLQSLSent)
+		case "qrz":
+			markIfUnset(&q.QRZUploadStatus)
+		case "clublog":
+			markIfUnset(&q.ClubLogUploadStatus)
+		case "hrdlog":
+			markIfUnset(&q.HRDLogUploadStatus)
+		case "dcl":
+			markIfUnset(&q.DCLQSLSent)
+		}
+	}
+}
+
+// ExportADIF streams QSOs from logbookIDs in keyset batches and writes ADIF 3.1.8
 // records to w. The optional [start, end) time range is half-open: start is
 // inclusive and end is exclusive.
 func (s *Service) ExportADIF(
 	ctx context.Context,
-	logbookID string,
+	logbookIDs []string,
 	start, end *time.Time,
 	w io.Writer,
 	programVersion string,
 ) (int, error) {
-	logbookID = strings.TrimSpace(logbookID)
-	if logbookID == "" {
+	cleanIDs := make([]string, 0, len(logbookIDs))
+	seen := make(map[string]struct{}, len(logbookIDs))
+	for _, raw := range logbookIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
 		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
 	}
 
@@ -107,7 +154,7 @@ func (s *Service) ExportADIF(
 			return exported, err
 		}
 
-		query := s.db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id = ?", logbookID)
+		query := s.db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id IN ?", cleanIDs)
 		if start != nil {
 			// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
 			query = query.Where("qso_start >= ?", start.UTC())
@@ -214,7 +261,7 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.Grid = val
 		case "DXCC":
 			if val != "" {
-				n, err := parseADIFInt(val)
+				n, err := strconv.Atoi(strings.TrimSpace(val))
 				if err != nil {
 					return model.QSO{}, fmt.Errorf("invalid DXCC %q: %w", val, err)
 				}
@@ -224,7 +271,7 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.Country = val
 		case "CQZ":
 			if val != "" {
-				n, err := parseADIFInt(val)
+				n, err := strconv.Atoi(strings.TrimSpace(val))
 				if err != nil {
 					return model.QSO{}, fmt.Errorf("invalid CQZ %q: %w", val, err)
 				}
@@ -232,7 +279,7 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			}
 		case "ITUZ":
 			if val != "" {
-				n, err := parseADIFInt(val)
+				n, err := strconv.Atoi(strings.TrimSpace(val))
 				if err != nil {
 					return model.QSO{}, fmt.Errorf("invalid ITUZ %q: %w", val, err)
 				}
@@ -280,7 +327,7 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.MyGridsquare = val
 		case "MY_DXCC":
 			if val != "" {
-				n, err := parseADIFInt(val)
+				n, err := strconv.Atoi(strings.TrimSpace(val))
 				if err != nil {
 					return model.QSO{}, fmt.Errorf("invalid MY_DXCC %q: %w", val, err)
 				}
@@ -539,10 +586,6 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 	setDate("DCL_QSLRDATE", q.DCLQSLRcvdDate)
 
 	return fields, nil
-}
-
-func parseADIFInt(s string) (int, error) {
-	return strconv.Atoi(strings.TrimSpace(s))
 }
 
 func parseADIFDistance(s string) (int, error) {
