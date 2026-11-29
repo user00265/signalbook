@@ -27,6 +27,32 @@ type KEKProvider interface {
 	Key(ctx context.Context) ([]byte, error)
 }
 
+// StaticProvider decodes a 32-byte KEK from an already-loaded hex or base64 string.
+type StaticProvider struct {
+	raw string
+}
+
+// NewStaticProvider returns a KEKProvider backed by an in-memory encoded key string.
+func NewStaticProvider(raw string) *StaticProvider {
+	return &StaticProvider{raw: raw}
+}
+
+// Key decodes the configured hex or base64 key string into 32 bytes.
+func (p *StaticProvider) Key(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(p.raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: key material is empty", ErrMissingKEK)
+	}
+	key, err := decodeEncodedKey(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidKEK, err)
+	}
+	return key, nil
+}
+
 // EnvProvider loads a 32-byte KEK from an environment variable.
 type EnvProvider struct {
 	envVar string

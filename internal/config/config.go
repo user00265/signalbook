@@ -66,11 +66,11 @@ type RedisConfig struct {
 }
 
 // EncryptionConfig configures envelope encryption at rest.
+// When Enabled is true, KeyFile is checked first and Key is used as fallback.
 type EncryptionConfig struct {
-	Enabled     bool   `yaml:"enabled"`
-	KEKProvider string `yaml:"kek_provider"`
-	KEKEnvVar   string `yaml:"kek_env_var"`
-	KEKFile     string `yaml:"kek_file"`
+	Enabled bool   `yaml:"enabled"`
+	KeyFile string `yaml:"key_file"`
+	Key     string `yaml:"key"`
 }
 
 // StorageConfig configures blob storage for uploads and exports.
@@ -149,9 +149,7 @@ func defaults() *Config {
 			KeyPrefix: "signalbook",
 		},
 		Encryption: EncryptionConfig{
-			Enabled:     true,
-			KEKProvider: "env",
-			KEKEnvVar:   "SIGNALBOOK_ENCRYPTION_KEY",
+			Enabled: true,
 		},
 		Storage: StorageConfig{
 			Backend:    "fs",
@@ -290,19 +288,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	c.Encryption.KEKProvider = strings.ToLower(strings.TrimSpace(c.Encryption.KEKProvider))
-	switch c.Encryption.KEKProvider {
-	case "env":
-		if c.Encryption.Enabled && strings.TrimSpace(c.Encryption.KEKEnvVar) == "" {
-			return errors.New("encryption.kek_env_var must not be empty when encryption.kek_provider is env")
-		}
-	case "file":
-		if c.Encryption.Enabled && strings.TrimSpace(c.Encryption.KEKFile) == "" {
-			return errors.New("encryption.kek_file must not be empty when encryption.kek_provider is file")
-		}
-	default:
-		return fmt.Errorf("invalid encryption.kek_provider %q: must be env or file", c.Encryption.KEKProvider)
-	}
+	c.Encryption.KeyFile = strings.TrimSpace(c.Encryption.KeyFile)
+	c.Encryption.Key = strings.TrimSpace(c.Encryption.Key)
 
 	if c.Worker.Concurrency < 1 {
 		return fmt.Errorf("worker.concurrency must be at least 1, got %d", c.Worker.Concurrency)
@@ -375,10 +362,8 @@ func applyEnv(cfg *Config) error {
 	if err := envBool("SIGNALBOOK_ENCRYPTION_ENABLED", &cfg.Encryption.Enabled); err != nil {
 		return err
 	}
-	envString("SIGNALBOOK_ENCRYPTION_KEK_PROVIDER", &cfg.Encryption.KEKProvider)
-	envString("SIGNALBOOK_ENCRYPTION_KEK_ENV_VAR", &cfg.Encryption.KEKEnvVar)
-	envString("SIGNALBOOK_ENCRYPTION_KEK_FILE", &cfg.Encryption.KEKFile)
-	envString("SIGNALBOOK_ENCRYPTION_KEY_FILE", &cfg.Encryption.KEKFile)
+	envString("SIGNALBOOK_ENCRYPTION_KEY_FILE", &cfg.Encryption.KeyFile)
+	envString("SIGNALBOOK_ENCRYPTION_KEY", &cfg.Encryption.Key)
 
 	envString("SIGNALBOOK_STORAGE_BACKEND", &cfg.Storage.Backend)
 	envString("SIGNALBOOK_STORAGE_UPLOADS_DIR", &cfg.Storage.UploadsDir)

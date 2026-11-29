@@ -780,14 +780,16 @@ func (a *App) recordHeartbeat(ctx context.Context, hb model.InstanceHeartbeat) {
 }
 
 func newKEKProvider(cfg config.EncryptionConfig) (crypto.KEKProvider, error) {
-	switch cfg.KEKProvider {
-	case "env":
-		return crypto.NewEnvProvider(cfg.KEKEnvVar), nil
-	case "file":
-		return crypto.NewFileProvider(cfg.KEKFile), nil
-	default:
-		return nil, fmt.Errorf("app: unsupported encryption.kek_provider %q", cfg.KEKProvider)
+	if path := strings.TrimSpace(cfg.KeyFile); path != "" {
+		return crypto.NewFileProvider(path), nil
 	}
+	if key := strings.TrimSpace(cfg.Key); key != "" {
+		return crypto.NewStaticProvider(key), nil
+	}
+	return nil, fmt.Errorf(
+		"%w: set SIGNALBOOK_ENCRYPTION_KEY_FILE or SIGNALBOOK_ENCRYPTION_KEY (or set SIGNALBOOK_ENCRYPTION_ENABLED=false)",
+		crypto.ErrMissingKEK,
+	)
 }
 
 func newLogger(cfg config.LogConfig) *slog.Logger {
