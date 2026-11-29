@@ -1,5 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
+  import { formatDistance } from '../lib/format.js';
   import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
@@ -34,6 +35,8 @@
     activeLogbook = null,
     tileUrl: configTileUrl = '',
     attribution: configAttribution = '',
+    subdomains: configSubdomains = '',
+    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC', showDashboardMap: true },
     initialMode = 'qso',
     navigationNonce = 0
   } = $props();
@@ -188,6 +191,14 @@
     return `${Math.abs(lat).toFixed(2)}°${ns} ${Math.abs(lon).toFixed(2)}°${ew}`;
   }
 
+  function nextIsoDateUtc(ymd) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return '';
+    const d = new Date(`${ymd}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) return '';
+    d.setUTCDate(d.getUTCDate() + 1);
+    return toIsoDate(d);
+  }
+
   function matchesDateRange(iso) {
     if (!dateFrom && !dateTo) return true;
     if (!iso) return true;
@@ -198,31 +209,34 @@
     return true;
   }
 
-  function matchesQslSources(item, confirmed) {
+  function matchesQslSources(item) {
     if (selectedQslSources.length === 0) return true;
-    const explicit = [];
-    if (Array.isArray(item?.qsl_sources)) {
-      for (const s of item.qsl_sources) explicit.push(String(s).toLowerCase());
-    }
-    if (item?.qsl_rcvd === 'Y' || item?.paper_confirmed) explicit.push('paper');
-    if (item?.lotw_qsl_rcvd === 'Y' || item?.lotw_confirmed) explicit.push('lotw');
-    if (item?.eqsl_qsl_rcvd === 'Y' || item?.eqsl_confirmed) explicit.push('eqsl');
-    if (item?.qrz_qsl_rcvd === 'Y' || item?.qrz_confirmed) explicit.push('qrz');
-    if (item?.clublog_qsl_rcvd === 'Y' || item?.clublog_confirmed) explicit.push('clublog');
-
-    if (explicit.length > 0) {
-      return selectedQslSources.some((src) => explicit.includes(src));
-    }
-    return Boolean(confirmed);
+    return selectedQslSources.some((src) => {
+      if (src === 'paper') return Boolean(item?.confirmed_paper);
+      if (src === 'lotw') return Boolean(item?.confirmed_lotw);
+      if (src === 'eqsl') return Boolean(item?.confirmed_eqsl);
+      if (src === 'qrz') return Boolean(item?.confirmed_qrz);
+      if (src === 'clublog') return Boolean(item?.confirmed_clublog);
+      return false;
+    });
   }
 
   async function loadMap(signal) {
     loading = true;
     error = '';
     try {
+      const query = {};
+      if (activeLogbook?.id) query.logbook_id = activeLogbook.id;
+      if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+        query.start = `${dateFrom}T00:00:00Z`;
+      }
+      if (dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+        const nextDay = nextIsoDateUtc(dateTo);
+        if (nextDay) query.end = `${nextDay}T00:00:00Z`;
+      }
       const data = await api.get('/map', {
         signal,
-        query: activeLogbook?.id ? { logbook_id: activeLogbook.id } : undefined
+        query: Object.keys(query).length > 0 ? query : undefined
       });
       mapData = data;
       if (data?.paths?.length && !selectedPathCall) {
@@ -241,6 +255,8 @@
 
   $effect(() => {
     const _lb = activeLogbook?.id;
+    const _from = dateFrom;
+    const _to = dateTo;
     const controller = new AbortController();
     loadMap(controller.signal);
     return () => controller.abort();
@@ -248,6 +264,9 @@
 
   let tileUrl = $derived(configTileUrl || mapData?.map_tile_url || mapData?.tile_url || DEFAULT_TILE_URL);
   let attribution = $derived(configAttribution || mapData?.map_attribution || DEFAULT_ATTRIBUTION);
+  let subdomains = $derived(
+    configSubdomains || mapData?.map_subdomains || mapData?.tile_config?.subdomains || ''
+  );
 
   let tileHost = $derived.by(() => {
     try {
@@ -310,7 +329,7 @@
           if (!callMatch && !gridMatch) return false;
         }
         if (!matchesDateRange(item.qso_start || item.date)) return false;
-        if (!matchesQslSources(item, item.confirmed)) return false;
+        if (!matchesQslSources(item)) return false;
         return true;
       })
       .map((item) => {
@@ -408,7 +427,7 @@
         }
 
         if (!matchesDateRange(item.last_qso || item.qso_start)) return false;
-        if (!matchesQslSources(item, item.confirmed)) return false;
+        if (!matchesQslSources(item)) return false;
         return true;
       });
   });
@@ -733,6 +752,8 @@
             grids={filteredGrids}
             {tileUrl}
             {attribution}
+            {subdomains}
+            units={displayPrefs?.units || 'km'}
             height="520px"
             selectedCall={selectedPath?.call || ''}
             selectedGrid={selectedGrid?.grid || ''}
@@ -805,7 +826,7 @@
                   </div>
                   <div class="flex items-baseline justify-between gap-3 pb-2 border-b border-border-muted">
                     <dt class="text-muted">Great-circle distance</dt>
-                    <dd class="m-0 font-medium text-right mono">{selectedPath.distanceKm.toLocaleString('en-US')} km</dd>
+                    <dd class="m-0 font-medium text-right mono">{formatDistance(selectedPath.distanceKm, displayPrefs?.units)}</dd>
                   </div>
                   <div class="flex items-baseline justify-between gap-3 pb-2 border-b border-border-muted">
                     <dt class="text-muted">Initial bearing</dt>

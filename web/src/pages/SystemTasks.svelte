@@ -10,12 +10,14 @@
   let jobs = $state([]);
 
   let runningTask = $state('');
+  let togglingTask = $state('');
   let runNotice = $state('');
   let runError = $state('');
 
   const TASK_LABELS = {
     'adif.import': 'ADIF Import',
     'adif.export': 'ADIF Export',
+    'maintenance.prune_blobs': 'Prune Expired Blobs',
     'lotw.upload': 'LoTW QSO Upload',
     'lotw.download': 'LoTW Download Confirmations',
     'lotw.download_confirmations': 'LoTW Download Confirmations',
@@ -245,6 +247,35 @@
     return () => controller.abort();
   });
 
+  async function handleToggleTask(task) {
+    runNotice = '';
+    runError = '';
+    togglingTask = task.name;
+    const nextEnabled = !task.enabled;
+    try {
+      const res = await api.put(`/admin/system/tasks/${encodeURIComponent(task.name)}`, {
+        enabled: nextEnabled
+      });
+      const updated = res?.task;
+      tasks = tasks.map((item) =>
+        item.name === task.name
+          ? {
+              ...item,
+              enabled: typeof updated?.enabled === 'boolean' ? updated.enabled : nextEnabled
+            }
+          : item
+      );
+      runNotice = `${task.label} ${nextEnabled ? 'enabled' : 'disabled'}.`;
+    } catch (err) {
+      runError =
+        err instanceof ApiError
+          ? err.message
+          : `Could not update ${task.label}. Try again.`;
+    } finally {
+      togglingTask = '';
+    }
+  }
+
   async function handleRunTask(task) {
     runNotice = '';
     runError = '';
@@ -430,14 +461,30 @@
                     <td class="mono whitespace-nowrap">{formatUtc(task.last_run)}</td>
                     <td class="text-muted">{task.last_result || 'Pending'}</td>
                     <td class="num">
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        disabled={runningTask === task.name}
-                        onclick={() => handleRunTask(task)}
-                      >
-                        {runningTask === task.name ? 'Queuing...' : 'Run now'}
-                      </button>
+                      <div class="inline-flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={togglingTask === task.name || runningTask === task.name}
+                          aria-pressed={task.enabled}
+                          onclick={() => handleToggleTask(task)}
+                        >
+                          {togglingTask === task.name
+                            ? 'Saving...'
+                            : task.enabled
+                              ? 'Disable'
+                              : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={!task.enabled || runningTask === task.name || togglingTask === task.name}
+                          title={task.enabled ? `Queue ${task.label} now` : 'Enable this task before running it'}
+                          onclick={() => handleRunTask(task)}
+                        >
+                          {runningTask === task.name ? 'Queuing...' : 'Run now'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 {/each}

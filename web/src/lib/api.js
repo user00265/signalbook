@@ -1,5 +1,5 @@
 const UNTRUSTED_PROXY_HEADER = 'x-signalbook-untrusted-proxy';
-const DEFAULT_PROXY_DOCS_URL = 'documentation/reverse-proxy.md';
+const DEFAULT_PROXY_DOCS_URL = '/documentation/reverse-proxy.md';
 
 const proxyListeners = new Set();
 const unauthorizedListeners = new Set();
@@ -11,9 +11,9 @@ let proxyWarningState = {
 function isAuthLifecyclePath(url) {
   return (
     url.startsWith('/api/auth/login') ||
-    url.startsWith('/api/auth/setup') ||
     url.startsWith('/api/auth/logout') ||
-    url.startsWith('/api/auth/status')
+    url.startsWith('/api/setup') ||
+    url.startsWith('/api/setup/status')
   );
 }
 
@@ -61,12 +61,13 @@ export function getProxyWarning() {
 }
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, code = '', details = null } = {}) {
+  constructor(message, { status = 0, code = '', details = null, data = details } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.data = data;
   }
 }
 
@@ -111,10 +112,13 @@ export async function apiRequest(path, options = {}) {
     body,
     headers = {},
     signal,
-    query
+    query,
+    publicRequest = false,
+    suppressUnauthorized = false
   } = options;
 
   let url = path.startsWith('/api') ? path : `/api${path.startsWith('/') ? path : `/${path}`}`;
+  const isPublic = publicRequest || url.startsWith('/api/public/');
   if (query && typeof query === 'object') {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
@@ -142,7 +146,7 @@ export async function apiRequest(path, options = {}) {
   try {
     response = await fetch(url, {
       method,
-      credentials: 'same-origin',
+      credentials: isPublic ? 'omit' : 'same-origin',
       headers: reqHeaders,
       body: method === 'GET' || method === 'HEAD' ? undefined : reqBody,
       signal
@@ -173,13 +177,14 @@ export async function apiRequest(path, options = {}) {
         ? data.error.trim()
         : '';
     const message = serverMessage || defaultErrorMessage(response.status);
-    if (response.status === 401 && !isAuthLifecyclePath(url)) {
+    if (response.status === 401 && !suppressUnauthorized && !isPublic && !isAuthLifecyclePath(url)) {
       notifyUnauthorized(message);
     }
     throw new ApiError(message, {
       status: response.status,
       code: data && typeof data === 'object' && typeof data.code === 'string' ? data.code : '',
-      details: data
+      details: data,
+      data
     });
   }
 

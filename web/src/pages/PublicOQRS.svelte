@@ -1,4 +1,5 @@
 <script>
+  import { api, ApiError } from '../lib/api.js';
   import StateBox from '../lib/components/StateBox.svelte';
 
   let {
@@ -156,45 +157,21 @@
     return match ? match.count : 0;
   }
 
-  async function publicFetchJSON(path, options = {}) {
-    const headers = {
-      Accept: 'application/json',
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {})
-    };
-    const response = await fetch(path, {
-      ...options,
-      headers
-    });
-    const contentType = response.headers.get('content-type') || '';
-    let payload = null;
-    if (contentType.includes('application/json')) {
-      try {
-        payload = await response.json();
-      } catch {
-        payload = null;
-      }
-    }
-    return { response, payload };
-  }
-
   async function loadStatus() {
     statusState = 'loading';
     statusError = '';
     try {
-      const { response, payload } = await publicFetchJSON('/api/public/oqrs/status');
-      if (!response.ok) {
-        statusState = 'error';
-        statusError = payload?.error || `Server returned ${response.status}.`;
-        return;
-      }
+      const payload = await api.get('/public/oqrs/status', { publicRequest: true });
       if (payload?.instance_name) {
         instanceName = payload.instance_name;
       }
       statusState = payload?.enabled === false ? 'disabled' : 'ready';
-    } catch {
+    } catch (err) {
       statusState = 'error';
-      statusError = 'Could not reach the server to check OQRS availability.';
+      statusError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not reach the server to check OQRS availability.';
     }
   }
 
@@ -223,21 +200,20 @@
     nilSuccess = null;
 
     try {
-      const params = new URLSearchParams({ station, call });
-      const { response, payload } = await publicFetchJSON(`/api/public/oqrs/lookup?${params.toString()}`);
-      if (!response.ok) {
-        if (response.status === 404) {
-          statusState = 'disabled';
-          return;
-        }
-        lookupResult = null;
-        lookupError = payload?.error || `Lookup failed (${response.status}). Try again.`;
+      lookupResult = await api.get('/public/oqrs/lookup', {
+        query: { station, call },
+        publicRequest: true
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        statusState = 'disabled';
         return;
       }
-      lookupResult = payload;
-    } catch {
       lookupResult = null;
-      lookupError = 'Network error while searching the log. Check your connection and try again.';
+      lookupError =
+        err instanceof ApiError
+          ? err.message
+          : 'Network error while searching the log. Check your connection and try again.';
     } finally {
       lookupLoading = false;
     }
@@ -363,9 +339,9 @@
 
     requestSubmitting = true;
     try {
-      const { response, payload } = await publicFetchJSON('/api/public/oqrs/requests', {
-        method: 'POST',
-        body: JSON.stringify({
+      const payload = await api.post(
+        '/public/oqrs/requests',
+        {
           logbook_id: selectedLogbook.logbook_id,
           station_callsign: selectedLogbook.station_callsign || lookupResult.station,
           requester_callsign: lookupResult.call,
@@ -376,22 +352,9 @@
           rerequest_reason: rerequestRequired ? rerequestReason.trim() : '',
           website: requestWebsiteHp,
           qsos: filledQSOs
-        })
-      });
-
-      if (response.status === 409 && payload?.code === 'already_sent') {
-        rerequestRequired = true;
-        rerequestMessage =
-          payload.error ||
-          'A QSL card was already sent for the matched QSO. Provide a reason below to submit a re-request.';
-        rerequestSlots = Array.isArray(payload.slots) ? payload.slots : [];
-        return;
-      }
-
-      if (!response.ok) {
-        requestError = payload?.error || `Could not submit request (${response.status}). Check your entries and try again.`;
-        return;
-      }
+        },
+        { publicRequest: true }
+      );
 
       requestSuccess = {
         created: Number(payload?.created) || 0,
@@ -403,8 +366,19 @@
       rerequestMessage = '';
       rerequestSlots = [];
       rerequestReason = '';
-    } catch {
-      requestError = 'Network error while submitting your request. Check your connection and try again.';
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.data?.code === 'already_sent') {
+        rerequestRequired = true;
+        rerequestMessage =
+          err.data.error ||
+          'A QSL card was already sent for the matched QSO. Provide a reason below to submit a re-request.';
+        rerequestSlots = Array.isArray(err.data.slots) ? err.data.slots : [];
+        return;
+      }
+      requestError =
+        err instanceof ApiError
+          ? err.message
+          : 'Network error while submitting your request. Check your connection and try again.';
     } finally {
       requestSubmitting = false;
     }
@@ -439,9 +413,9 @@
 
     nilSubmitting = true;
     try {
-      const { response, payload } = await publicFetchJSON('/api/public/oqrs/nil', {
-        method: 'POST',
-        body: JSON.stringify({
+      const payload = await api.post(
+        '/public/oqrs/nil',
+        {
           logbook_id: selectedLogbook.logbook_id,
           station_callsign: selectedLogbook.station_callsign || lookupResult.station,
           requester_callsign: lookupResult.call,
@@ -449,19 +423,18 @@
           note: nilNote.trim(),
           website: nilWebsiteHp,
           qsos: prepared
-        })
-      });
-
-      if (!response.ok) {
-        nilError = payload?.error || `Could not submit report (${response.status}). Check your entries and try again.`;
-        return;
-      }
+        },
+        { publicRequest: true }
+      );
 
       nilSuccess = {
         created: Number(payload?.created) || prepared.length
       };
-    } catch {
-      nilError = 'Network error while submitting your Not-in-Log report. Check your connection and try again.';
+    } catch (err) {
+      nilError =
+        err instanceof ApiError
+          ? err.message
+          : 'Network error while submitting your Not-in-Log report. Check your connection and try again.';
     } finally {
       nilSubmitting = false;
     }

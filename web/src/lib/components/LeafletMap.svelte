@@ -1,6 +1,7 @@
 <script>
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
+  import { formatDistance } from '../format.js';
 
   let {
     mode = 'qso',
@@ -9,6 +10,8 @@
     grids = [],
     tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution = '© OpenStreetMap contributors',
+    subdomains = '',
+    units = 'km',
     height = '460px',
     selectedCall = '',
     selectedGrid = '',
@@ -204,21 +207,40 @@
     };
   });
 
-  // Update tile layer whenever tileUrl or attribution changes.
+  function normalizeSubdomains(raw) {
+    if (Array.isArray(raw)) {
+      const cleaned = raw.map((item) => String(item || '').trim()).filter(Boolean);
+      return cleaned.length > 0 ? cleaned : null;
+    }
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    if (text.includes(',')) {
+      const cleaned = text.split(',').map((item) => item.trim()).filter(Boolean);
+      return cleaned.length > 0 ? cleaned : null;
+    }
+    return text;
+  }
+
+  // Update tile layer whenever tileUrl, attribution, or subdomains changes.
   $effect(() => {
     const map = mapInstance;
     const url = tileUrl || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
     const attr = attribution || '© OpenStreetMap contributors';
+    const subs = normalizeSubdomains(subdomains);
     if (!map) return;
 
     if (tileLayer) {
       map.removeLayer(tileLayer);
     }
-    tileLayer = L.tileLayer(url, {
+    const tileOptions = {
       attribution: attr,
       maxZoom: 18,
       noWrap: false
-    }).addTo(map);
+    };
+    if (subs) {
+      tileOptions.subdomains = subs;
+    }
+    tileLayer = L.tileLayer(url, tileOptions).addTo(map);
   });
 
   // Render QSO paths/markers or Maidenhead grid overlays.
@@ -231,6 +253,7 @@
     const currentGrids = grids;
     const activeCall = selectedCall;
     const activeGrid = selectedGrid;
+    const distanceUnits = units;
     // Read isDark so this effect re-runs when the active theme switches.
     void isDark;
 
@@ -303,7 +326,7 @@
           ? `<div class="sb-popup-row"><span>Grid</span><span class="mono">${escapeHtml(pt.grid)}</span></div>`
           : '';
         const distLine = distKm > 0
-          ? `<div class="sb-popup-row"><span>Distance</span><span class="mono">${escapeHtml(distKm.toLocaleString('en-US'))} km</span></div>`
+          ? `<div class="sb-popup-row"><span>Distance</span><span class="mono">${escapeHtml(formatDistance(distKm, distanceUnits))}</span></div>`
           : '';
 
         marker.bindPopup(

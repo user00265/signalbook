@@ -1,6 +1,7 @@
 <script>
   import { tick } from 'svelte';
   import { api, ApiError } from '../lib/api.js';
+  import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo } from '../lib/geo.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
@@ -234,10 +235,7 @@
   }
 
   function formatUtcCompact(iso) {
-    if (!iso) return '--';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
+    return formatDateTime(iso, displayPrefs);
   }
 
   function bandFromHz(hz) {
@@ -315,7 +313,13 @@
   let {
     activeLogbook = null,
     stationLocations = [],
-    operatorCallsign = ''
+    operatorCallsign = '',
+    demoMode = false,
+    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC', showDashboardMap: true },
+    enabledModes = [],
+    tileUrl = '',
+    attribution = '',
+    subdomains = ''
   } = $props();
 
   const initialUtc = utcParts();
@@ -400,8 +404,26 @@
   let recentError = $state('');
   let workedMatches = $state([]);
 
+  let scpSuggestions = $state([]);
+  let hamsOfNote = $state([]);
+
+  let modeList = $derived.by(() => {
+    if (Array.isArray(enabledModes) && enabledModes.length > 0) {
+      const submodeMap = new Map(MODES.map((m) => [m.mode, m.submodes]));
+      const items = enabledModes.map((m) => ({
+        mode: m,
+        submodes: submodeMap.get(m) || []
+      }));
+      if (mode && !items.some((item) => item.mode === mode)) {
+        items.unshift({ mode, submodes: submodeMap.get(mode) || [] });
+      }
+      return items;
+    }
+    return MODES;
+  });
+
   let availableSubmodes = $derived.by(() => {
-    const entry = MODES.find((m) => m.mode === mode);
+    const entry = modeList.find((m) => m.mode === mode);
     return entry ? entry.submodes : [];
   });
 
@@ -461,16 +483,23 @@
     if (liveCallbook && liveCallbook.query === cleanTypedCall) {
       return liveCallbook;
     }
-    return lookupDemoCallbook(call);
+    return demoMode ? lookupDemoCallbook(call) : null;
   });
 
   let activityForCall = $derived.by(() => {
     if (liveActivity && liveActivity.callsign === cleanTypedCall) {
       return liveActivity;
     }
+    if (demoMode && callbookPreview) {
+      return {
+        lotw_last_upload: callbookPreview.lotw_last_upload || '',
+        eqsl_last_upload: callbookPreview.eqsl_last_upload || '',
+        eqsl_ag: false
+      };
+    }
     return {
-      lotw_last_upload: callbookPreview?.lotw_last_upload || '',
-      eqsl_last_upload: callbookPreview?.eqsl_last_upload || '',
+      lotw_last_upload: '',
+      eqsl_last_upload: '',
       eqsl_ag: false
     };
   });
@@ -734,6 +763,38 @@
     };
   });
 
+  // Debounced SCP autocomplete and Hams of Note lookup.
+  $effect(() => {
+    const clean = cleanTypedCall;
+    if (clean.length < 2) {
+      scpSuggestions = [];
+      hamsOfNote = [];
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.get('/refdata/lookup', {
+          query: { q: clean },
+          signal: controller.signal
+        });
+        if (!controller.signal.aborted) {
+          scpSuggestions = Array.isArray(res?.scp) ? res.scp : [];
+          hamsOfNote = Array.isArray(res?.hams_of_note) ? res.hams_of_note : [];
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        // Silently ignore refdata lookup failures.
+      }
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  });
+
   // Live UTC ticker.
   $effect(() => {
     if (!liveUtc) return;
@@ -860,7 +921,7 @@
     try {
       const data = await api.get(`/callbook/${encodeURIComponent(clean)}`, { signal });
       if (signal?.aborted) return;
-      const fallback = lookupDemoCallbook(clean);
+      const fallback = demoMode ? lookupDemoCallbook(clean) : null;
       const record = {
         query: clean,
         callsign: data?.callsign || clean,
@@ -956,7 +1017,7 @@
   function handleModeChange(event) {
     const nextMode = event.currentTarget.value;
     mode = nextMode;
-    const entry = MODES.find((m) => m.mode === nextMode);
+    const entry = modeList.find((m) => m.mode === nextMode);
     const nextSub = entry && entry.submodes.length > 0 ? entry.submodes[0] : '';
     submode = nextSub;
     syncDefaultRst(nextMode, nextSub, propMode);
@@ -1067,7 +1128,11 @@
       return;
     }
 
-    const preview = callbookPreview;
+    const preview = demoMode
+      ? callbookPreview
+      : liveCallbook && liveCallbook.query === cleanTypedCall
+        ? liveCallbook
+        : null;
     const payload = {
       station_location_id: stationLocationId || selectedLocation?.id || '',
       call: call.trim().toUpperCase(),
@@ -1403,6 +1468,7 @@
                   id="qso-call"
                   name="call"
                   type="text"
+                  list="qso-call-scp"
                   class="input mono text-lg font-bold tracking-wider uppercase flex-1 min-w-0"
                   placeholder="VK2BKM"
                   autocomplete="off"
@@ -1413,6 +1479,11 @@
                   aria-describedby={fieldErrors.call ? 'qso-call-err' : 'qso-call-feedback'}
                   required
                 />
+                <datalist id="qso-call-scp">
+                  {#each scpSuggestions as suggestion (suggestion)}
+                    <option value={suggestion}></option>
+                  {/each}
+                </datalist>
                 <button
                   type="button"
                   class="btn shrink-0"
@@ -1435,12 +1506,18 @@
                 aria-live="polite"
                 class="min-h-[32px] px-2.5 py-1 rounded-md border border-border-muted bg-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
               >
-                {#if cleanTypedCall.length >= 3 && callbookPreview}
+                {#if cleanTypedCall.length >= 3}
                   <div class="inline-flex items-center gap-1.5 min-w-0">
-                    <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
-                    <span class="font-medium text-ink truncate">
-                      {callbookPreview.country || 'Unknown entity'}
-                    </span>
+                    {#if callbookPreview}
+                      <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
+                      <span class="font-medium text-ink truncate">
+                        {callbookPreview.country || 'Unknown entity'}
+                      </span>
+                    {:else}
+                      <span class="font-medium text-muted truncate">
+                        {callbookLoading ? 'Looking up callbook...' : cleanTypedCall}
+                      </span>
+                    {/if}
                     {#if exactWorkedRows.length > 0}
                       <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/30 font-semibold whitespace-nowrap">
                         Worked {exactWorkedRows.length}x
@@ -1461,6 +1538,33 @@
                   </span>
                 {/if}
               </div>
+
+              {#if hamsOfNote.length > 0}
+                <div
+                  class="px-2.5 py-1.5 rounded-md border border-confirmed/35 bg-confirmed-bg/50 flex flex-col gap-1 text-xs"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {#each hamsOfNote as note (`${note.call}|${note.description}`)}
+                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span class="px-1.5 py-0.5 rounded bg-confirmed-bg text-confirmed border border-confirmed/30 font-semibold whitespace-nowrap">
+                        Ham of note
+                      </span>
+                      <span class="text-ink">{note.description}</span>
+                      {#if note.link_url}
+                        <a
+                          href={note.link_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="text-accent hover:underline"
+                        >
+                          {note.link_name || 'Details'}
+                        </a>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
             </div>
 
             <!-- UTC Date & Time -->
@@ -1554,7 +1658,7 @@
                   aria-invalid={fieldErrors.mode ? 'true' : undefined}
                   required
                 >
-                  {#each MODES as item}
+                  {#each modeList as item}
                     <option value={item.mode}>{item.mode}</option>
                   {/each}
                 </select>
@@ -1641,7 +1745,7 @@
               class="min-h-5 -mt-1.5 text-xs mono text-muted flex flex-wrap items-center gap-x-3 gap-y-0.5"
             >
               {#if locatorInfo}
-                <span class="font-semibold text-ink">{locatorInfo.distanceKm.toLocaleString('en-US')} km</span>
+                <span class="font-semibold text-ink">{formatDistance(locatorInfo.distanceKm, displayPrefs?.units)}</span>
                 <span>SP {locatorInfo.shortPathDeg}°</span>
                 <span>LP {locatorInfo.longPathDeg}°</span>
                 {#if selectedLocationGrid || mapHome?.grid}
@@ -2142,6 +2246,10 @@
               mode="qso"
               home={mapHome}
               points={mapPoints}
+              tileUrl={tileUrl || mapData?.map_tile_url || undefined}
+              attribution={attribution || mapData?.map_attribution || undefined}
+              subdomains={subdomains || mapData?.map_subdomains || mapData?.tile_config?.subdomains || ''}
+              units={displayPrefs?.units || 'km'}
               selectedCall={cleanTypedCall}
               height="220px"
             />

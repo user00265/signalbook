@@ -1,7 +1,7 @@
 <script>
   let {
     visible = false,
-    docsUrl = 'documentation/reverse-proxy.md'
+    docsUrl = '/documentation/reverse-proxy.md'
   } = $props();
 </script>
 

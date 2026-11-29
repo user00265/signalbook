@@ -5,7 +5,7 @@
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
 
-  let { activeLogbook = null } = $props();
+  let { activeLogbook = null, demoMode = false } = $props();
 
   const PASS_PRESET_KEY = 'signalbook.satellites.passPreset';
   const HOURS_24 = Array.from({ length: 24 }, (_, idx) => idx);
@@ -79,6 +79,7 @@
   let activeTab = $state('passes'); // 'passes' | 'amsat' | 'hamsat'
   let passSearchOpen = $state(false);
   let stationGrid = $state(initialPreset.stationGrid);
+  let appliedGrid = $state(initialPreset.stationGrid.trim().toUpperCase());
   let minElevation = $state(initialPreset.minElevation);
   let minAzimuth = $state(initialPreset.minAzimuth);
   let maxAzimuth = $state(initialPreset.maxAzimuth);
@@ -91,7 +92,16 @@
   let error = $state('');
   let satData = $state(null);
 
+  function applyStationGrid() {
+    const normalized = stationGrid.trim().toUpperCase();
+    stationGrid = normalized;
+    if (normalized !== appliedGrid) {
+      appliedGrid = normalized;
+    }
+  }
+
   function savePassPreset() {
+    applyStationGrid();
     if (typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(
@@ -126,9 +136,13 @@
     loading = true;
     error = '';
     try {
+      const query = {};
+      if (activeLogbook?.id) query.logbook_id = activeLogbook.id;
+      const grid = appliedGrid.trim().toUpperCase();
+      if (grid) query.grid = grid;
       satData = await api.get('/satellites', {
         signal,
-        query: activeLogbook?.id ? { logbook_id: activeLogbook.id } : undefined
+        query: Object.keys(query).length > 0 ? query : undefined
       });
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -140,6 +154,7 @@
 
   $effect(() => {
     const _lb = activeLogbook?.id;
+    const _grid = appliedGrid;
     const controller = new AbortController();
     loadSatellites(controller.signal);
     return () => controller.abort();
@@ -306,12 +321,18 @@
     if (alert?.grid_status && alert.grid_status[grid]) {
       return alert.grid_status[grid];
     }
-    return DEMO_GRID_STATUS[grid] || 'unworked';
+    if (demoMode && DEMO_GRID_STATUS[grid]) {
+      return DEMO_GRID_STATUS[grid];
+    }
+    return 'unworked';
   }
 
   function lotwDateFor(alert) {
     if (alert?.lotw_last_upload) return alert.lotw_last_upload;
-    return DEMO_LOTW_LAST_SEEN[alert?.call] || null;
+    if (demoMode && DEMO_LOTW_LAST_SEEN[alert?.call]) {
+      return DEMO_LOTW_LAST_SEEN[alert.call];
+    }
+    return null;
   }
 </script>
 
@@ -419,6 +440,13 @@
                       class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono uppercase"
                       placeholder="EN34"
                       bind:value={stationGrid}
+                      onchange={applyStationGrid}
+                      onkeydown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          applyStationGrid();
+                        }
+                      }}
                     />
                   </div>
 

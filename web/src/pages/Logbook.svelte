@@ -1,5 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
+  import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
@@ -102,7 +103,10 @@
     activeLogbook = null,
     initialSearch = '',
     initialQslFilter = 'all',
-    navigationNonce = 0
+    navigationNonce = 0,
+    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC', showDashboardMap: true },
+    enabledModes = [],
+    enableDcl = true
   } = $props();
 
   let status = $state('loading'); // 'loading' | 'ready' | 'error'
@@ -317,8 +321,24 @@
     ];
   });
 
+  let visibleQslTabs = $derived(
+    enableDcl ? QSL_TABS : QSL_TABS.filter((tab) => tab.key !== 'dcl')
+  );
+
+  let modeOptions = $derived(
+    Array.isArray(enabledModes) && enabledModes.length > 0 ? enabledModes : FILTER_MODES
+  );
+
+  let editModeOptions = $derived.by(() => {
+    const current = editDraft?.mode;
+    if (current && !modeOptions.includes(current)) {
+      return [current, ...modeOptions];
+    }
+    return modeOptions;
+  });
+
   let qslTabItems = $derived.by(() => {
-    return QSL_TABS.map((tab) => {
+    return visibleQslTabs.map((tab) => {
       const tabState = qslDraft?.[tab.key];
       let dotVariant = 'unworked';
       if (tabState?.rcvd === 'Y') {
@@ -630,10 +650,7 @@
   }
 
   function formatUtc(iso) {
-    if (!iso) return '--';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
+    return formatDateTime(iso, displayPrefs);
   }
 
   function normalizeQslSet(qso = {}) {
@@ -1267,7 +1284,7 @@
             <label for="logbook-mode">Mode</label>
             <select id="logbook-mode" class="select mono" bind:value={modeFilter}>
               <option value="">All modes</option>
-              {#each FILTER_MODES as m}
+              {#each modeOptions as m}
                 <option value={m}>{m}</option>
               {/each}
             </select>
@@ -1495,7 +1512,7 @@
                 <td class="mono hidden lg:table-cell text-xs">
                   <div>{qso.grid || '--'}</div>
                   {#if qso.distance_km}
-                    <div class="text-muted">{qso.distance_km.toLocaleString('en-US')} km</div>
+                    <div class="text-muted">{formatDistance(qso.distance_km, displayPrefs?.units)}</div>
                   {/if}
                 </td>
                 <td class="hidden xl:table-cell">
@@ -1645,7 +1662,7 @@
           </div>
         {/if}
 
-        {#each QSL_TABS as tab}
+        {#each visibleQslTabs as tab}
           {#if qslActiveTab === `qsl-${tab.key}`}
             {@const current = qslDraft[tab.key]}
             <div
@@ -2002,7 +2019,7 @@
                   value={editDraft.mode}
                   onchange={handleEditModeChange}
                 >
-                  {#each FILTER_MODES as m}
+                  {#each editModeOptions as m}
                     <option value={m}>{m}</option>
                   {/each}
                 </select>
@@ -2297,7 +2314,7 @@
                 <dt class="text-xs text-muted">Distance & bearing</dt>
                 <dd class="m-0 mono text-xs text-ink">
                   {#if detailDist > 0}
-                    {detailDist.toLocaleString('en-US')} km
+                    {formatDistance(detailDist, displayPrefs?.units)}
                     {#if detailPathInfo}
                       (SP {detailPathInfo.shortPathDeg}° / LP {detailPathInfo.longPathDeg}°)
                     {/if}
@@ -2367,6 +2384,7 @@
                   home={detailMapHome}
                   points={detailMapPoints}
                   selectedCall={detailTarget.call}
+                  units={displayPrefs?.units || 'km'}
                   height="220px"
                 />
               {:else}

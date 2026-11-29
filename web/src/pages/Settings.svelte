@@ -323,21 +323,37 @@
     { value: 'webadif', aliases: ['webadif'], label: 'WebADIF / QO-100', scope: 'Station location API key', supportsDownload: false }
   ];
 
+  let clubStationsEnabled = $derived(instanceDefaults.enable_club_stations !== false);
+  let dclEnabled = $derived(instanceDefaults.enable_dcl !== false);
+
+  let visibleProviderOptions = $derived(
+    dclEnabled ? PROVIDER_OPTIONS : PROVIDER_OPTIONS.filter((opt) => opt.value !== 'dcl')
+  );
+
+  let visibleLocationCredProviders = $derived(
+    dclEnabled ? LOCATION_CRED_PROVIDERS : LOCATION_CRED_PROVIDERS.filter((opt) => opt.value !== 'dcl')
+  );
+
+  let visibleScheduleProviders = $derived(
+    dclEnabled ? SCHEDULE_PROVIDERS : SCHEDULE_PROVIDERS.filter((opt) => opt.value !== 'dcl')
+  );
+
   let configuredExternalSyncProviders = $derived.by(() => {
     const saved = new Set();
     for (const acct of providerAccounts) {
       if (acct?.provider) saved.add(String(acct.provider).toLowerCase());
     }
-    for (const cred of locationCreds) {
+    for (const cred of syncLocationCreds) {
       if (cred?.provider) saved.add(String(cred.provider).toLowerCase());
     }
-    return EXTERNAL_SYNC_PROVIDERS.filter((svc) =>
-      svc.aliases.some((alias) => saved.has(alias))
+    return EXTERNAL_SYNC_PROVIDERS.filter(
+      (svc) => (dclEnabled || svc.value !== 'dcl') && svc.aliases.some((alias) => saved.has(alias))
     );
   });
 
   // Station-location credentials state
   let locationCreds = $state([]);
+  let syncLocationCreds = $state([]);
   let locationCredsLoading = $state(false);
   let locCredProvider = $state('qrz_logbook');
   let locCredUsername = $state('');
@@ -426,6 +442,16 @@
       logbooksList[0] ||
       null
   );
+
+  let syncLogbookLocations = $derived.by(() => {
+    if (!selectedSyncLogbook?.id) return [];
+    if (Array.isArray(selectedSyncLogbook.locations) && selectedSyncLogbook.locations.length > 0) {
+      return selectedSyncLogbook.locations;
+    }
+    return locationsList.filter(
+      (loc) => String(loc.logbook_id) === String(selectedSyncLogbook.id)
+    );
+  });
 
   let lotwProviderAccounts = $derived(
     providerAccounts.filter((acct) => String(acct.provider).toLowerCase() === 'lotw')
@@ -546,8 +572,11 @@
   $effect(() => {
     if (activeTab === 'providers' && selectedSyncLogbook?.id) {
       loadSyncSchedules(selectedSyncLogbook.id);
+      const locIds = syncLogbookLocations.map((loc) => loc.id).filter(Boolean);
+      loadSyncLocationCredentials(selectedSyncLogbook.id, locIds);
     } else if (!selectedSyncLogbook?.id) {
       syncSchedules = [];
+      syncLocationCreds = [];
     }
   });
 
@@ -877,7 +906,7 @@
       const res = await api.post('/logbooks', {
         name,
         callsign: call,
-        is_club: newLogbookKind === 'club',
+        is_club: clubStationsEnabled && newLogbookKind === 'club',
         description: newLogbookDescription.trim()
       });
       if (res?.logbook) {
@@ -1097,6 +1126,32 @@
     const key = String(code || '').toLowerCase();
     const match = LOCATION_CRED_PROVIDERS.find((opt) => opt.value === key);
     return match ? match.label : code || 'Unknown';
+  }
+
+  async function loadSyncLocationCredentials(lbId, locIds) {
+    if (!lbId || !Array.isArray(locIds) || locIds.length === 0) {
+      syncLocationCreds = [];
+      return;
+    }
+    try {
+      const results = await Promise.all(
+        locIds.map((locId) =>
+          api
+            .get(
+              `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`
+            )
+            .then((res) => (Array.isArray(res?.credentials) ? res.credentials : []))
+            .catch(() => [])
+        )
+      );
+      if (String(selectedSyncLogbook?.id) === String(lbId)) {
+        syncLocationCreds = results.flat();
+      }
+    } catch {
+      if (String(selectedSyncLogbook?.id) === String(lbId)) {
+        syncLocationCreds = [];
+      }
+    }
   }
 
   async function loadLocationCredentials(lbId, locId) {
@@ -2533,8 +2588,13 @@
                   <label for="new-lb-kind">Ownership type</label>
                   <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
                     <option value="personal">Personal logbook</option>
-                    <option value="club">Club station logbook</option>
+                    {#if clubStationsEnabled}
+                      <option value="club">Club station logbook</option>
+                    {/if}
                   </select>
+                  {#if !clubStationsEnabled}
+                    <span class="field-hint">Club station logbooks are disabled by the instance administrator.</span>
+                  {/if}
                 </div>
 
                 <div class="field">
@@ -2893,7 +2953,7 @@
                     <div class="field">
                       <label for="loc-cred-provider">Provider</label>
                       <select id="loc-cred-provider" class="select" bind:value={locCredProvider}>
-                        {#each LOCATION_CRED_PROVIDERS as opt}
+                        {#each visibleLocationCredProviders as opt}
                           <option value={opt.value}>{opt.label}</option>
                         {/each}
                       </select>
@@ -3106,7 +3166,7 @@
                 <div class="field">
                   <label for="provider-type">Provider</label>
                   <select id="provider-type" class="select" bind:value={newProviderType}>
-                    {#each PROVIDER_OPTIONS as opt}
+                    {#each visibleProviderOptions as opt}
                       <option value={opt.value}>{opt.label}</option>
                     {/each}
                   </select>
@@ -3360,7 +3420,7 @@
                       <div class="field">
                         <label for="sched-provider">Provider</label>
                         <select id="sched-provider" class="select" bind:value={schedProvider}>
-                          {#each SCHEDULE_PROVIDERS as opt}
+                          {#each visibleScheduleProviders as opt}
                             <option value={opt.value}>{opt.label}</option>
                           {/each}
                         </select>

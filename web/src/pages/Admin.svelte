@@ -60,6 +60,7 @@
   let notice = $state('');
   let errorMsg = $state('');
   let demoMode = $state(false);
+  let versionCheck = $state(null);
 
   // Settings form state
   let settings = $state({
@@ -193,7 +194,10 @@
   });
 
   $effect(() => {
+    const controller = new AbortController();
     loadSettings();
+    loadVersionCheck(controller.signal);
+    return () => controller.abort();
   });
 
   $effect(() => {
@@ -214,6 +218,17 @@
   function clearFeedback() {
     notice = '';
     errorMsg = '';
+  }
+
+  async function loadVersionCheck(signal = undefined) {
+    try {
+      const res = await api.get('/admin/version-check', { signal });
+      if (res && typeof res === 'object') {
+        versionCheck = res;
+      }
+    } catch {
+      // Version check is advisory; ignore network or offline errors.
+    }
   }
 
   async function loadSettings() {
@@ -445,6 +460,33 @@
     {/if}
   </div>
 
+  {#if versionCheck?.enabled && versionCheck?.update_available}
+    <div
+      class="alert alert-info flex flex-wrap items-center justify-between gap-3"
+      role="status"
+      aria-live="polite"
+    >
+      <p class="m-0 text-sm">
+        Signal Book <span class="mono font-semibold">{versionCheck.latest_version}</span> is available
+        {#if versionCheck.current_version}
+          (running <span class="mono">{versionCheck.current_version}</span>).
+        {:else}
+          for this instance.
+        {/if}
+      </p>
+      {#if versionCheck.release_url}
+        <a
+          href={versionCheck.release_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-sm no-underline shrink-0"
+        >
+          View release notes
+        </a>
+      {/if}
+    </div>
+  {/if}
+
   <TabBar tabs={ADMIN_TABS} active={activeTab} onSelect={(id) => { activeTab = id; clearFeedback(); }} />
 
   {#if notice}
@@ -455,9 +497,9 @@
   {/if}
 
   {#if loading}
-    <StateBox kind="loading" title="Loading application settings" message="Reading instance configuration." />
+    <StateBox state="loading" title="Loading application settings" message="Reading instance configuration." />
   {:else if loadError}
-    <StateBox kind="error" title="Could not load settings" message={loadError} actionLabel="Retry" onaction={loadSettings} />
+    <StateBox state="error" title="Could not load settings" message={loadError} retryLabel="Retry" onRetry={loadSettings} />
   {:else if activeTab === 'general'}
     <form class="card" onsubmit={saveSettings}>
       <div class="card-header">

@@ -1,11 +1,15 @@
 <script>
   import { api } from '../lib/api.js';
+  import { formatDateTime, formatDistance } from '../lib/format.js';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
 
-  let { activeLogbook = null } = $props();
+  let {
+    activeLogbook = null,
+    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC', showDashboardMap: true }
+  } = $props();
 
   const MODE_COLUMNS = [
     { key: 'ft8', label: 'FT8' },
@@ -125,77 +129,45 @@
     );
   });
 
-  // Derive QSL confirmation breakdown per band and per mode from API fields or band_mode totals.
   let qslBandBreakdown = $derived.by(() => {
-    if (Array.isArray(stats?.qsl_by_band) && stats.qsl_by_band.length > 0) {
-      return stats.qsl_by_band.map((row) => ({
-        label: row.band,
-        total: Number(row.total || 0),
-        lotw: Number(row.lotw || 0),
-        qrz: Number(row.qrz || 0),
-        eqsl: Number(row.eqsl || 0),
-        paper: Number(row.paper || 0),
-        confirmed: Number(row.confirmed || 0)
-      }));
-    }
-
-    return bandRows.map((row) => {
-      const total = Number(row.total || 0);
-      const digital = Number(row.ft8 || 0) + Number(row.ft4 || 0) + Number(row.msk144 || 0);
-      const digitalRatio = total > 0 ? digital / total : 0;
-      const lotw = Math.round(total * (0.58 + digitalRatio * 0.24));
-      const qrz = Math.round(total * (0.42 + digitalRatio * 0.16));
-      const eqsl = Math.round(total * (0.28 + digitalRatio * 0.14));
-      const paper = Math.round(total * (0.14 - digitalRatio * 0.08));
-      const confirmed = Math.min(total, Math.round(Math.max(lotw, qrz) + paper * 0.45));
-      return { label: row.band, total, lotw, qrz, eqsl, paper, confirmed };
-    });
+    if (!Array.isArray(stats?.qsl_by_band)) return [];
+    return stats.qsl_by_band.map((row) => ({
+      label: row.band,
+      total: Number(row.total || 0),
+      lotw: Number(row.lotw || 0),
+      qrz: Number(row.qrz || 0),
+      eqsl: Number(row.eqsl || 0),
+      paper: Number(row.paper || 0),
+      clublog: Number(row.clublog || 0),
+      confirmed: Number(row.confirmed || 0)
+    }));
   });
 
   let qslModeBreakdown = $derived.by(() => {
-    if (Array.isArray(stats?.qsl_by_mode) && stats.qsl_by_mode.length > 0) {
-      return stats.qsl_by_mode.map((row) => ({
-        label: row.mode,
-        total: Number(row.total || 0),
-        lotw: Number(row.lotw || 0),
-        qrz: Number(row.qrz || 0),
-        eqsl: Number(row.eqsl || 0),
-        paper: Number(row.paper || 0),
-        confirmed: Number(row.confirmed || 0)
-      }));
-    }
-
-    const modeRates = {
-      ft8: [0.81, 0.58, 0.44, 0.05],
-      ft4: [0.79, 0.54, 0.41, 0.04],
-      cw: [0.71, 0.46, 0.24, 0.18],
-      ssb: [0.56, 0.49, 0.31, 0.16],
-      fm: [0.42, 0.35, 0.18, 0.09],
-      msk144: [0.76, 0.48, 0.29, 0.08]
-    };
-
-    return MODE_COLUMNS.map((col) => {
-      const total = Number(modeTotals[col.key] || 0);
-      const [rLotw, rQrz, rEqsl, rPaper] = modeRates[col.key] || [0.6, 0.45, 0.3, 0.1];
-      const lotw = Math.round(total * rLotw);
-      const qrz = Math.round(total * rQrz);
-      const eqsl = Math.round(total * rEqsl);
-      const paper = Math.round(total * rPaper);
-      const confirmed = Math.min(total, Math.round(Math.max(lotw, qrz) + paper * 0.4));
-      return { label: col.label, total, lotw, qrz, eqsl, paper, confirmed };
-    }).filter((item) => item.total > 0);
+    if (!Array.isArray(stats?.qsl_by_mode)) return [];
+    return stats.qsl_by_mode.map((row) => ({
+      label: row.mode,
+      total: Number(row.total || 0),
+      lotw: Number(row.lotw || 0),
+      qrz: Number(row.qrz || 0),
+      eqsl: Number(row.eqsl || 0),
+      paper: Number(row.paper || 0),
+      clublog: Number(row.clublog || 0),
+      confirmed: Number(row.confirmed || 0)
+    }));
   });
 
   let activeQslRows = $derived(qslGrouping === 'band' ? qslBandBreakdown : qslModeBreakdown);
 
   let qslTotals = $derived.by(() => {
-    const totals = { total: 0, lotw: 0, qrz: 0, eqsl: 0, paper: 0, confirmed: 0 };
+    const totals = { total: 0, lotw: 0, qrz: 0, eqsl: 0, paper: 0, clublog: 0, confirmed: 0 };
     for (const row of activeQslRows) {
       totals.total += row.total;
       totals.lotw += row.lotw;
       totals.qrz += row.qrz;
       totals.eqsl += row.eqsl;
       totals.paper += row.paper;
+      totals.clublog += row.clublog;
       totals.confirmed += row.confirmed;
     }
     return totals;
@@ -227,23 +199,22 @@
   });
 
   let timelineEvents = $derived.by(() => {
-    if (Array.isArray(stats?.timeline) && stats.timeline.length > 0) {
-      return stats.timeline;
-    }
+    const timelineRows = Array.isArray(stats?.timeline) ? [...stats.timeline] : [];
+    timelineRows.sort((a, b) => Number(a.year || 0) - Number(b.year || 0));
 
     const events = [];
     let cumulative = 0;
-    for (const yr of yearlyRows) {
+    for (const yr of timelineRows) {
       const qsos = Number(yr.qsos || 0);
+      const confirmed = Number(yr.confirmed || 0);
       cumulative += qsos;
-      const confirmed = Math.round(qsos * 0.74);
       events.push({
         id: `year-${yr.year}`,
         date: `${yr.year}-12-31`,
         dateLabel: String(yr.year),
         title: `${qsos.toLocaleString()} contacts logged in ${yr.year}`,
         detail: `${confirmed.toLocaleString()} confirmed (${cumulative.toLocaleString()} cumulative QSOs)`,
-        status: confirmed >= Math.round(qsos * 0.7) ? 'confirmed' : 'worked',
+        status: confirmed > 0 ? 'confirmed' : 'worked',
         badge: 'Annual total',
         band: 'All bands',
         call: ''
@@ -253,10 +224,10 @@
     for (const rec of distanceRecords) {
       events.push({
         id: `dist-${rec.call}-${rec.band}-${rec.qso_start}`,
-        date: String(rec.qso_start || '').slice(0, 10) || '2026-01-01',
+        date: String(rec.qso_start || '').slice(0, 10) || '',
         dateLabel: formatUtc(rec.qso_start) || '--',
         title: `${rec.band} distance record with ${rec.call}`,
-        detail: `${Number(rec.distance_km || 0).toLocaleString()} km to ${rec.country} on ${rec.mode}`,
+        detail: `${formatDistance(rec.distance_km || 0, displayPrefs?.units)} to ${rec.country} on ${rec.mode}`,
         status: 'confirmed',
         badge: `${rec.band} record`,
         band: rec.band,
@@ -380,7 +351,7 @@
 
   function formatUtc(iso) {
     if (!iso) return '';
-    return `${String(iso).slice(0, 10)} ${String(iso).slice(11, 16)} UTC`;
+    return formatDateTime(iso, displayPrefs);
   }
 </script>
 
@@ -507,7 +478,7 @@
                           <span class="callsign">{rec.call}</span>
                           <span class="text-muted truncate">{rec.country}</span>
                         </span>
-                        <span class="mono shrink-0">{rec.distance_km.toLocaleString()} km</span>
+                        <span class="mono shrink-0">{formatDistance(rec.distance_km, displayPrefs?.units)}</span>
                       </li>
                     {/each}
                   </ul>
@@ -541,7 +512,7 @@
           <div class="card px-5 py-4 flex flex-col gap-1">
             <span class="text-sm font-medium text-muted">Longest path</span>
             <span class="text-2xl font-bold leading-tight text-ink mono">
-              {longestRecord ? `${longestRecord.distance_km.toLocaleString()} km` : '--'}
+              {longestRecord ? formatDistance(longestRecord.distance_km, displayPrefs?.units) : '--'}
             </span>
             <span class="text-[13px] text-muted">
               {#if longestRecord}
@@ -806,55 +777,68 @@
             </div>
           </div>
 
-          <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">{qslGrouping === 'band' ? 'Band' : 'Mode'}</th>
-                  <th scope="col" class="num">Total QSOs</th>
-                  <th scope="col" class="num">LoTW</th>
-                  <th scope="col" class="num">QRZ</th>
-                  <th scope="col" class="num">eQSL</th>
-                  <th scope="col" class="num">Paper</th>
-                  <th scope="col" class="num">Confirmed</th>
-                  <th scope="col" class="num">Rate</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each activeQslRows as row (row.label)}
-                  {@const rate = row.total > 0 ? ((row.confirmed / row.total) * 100).toFixed(1) : '0.0'}
+          {#if activeQslRows.length === 0}
+            <div class="card-body">
+              <StateBox
+                state="empty"
+                title="No QSL statistics yet"
+                message="Log contacts and sync confirmations to populate the QSL breakdown."
+              />
+            </div>
+          {:else}
+            <div class="table-wrap border-0 rounded-none rounded-b-[10px]">
+              <table class="data-table">
+                <thead>
                   <tr>
-                    <th scope="row" class="mono font-semibold">{row.label}</th>
-                    <td class="num mono">{row.total.toLocaleString()}</td>
-                    <td class="num mono">{formatQslMetric(row.lotw, row.total)}</td>
-                    <td class="num mono">{formatQslMetric(row.qrz, row.total)}</td>
-                    <td class="num mono">{formatQslMetric(row.eqsl, row.total)}</td>
-                    <td class="num mono">{formatQslMetric(row.paper, row.total)}</td>
-                    <td class="num mono font-semibold text-confirmed">
-                      {formatQslMetric(row.confirmed, row.total)}
-                    </td>
-                    <td class="num mono text-muted">{rate}%</td>
+                    <th scope="col">{qslGrouping === 'band' ? 'Band' : 'Mode'}</th>
+                    <th scope="col" class="num">Total QSOs</th>
+                    <th scope="col" class="num">LoTW</th>
+                    <th scope="col" class="num">QRZ</th>
+                    <th scope="col" class="num">eQSL</th>
+                    <th scope="col" class="num">Paper</th>
+                    <th scope="col" class="num">ClubLog</th>
+                    <th scope="col" class="num">Confirmed</th>
+                    <th scope="col" class="num">Rate</th>
                   </tr>
-                {/each}
-              </tbody>
-              <tfoot>
-                <tr class="bg-subtle font-semibold">
-                  <th scope="row" class="border-t border-border">Total</th>
-                  <td class="num mono border-t border-border">{qslTotals.total.toLocaleString()}</td>
-                  <td class="num mono border-t border-border">{formatQslMetric(qslTotals.lotw, qslTotals.total)}</td>
-                  <td class="num mono border-t border-border">{formatQslMetric(qslTotals.qrz, qslTotals.total)}</td>
-                  <td class="num mono border-t border-border">{formatQslMetric(qslTotals.eqsl, qslTotals.total)}</td>
-                  <td class="num mono border-t border-border">{formatQslMetric(qslTotals.paper, qslTotals.total)}</td>
-                  <td class="num mono border-t border-border text-confirmed">
-                    {formatQslMetric(qslTotals.confirmed, qslTotals.total)}
-                  </td>
-                  <td class="num mono border-t border-border text-muted">
-                    {qslTotals.total > 0 ? `${((qslTotals.confirmed / qslTotals.total) * 100).toFixed(1)}%` : '0.0%'}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {#each activeQslRows as row (row.label)}
+                    {@const rate = row.total > 0 ? ((row.confirmed / row.total) * 100).toFixed(1) : '0.0'}
+                    <tr>
+                      <th scope="row" class="mono font-semibold">{row.label}</th>
+                      <td class="num mono">{row.total.toLocaleString()}</td>
+                      <td class="num mono">{formatQslMetric(row.lotw, row.total)}</td>
+                      <td class="num mono">{formatQslMetric(row.qrz, row.total)}</td>
+                      <td class="num mono">{formatQslMetric(row.eqsl, row.total)}</td>
+                      <td class="num mono">{formatQslMetric(row.paper, row.total)}</td>
+                      <td class="num mono">{formatQslMetric(row.clublog, row.total)}</td>
+                      <td class="num mono font-semibold text-confirmed">
+                        {formatQslMetric(row.confirmed, row.total)}
+                      </td>
+                      <td class="num mono text-muted">{rate}%</td>
+                    </tr>
+                  {/each}
+                </tbody>
+                <tfoot>
+                  <tr class="bg-subtle font-semibold">
+                    <th scope="row" class="border-t border-border">Total</th>
+                    <td class="num mono border-t border-border">{qslTotals.total.toLocaleString()}</td>
+                    <td class="num mono border-t border-border">{formatQslMetric(qslTotals.lotw, qslTotals.total)}</td>
+                    <td class="num mono border-t border-border">{formatQslMetric(qslTotals.qrz, qslTotals.total)}</td>
+                    <td class="num mono border-t border-border">{formatQslMetric(qslTotals.eqsl, qslTotals.total)}</td>
+                    <td class="num mono border-t border-border">{formatQslMetric(qslTotals.paper, qslTotals.total)}</td>
+                    <td class="num mono border-t border-border">{formatQslMetric(qslTotals.clublog, qslTotals.total)}</td>
+                    <td class="num mono border-t border-border text-confirmed">
+                      {formatQslMetric(qslTotals.confirmed, qslTotals.total)}
+                    </td>
+                    <td class="num mono border-t border-border text-muted">
+                      {qslTotals.total > 0 ? `${((qslTotals.confirmed / qslTotals.total) * 100).toFixed(1)}%` : '0.0%'}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          {/if}
         </section>
       </div>
     {:else if activeTab === 'distances'}
@@ -881,9 +865,8 @@
 
             <div class="flex items-baseline gap-2 shrink-0">
               <span class="text-3xl font-bold mono text-ink tabular-nums">
-                {Number(highlightedDistanceRecord.distance_km || 0).toLocaleString()}
+                {formatDistance(highlightedDistanceRecord.distance_km || 0, displayPrefs?.units)}
               </span>
-              <span class="text-sm font-medium text-muted">km</span>
             </div>
           </section>
         {/if}
@@ -930,7 +913,7 @@
                     <th scope="col">Entity</th>
                     <th scope="col">Mode</th>
                     <th scope="col" class="num">Distance</th>
-                    <th scope="col">Logged UTC</th>
+                    <th scope="col">{displayPrefs?.timezone && displayPrefs.timezone !== 'UTC' ? 'Logged' : 'Logged UTC'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -954,7 +937,7 @@
                         </span>
                       </td>
                       <td class="mono">{rec.mode}</td>
-                      <td class="num mono font-semibold">{Number(rec.distance_km || 0).toLocaleString()} km</td>
+                      <td class="num mono font-semibold">{formatDistance(rec.distance_km || 0, displayPrefs?.units)}</td>
                       <td class="utc-time">{formatUtc(rec.qso_start)}</td>
                     </tr>
                   {/each}

@@ -1,5 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
+  import { formatDate, formatDateTime } from '../lib/format.js';
   import { formatHzToMHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
@@ -14,14 +15,19 @@
     activeLogbook = null,
     onNavigate = null,
     tileUrl = '',
-    attribution = ''
+    attribution = '',
+    subdomains = '',
+    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC', showDashboardMap: true }
   } = $props();
 
   let status = $state('loading'); // 'loading' | 'ready' | 'error'
   let errorMessage = $state('');
   let dashboard = $state(null);
 
-  let mapExpanded = $state(true);
+  let mapExpandedOverride = $state(null);
+  let mapExpanded = $derived(
+    mapExpandedOverride !== null ? mapExpandedOverride : displayPrefs?.showDashboardMap !== false
+  );
   let mapLoading = $state(true);
   let mapError = $state('');
   let mapData = $state(null);
@@ -99,10 +105,7 @@
   }
 
   function formatUtcTimestamp(iso) {
-    if (!iso) return '--';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
+    return formatDateTime(iso, displayPrefs);
   }
 
   function formatContestWindow(startIso, endIso) {
@@ -462,7 +465,7 @@
             class="btn btn-sm"
             aria-expanded={mapExpanded}
             aria-controls="dashboard-qso-map-panel"
-            onclick={() => (mapExpanded = !mapExpanded)}
+            onclick={() => (mapExpandedOverride = !mapExpanded)}
           >
             {mapExpanded ? 'Hide map' : 'Show map'}
           </button>
@@ -495,6 +498,8 @@
               points={mapPoints}
               tileUrl={tileUrl || mapData?.map_tile_url || mapData?.tile_url || DEFAULT_TILE_URL}
               attribution={attribution || mapData?.map_attribution || DEFAULT_ATTRIBUTION}
+              subdomains={subdomains || mapData?.map_subdomains || mapData?.tile_config?.subdomains || ''}
+              units={displayPrefs?.units || 'km'}
               height="300px"
             />
           {/if}
@@ -532,7 +537,7 @@
               <table class="data-table text-[13px]">
                 <thead>
                   <tr>
-                    <th scope="col" class="px-2.5 py-2">UTC</th>
+                    <th scope="col" class="px-2.5 py-2">{displayPrefs?.timezone && displayPrefs.timezone !== 'UTC' ? 'Time' : 'UTC'}</th>
                     <th scope="col" class="px-2.5 py-2">Callsign</th>
                     <th scope="col" class="px-2.5 py-2">Entity</th>
                     <th scope="col" class="px-2.5 py-2">Band</th>
@@ -961,7 +966,7 @@
                       </div>
                       <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted">
                         {#if dxp.start_date || dxp.end_date}
-                          <span class="mono">{dxp.start_date} to {dxp.end_date}</span>
+                          <span class="mono">{formatDate(dxp.start_date, displayPrefs)} to {formatDate(dxp.end_date, displayPrefs)}</span>
                         {:else if dxp.pub_date}
                           <span class="mono">{dxp.pub_date}</span>
                         {/if}

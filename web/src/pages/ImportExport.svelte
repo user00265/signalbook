@@ -474,7 +474,8 @@
           `/logbooks/${encodeURIComponent(activeLogbook.id)}/import/simplefle`,
           {
             text: simpleFleText.trim(),
-            station_location_id: selectedLocationId
+            station_location_id: selectedLocationId,
+            default_date: simpleFleDefaultDate || undefined
           }
         );
         importResult = {

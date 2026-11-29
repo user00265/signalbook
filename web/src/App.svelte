@@ -1,5 +1,6 @@
 <script>
   import { api, ApiError, subscribeProxyWarning, subscribeUnauthorized } from './lib/api.js';
+  import { resolveDisplayPrefs } from './lib/format.js';
   import ProxyWarningBanner from './lib/components/ProxyWarningBanner.svelte';
   import StateBox from './lib/components/StateBox.svelte';
   import TabBar from './lib/components/TabBar.svelte';
@@ -120,11 +121,12 @@
   let importInitialTab = $state('adif');
   let settingsInitialTab = $state('profile');
 
-  let proxyWarning = $state({ detected: false, docsUrl: 'documentation/reverse-proxy.md' });
+  let proxyWarning = $state({ detected: false, docsUrl: '/documentation/reverse-proxy.md' });
   let appVersion = $state('');
 
   let authStatus = $state('checking'); // 'checking' | 'unauthenticated' | 'authenticated'
   let needsSetup = $state(false);
+  let openRegistration = $state(false);
   let localAuthEnabled = $state(true);
   let defaultPalette = $state('primer');
   let oidcEnabled = $state(false);
@@ -139,8 +141,8 @@
   let awardsPersonalScope = $state(false);
   let adminInitialTab = $state('general');
 
-  // Login, First-Run Setup, Forgot Password, and Invite/Reset Token form state
-  let authTab = $state('login'); // 'login' | 'setup' | 'forgot' | 'token'
+  // Login, First-Run Setup, Registration, Forgot Password, and Invite/Reset Token form state
+  let authTab = $state('login'); // 'login' | 'register' | 'setup' | 'forgot' | 'token'
   let authSubmitting = $state(false);
   let authError = $state('');
   let authNotice = $state('');
@@ -153,16 +155,36 @@
   let loginUsername = $state('');
   let loginPassword = $state('');
 
+  let regUsername = $state('');
+  let regCallsign = $state('');
+  let regEmail = $state('');
+  let regPassword = $state('');
+  let regConfirmPassword = $state('');
+
   let setupUsername = $state('');
   let setupCallsign = $state('');
   let setupEmail = $state('');
   let setupPassword = $state('');
   let setupConfirmPassword = $state('');
 
-  const AUTH_TABS = [
-    { id: 'login', label: 'Sign in' },
-    { id: 'setup', label: 'First-run setup' }
-  ];
+  let authTabs = $derived.by(() => {
+    if (needsSetup) {
+      return [
+        { id: 'login', label: 'Sign in' },
+        { id: 'setup', label: 'First-run setup' }
+      ];
+    }
+    if (openRegistration) {
+      return [
+        { id: 'login', label: 'Sign in' },
+        { id: 'register', label: 'Create an account' }
+      ];
+    }
+    return [
+      { id: 'login', label: 'Sign in' },
+      { id: 'setup', label: 'First-run setup' }
+    ];
+  });
 
   let activeLogbook = $derived(
     logbooks.find((lb) => String(lb.id) === String(activeLogbookId)) || logbooks[0] || null
@@ -192,6 +214,12 @@
 
   let mapTileUrl = $derived(bootstrap?.map_tile_url || '');
   let mapAttribution = $derived(bootstrap?.map_attribution || '');
+  let mapSubdomains = $derived(bootstrap?.map_subdomains || '');
+  let enabledModes = $derived(Array.isArray(bootstrap?.enabled_modes) ? bootstrap.enabled_modes : []);
+  let enableDcl = $derived(bootstrap?.app_defaults?.enable_dcl !== false);
+  let displayPrefs = $derived(
+    resolveDisplayPrefs(currentUser || bootstrap?.user, bootstrap?.preferences, bootstrap?.app_defaults)
+  );
   let activePalette = $derived(
     bootstrap?.preferences?.palette || bootstrap?.app_defaults?.default_palette || defaultPalette || 'primer'
   );
@@ -374,8 +402,13 @@
       logbooks: normalizedLogbooks,
       locations: allLocations,
       station_locations: allLocations,
+      preferences: data.preferences && typeof data.preferences === 'object' ? data.preferences : {},
+      app_defaults: data.app_defaults && typeof data.app_defaults === 'object' ? data.app_defaults : {},
+      enabled_modes: Array.isArray(data.enabled_modes) ? data.enabled_modes : [],
+      contests: Array.isArray(data.contests) ? data.contests : [],
       map_tile_url: typeof data.map_tile_url === 'string' ? data.map_tile_url : '',
       map_attribution: typeof data.map_attribution === 'string' ? data.map_attribution : '',
+      map_subdomains: typeof data.map_subdomains === 'string' ? data.map_subdomains : '',
       untrusted_proxy_warning: Boolean(data.untrusted_proxy_warning),
       docs_url: data.docs_url || proxyWarning.docsUrl
     };
@@ -483,6 +516,7 @@
       if (typeof setupResult.value?.local_auth_enabled === 'boolean') {
         localAuthEnabled = setupResult.value.local_auth_enabled;
       }
+      openRegistration = setupResult.value?.open_registration === true;
       if (typeof setupResult.value?.default_palette === 'string' && setupResult.value.default_palette) {
         defaultPalette = setupResult.value.default_palette;
       }
@@ -543,10 +577,6 @@
     currentRoute = target.id;
     openMenu = '';
     mobileNavOpen = false;
-  }
-
-  function navigateById(routeId) {
-    navigateToRoute(routeId);
   }
 
   function toggleMenu(menuId) {
@@ -634,6 +664,48 @@
       authStatus = 'authenticated';
     } catch (err) {
       authError = err instanceof Error ? err.message : 'Setup failed. Review the fields and try again.';
+    } finally {
+      authSubmitting = false;
+    }
+  }
+
+  async function handleRegisterSubmit(event) {
+    event.preventDefault();
+    authError = '';
+    authNotice = '';
+
+    const username = regUsername.trim();
+    const callsign = regCallsign.trim().toUpperCase();
+    const email = regEmail.trim();
+
+    if (!username || !callsign || !email || !regPassword) {
+      authError = 'Complete username, callsign, email, and password to create an account.';
+      return;
+    }
+    if (regPassword.length < 8) {
+      authError = 'Choose a password with at least 8 characters.';
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      authError = 'Passwords do not match. Re-enter both password fields.';
+      return;
+    }
+
+    authSubmitting = true;
+    try {
+      const res = await api.post('/auth/register', {
+        username,
+        email,
+        password: regPassword,
+        callsign
+      });
+      currentUser = res?.user || { username, email, active_callsign: callsign };
+      regPassword = '';
+      regConfirmPassword = '';
+      await loadSessionContext();
+      authStatus = 'authenticated';
+    } catch (err) {
+      authError = err instanceof Error ? err.message : 'Registration failed. Review the fields and try again.';
     } finally {
       authSubmitting = false;
     }
@@ -735,12 +807,13 @@
       <section class="card" aria-label="Account access">
         <div class="px-5 pt-3">
           <TabBar
-            tabs={AUTH_TABS}
+            tabs={authTabs}
             active={authTab}
             ariaLabel="Authentication mode"
             onSelect={(id) => {
               authTab = id;
               authError = '';
+              authNotice = '';
             }}
           />
         </div>
@@ -792,19 +865,34 @@
                 </button>
               </form>
 
-              {#if localAuthEnabled}
-                <div class="mt-3 text-center">
-                  <button
-                    type="button"
-                    class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
-                    onclick={() => {
-                      authTab = 'forgot';
-                      authError = '';
-                      authNotice = '';
-                    }}
-                  >
-                    Forgot password?
-                  </button>
+              {#if localAuthEnabled || (openRegistration && !needsSetup)}
+                <div class="mt-3 flex flex-wrap items-center justify-center gap-4">
+                  {#if localAuthEnabled}
+                    <button
+                      type="button"
+                      class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
+                      onclick={() => {
+                        authTab = 'forgot';
+                        authError = '';
+                        authNotice = '';
+                      }}
+                    >
+                      Forgot password?
+                    </button>
+                  {/if}
+                  {#if openRegistration && !needsSetup}
+                    <button
+                      type="button"
+                      class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
+                      onclick={() => {
+                        authTab = 'register';
+                        authError = '';
+                        authNotice = '';
+                      }}
+                    >
+                      Create an account
+                    </button>
+                  {/if}
                 </div>
               {/if}
 
@@ -818,6 +906,88 @@
                   Sign in with {oidcDisplayName}
                 </a>
               {/if}
+            </div>
+          {:else if authTab === 'register'}
+            <div id="panel-register" role="tabpanel" aria-labelledby="tab-register">
+              <form class="form-grid" onsubmit={handleRegisterSubmit} novalidate>
+                <p class="field-hint">
+                  Create a Signal Book account with your active station callsign.
+                </p>
+
+                <div class="form-row">
+                  <div class="field">
+                    <label for="reg-username">Username</label>
+                    <input
+                      id="reg-username"
+                      name="username"
+                      type="text"
+                      class="input"
+                      autocomplete="username"
+                      bind:value={regUsername}
+                      required
+                    />
+                  </div>
+
+                  <div class="field">
+                    <label for="reg-callsign">Active callsign</label>
+                    <input
+                      id="reg-callsign"
+                      name="callsign"
+                      type="text"
+                      class="input mono"
+                      placeholder="W1AW"
+                      bind:value={regCallsign}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="reg-email">Email address</label>
+                  <input
+                    id="reg-email"
+                    name="email"
+                    type="email"
+                    class="input"
+                    autocomplete="email"
+                    bind:value={regEmail}
+                    required
+                  />
+                </div>
+
+                <div class="form-row">
+                  <div class="field">
+                    <label for="reg-password">Password</label>
+                    <input
+                      id="reg-password"
+                      name="password"
+                      type="password"
+                      class="input"
+                      autocomplete="new-password"
+                      bind:value={regPassword}
+                      required
+                    />
+                    <span class="field-hint">At least 8 characters.</span>
+                  </div>
+
+                  <div class="field">
+                    <label for="reg-confirm">Confirm password</label>
+                    <input
+                      id="reg-confirm"
+                      name="confirmPassword"
+                      type="password"
+                      class="input"
+                      autocomplete="new-password"
+                      bind:value={regConfirmPassword}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                  {authSubmitting ? 'Creating account...' : 'Create account'}
+                </button>
+              </form>
             </div>
           {:else if authTab === 'forgot'}
             <form
@@ -1523,7 +1693,19 @@
               <div class="px-2 text-xs font-semibold text-muted">Tools</div>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('satellites')}>Satellites & passes</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}>Import & export</button>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('system-tasks')}>System tasks</button>
+              {#if currentUser?.is_admin}
+                <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('system-tasks')}>System tasks</button>
+                <button
+                  type="button"
+                  class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer"
+                  onclick={() => {
+                    adminInitialTab = 'general';
+                    navigateToRoute('admin');
+                  }}
+                >
+                  Admin
+                </button>
+              {/if}
             </div>
           </div>
 
@@ -1574,18 +1756,33 @@
       {#if currentRoute === 'dashboard'}
         <Dashboard
           {activeLogbook}
-          onNavigate={navigateById}
+          onNavigate={navigateToRoute}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}
+          subdomains={mapSubdomains}
+          {displayPrefs}
         />
       {:else if currentRoute === 'log-qso'}
-        <LogQSO {activeLogbook} stationLocations={activeStationLocations} {operatorCallsign} />
+        <LogQSO
+          {activeLogbook}
+          stationLocations={activeStationLocations}
+          {operatorCallsign}
+          demoMode={isDemoMode}
+          {displayPrefs}
+          {enabledModes}
+          tileUrl={mapTileUrl}
+          attribution={mapAttribution}
+          subdomains={mapSubdomains}
+        />
       {:else if currentRoute === 'logbook'}
         <Logbook
           {activeLogbook}
           initialSearch={logbookInitialSearch}
           initialQslFilter={logbookInitialQslFilter}
           navigationNonce={navNonce}
+          {displayPrefs}
+          {enabledModes}
+          {enableDcl}
         />
       {:else if currentRoute === 'oqrs-manage'}
         <OQRS
@@ -1599,11 +1796,13 @@
           {activeLogbook}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}
+          subdomains={mapSubdomains}
+          {displayPrefs}
           initialMode={mapInitialMode}
           navigationNonce={navNonce}
         />
       {:else if currentRoute === 'statistics'}
-        <Statistics {activeLogbook} />
+        <Statistics {activeLogbook} {displayPrefs} />
       {:else if currentRoute === 'awards'}
         <Awards
           {activeLogbook}
@@ -1612,11 +1811,12 @@
           navigationNonce={navNonce}
         />
       {:else if currentRoute === 'satellites'}
-        <Satellites {activeLogbook} />
+        <Satellites {activeLogbook} demoMode={isDemoMode} />
       {:else if currentRoute === 'import-export'}
         <ImportExport
           {activeLogbook}
           stationLocations={activeStationLocations}
+          {logbooks}
           initialTab={importInitialTab}
           navigationNonce={navNonce}
         />
@@ -1645,9 +1845,11 @@
       {:else}
         <Dashboard
           {activeLogbook}
-          onNavigate={navigateById}
+          onNavigate={navigateToRoute}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}
+          subdomains={mapSubdomains}
+          {displayPrefs}
         />
       {/if}
     </main>
