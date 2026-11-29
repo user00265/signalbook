@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - '**.md'
       - 'LICENSE'
+      - '.github/FUNDING.yml'
       - 'documentation/**'
       - '.github/renovate.json'
   workflow_call:
