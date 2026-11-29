@@ -193,11 +193,13 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	if strings.TrimSpace(cfg.Redis.Addr) != "" {
 		redisOpts := &redis.Options{
 			Addr:     cfg.Redis.Addr,
+			Username: cfg.Redis.Username,
 			Password: cfg.Redis.Password,
 			DB:       cfg.Redis.DB,
 		}
 		asynqOpts := asynq.RedisClientOpt{
 			Addr:     cfg.Redis.Addr,
+			Username: cfg.Redis.Username,
 			Password: cfg.Redis.Password,
 			DB:       cfg.Redis.DB,
 		}

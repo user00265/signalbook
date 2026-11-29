@@ -59,6 +59,7 @@ type DatabaseConfig struct {
 // RedisConfig configures the optional Redis or Valkey backend.
 type RedisConfig struct {
 	Addr      string `yaml:"addr"`
+	Username  string `yaml:"username"`
 	Password  string `yaml:"password"`
 	DB        int    `yaml:"db"`
 	TLS       bool   `yaml:"tls"`
@@ -350,6 +351,7 @@ func applyEnv(cfg *Config) error {
 	}
 
 	envString("SIGNALBOOK_REDIS_ADDR", &cfg.Redis.Addr)
+	envString("SIGNALBOOK_REDIS_USERNAME", &cfg.Redis.Username)
 	envString("SIGNALBOOK_REDIS_PASSWORD", &cfg.Redis.Password)
 	if err := envInt("SIGNALBOOK_REDIS_DB", &cfg.Redis.DB); err != nil {
 		return err
