@@ -6,6 +6,11 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'documentation/**'
+      - '.github/renovate.json'
 
 permissions:
   contents: read
