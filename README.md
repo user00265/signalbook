@@ -249,7 +249,7 @@ Signal Book reads an optional YAML config file from `<UserConfigDir>/signalbook/
 
 ### OIDC
 
-Register `<SIGNALBOOK_SERVER_BASE_URL>/api/auth/oidc/callback` as the redirect URI at your identity provider.
+Register `<SIGNALBOOK_SERVER_BASE_URL>/api/auth/callback` as the redirect URI at your identity provider.
 
 | Variable | Default | Description |
 |---|---|---|

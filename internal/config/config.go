@@ -113,7 +113,7 @@ type S3Config struct {
 }
 
 // OIDCConfig configures optional OpenID Connect authentication.
-// The callback URL is derived from server.base_url + "/api/auth/oidc/callback".
+// The callback URL is derived from server.base_url + "/api/auth/callback".
 type OIDCConfig struct {
 	Enabled       bool     `yaml:"enabled"`
 	IssuerURL     string   `yaml:"issuer_url"`
@@ -126,7 +126,7 @@ type OIDCConfig struct {
 
 // OIDCRedirectURL returns the fixed OIDC callback URL derived from server.base_url.
 func (c *Config) OIDCRedirectURL() string {
-	return strings.TrimRight(strings.TrimSpace(c.Server.BaseURL), "/") + "/api/auth/oidc/callback"
+	return strings.TrimRight(strings.TrimSpace(c.Server.BaseURL), "/") + "/api/auth/callback"
 }
 
 // ProxyConfig configures reverse-proxy header trust.
