@@ -24,10 +24,12 @@ import (
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/lease"
 	"github.com/user00265/signalbook/internal/lotw"
+	"github.com/user00265/signalbook/internal/mailer"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/session"
+	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/syncer"
 	"github.com/user00265/signalbook/internal/webui"
@@ -51,6 +53,8 @@ type Deps struct {
 	DB         *gorm.DB
 	Keyring    *crypto.Keyring
 	Blobs      blobstore.Store
+	Settings   *settings.Service
+	Mailer     *mailer.Service
 	QSOs       *qso.Service
 	RefData    *refdata.Service
 	LoTW       *lotw.Service
@@ -130,6 +134,9 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
 		api.Post("/auth/register", s.handleRegister)
+		api.Post("/auth/forgot-password", s.handleForgotPassword)
+		api.Post("/auth/reset-password", s.handleResetPassword)
+		api.Post("/auth/accept-invite", s.handleAcceptInvite)
 		api.Get("/auth/oidc/login", s.handleOIDCLogin)
 		api.Get("/auth/callback", s.handleOIDCCallback)
 
@@ -199,6 +206,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 			authed.Get("/lotw/certs", s.handleListLoTWCerts)
 			authed.Post("/lotw/certs/p12", s.handleImportLoTWP12)
+			authed.Post("/lotw/certs/request", s.handleCreateLoTWCertRequest)
 			authed.Post("/lotw/certs/{id}/renew", s.handleRenewLoTWCert)
 			authed.Post("/lotw/certs/tq6", s.handlePairLoTWTQ6)
 			authed.Delete("/lotw/certs/{id}", s.handleDeleteLoTWCert)
@@ -207,6 +215,28 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Post("/logbooks/{id}/lotw/download", s.handleLoTWDownload)
 			authed.Post("/logbooks/{id}/sync/{provider}/upload", s.handleSyncUpload)
 			authed.Post("/logbooks/{id}/sync/{provider}/download", s.handleSyncDownload)
+
+			authed.Route("/admin", func(admin chi.Router) {
+				admin.Get("/settings", s.handleAdminGetSettings)
+				admin.Put("/settings", s.handleAdminUpdateSettings)
+				admin.Post("/settings/maptiles/reset", s.handleAdminResetMapTiles)
+				admin.Post("/settings/email/test", s.handleAdminTestEmail)
+
+				admin.Get("/users", s.handleAdminListUsers)
+				admin.Post("/users", s.handleAdminCreateUser)
+				admin.Put("/users/{id}", s.handleAdminUpdateUser)
+				admin.Delete("/users/{id}", s.handleAdminDeleteUser)
+				admin.Post("/users/{id}/unlock", s.handleAdminUnlockUser)
+				admin.Post("/users/{id}/invite", s.handleAdminResendInvite)
+
+				admin.Get("/modes", s.handleAdminListModes)
+				admin.Put("/modes", s.handleAdminUpdateModes)
+
+				admin.Get("/contests", s.handleAdminListContests)
+				admin.Post("/contests", s.handleAdminUpsertContest)
+				admin.Put("/contests/{id}", s.handleAdminUpsertContest)
+				admin.Delete("/contests/{id}", s.handleAdminDeleteContest)
+			})
 
 			authed.Route("/demo", s.mountDemoRoutes)
 		})
@@ -431,14 +461,16 @@ func extractAuthToken(r *http.Request) string {
 }
 
 func (s *server) mapTileConfig() (string, string) {
-	tileURL := config.DefaultMapTileURL
-	attribution := config.DefaultMapAttribution
-	if s.deps.Config != nil {
-		if u := strings.TrimSpace(s.deps.Config.Map.TileURL); u != "" {
-			tileURL = u
-		}
-		if a := strings.TrimSpace(s.deps.Config.Map.Attribution); a != "" {
-			attribution = a
+	tileURL := settings.DefaultMapTileURL
+	attribution := settings.DefaultMapAttribution
+	if s.deps.Settings != nil {
+		if appCfg, err := s.deps.Settings.Load(context.Background()); err == nil {
+			if u := strings.TrimSpace(appCfg.MapTileURL); u != "" {
+				tileURL = u
+			}
+			if a := strings.TrimSpace(appCfg.MapAttribution); a != "" {
+				attribution = a
+			}
 		}
 	}
 	return tileURL, attribution

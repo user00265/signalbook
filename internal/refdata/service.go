@@ -18,6 +18,7 @@ import (
 
 	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -25,6 +26,7 @@ import (
 type Config struct {
 	ClubLogAPIKey string
 	InstanceID    string
+	Settings      *settings.Service
 }
 
 // Service coordinates reference data downloads, parsing, and persistence.

@@ -12,28 +12,114 @@
   let runningTask = $state('');
   let runNotice = $state('');
   let runError = $state('');
-  let utcNow = $state(new Date());
 
-  $effect(() => {
-    const timer = setInterval(() => {
-      utcNow = new Date();
-    }, 1000);
-    return () => clearInterval(timer);
+  const TASK_LABELS = {
+    'adif.import': 'ADIF Import',
+    'adif.export': 'ADIF Export',
+    'lotw.upload': 'LoTW QSO Upload',
+    'lotw.download': 'LoTW Download Confirmations',
+    'lotw.download_confirmations': 'LoTW Download Confirmations',
+    'sync.upload': 'External Logbook Upload',
+    'sync.download': 'External Logbook Download',
+    'sync.scheduled_dispatch': 'Scheduled Sync Dispatch',
+    'eqsl.fetch_image': 'eQSL Card Image Download',
+    'notifications.daily_qsl_digest': 'Daily QSL Confirmation Digest',
+    'notifications.contest_reminders': 'Upcoming Contest Reminders',
+    'ref.hamqsl_solar': 'Ref HamQSL Solar',
+    'refdata.dxcc': 'DXCC Entity & Prefix List',
+    'refdata.solar': 'HamQSL Solar & Band Conditions',
+    'refdata.tle': 'Satellite TLE Elements',
+    'refdata.lotw_config': 'LoTW Configuration & Satellites',
+    'refdata.norad': 'NORAD Satellite Mapping',
+    'refdata.lotw_activity': 'LoTW User Activity',
+    'refdata.eqsl_activity': 'eQSL Member Activity',
+    'refdata.sota': 'SOTA Summits List',
+    'refdata.wwff': 'WWFF Directory',
+    'refdata.pota': 'POTA Parks Directory',
+    'refdata.iota': 'IOTA Islands List',
+    'refdata.dok': 'DARC DOK List',
+    'refdata.rda': 'RDA Districts List',
+    'refdata.scp': 'Super Check Partial Database',
+    'refdata.vucc': 'VUCC Grid Squares',
+    'refdata.hams_of_note': 'Hams of Note List',
+    'refdata.contest_calendar': 'Contest Calendar',
+    'refdata.contests': 'Contest Calendar',
+    'refdata.dxpeditions': 'DXpeditions Calendar',
+    'refdata.amsat_status': 'AMSAT Satellite Status'
+  };
+
+  const STYLIZED_WORDS = {
+    adif: 'ADIF',
+    amsat: 'AMSAT',
+    clublog: 'ClubLog',
+    darc: 'DARC',
+    dcl: 'DCL',
+    dok: 'DOK',
+    dxcc: 'DXCC',
+    dxpeditions: 'DXpeditions',
+    dxqso: 'DxQSO',
+    eqsl: 'eQSL',
+    hamqsl: 'HamQSL',
+    hamqth: 'HamQTH',
+    hrdlog: 'HRDlog',
+    iota: 'IOTA',
+    lotw: 'LoTW',
+    norad: 'NORAD',
+    oqrs: 'OQRS',
+    pota: 'POTA',
+    potacat: 'POTACAT',
+    qrz: 'QRZ',
+    qsl: 'QSL',
+    qso: 'QSO',
+    rda: 'RDA',
+    scp: 'SCP',
+    sota: 'SOTA',
+    tle: 'TLE',
+    vucc: 'VUCC',
+    webadif: 'WebADIF',
+    wwff: 'WWFF'
+  };
+
+  let workerInstances = $derived(
+    instances
+      .map(instanceFields)
+      .filter((inst) => inst.role === 'worker')
+  );
+  let totalWorkers = $derived(workerInstances.length);
+  let activeWorkers = $derived(workerInstances.filter((inst) => inst.online).length);
+  let latestWorkerHeartbeat = $derived.by(() => {
+    let latestMs = 0;
+    let latestRaw = '';
+    for (const inst of workerInstances) {
+      if (!inst.lastSeenAt) continue;
+      const ms = new Date(inst.lastSeenAt).getTime();
+      if (!Number.isNaN(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestRaw = inst.lastSeenAt;
+      }
+    }
+    return latestRaw;
   });
-
-  let utcClockText = $derived(
-    `${utcNow.toISOString().replace('T', ' ').slice(0, 19)} UTC`
-  );
-
-  let frontendCount = $derived(
-    instances.filter((inst) => (inst.Role || inst.role) === 'frontend').length
-  );
-  let workerCount = $derived(
-    instances.filter((inst) => (inst.Role || inst.role) === 'worker').length
-  );
   let enabledTaskCount = $derived(
     tasks.filter((task) => task.enabled).length
   );
+
+  function humanizeTaskType(raw) {
+    const key = String(raw || '').trim();
+    if (!key) return 'Unknown Task';
+    const match = tasks.find((t) => t.name === key || `refdata.${t.name}` === key);
+    if (match?.label) return match.label;
+    if (TASK_LABELS[key]) return TASK_LABELS[key];
+    return key
+      .replace(/^refdata\./, '')
+      .split(/[._-]+/)
+      .filter(Boolean)
+      .map((part) => {
+        const lower = part.toLowerCase();
+        return STYLIZED_WORDS[lower] || (part.charAt(0).toUpperCase() + part.slice(1).toLowerCase());
+      })
+      .join(' ');
+  }
 
   function taskHealthMeta(task) {
     if (!task?.enabled) {
@@ -194,11 +280,13 @@
 
 <div class="flex flex-col gap-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
-    <h1 class="text-xl font-semibold tracking-tight text-ink">System tasks</h1>
+    <h2 class="text-base font-semibold tracking-tight text-ink">Scheduled jobs & workers</h2>
     <div class="flex flex-wrap items-center gap-2">
       {#if !loading && !error}
-        <StatusBadge variant="confirmed" label={`${frontendCount} frontend`} />
-        <StatusBadge variant="queued" label={`${workerCount} worker`} />
+        <StatusBadge
+          variant={activeWorkers > 0 ? 'confirmed' : 'alert'}
+          label={`${activeWorkers} of ${totalWorkers} active ${totalWorkers === 1 ? 'worker' : 'workers'}`}
+        />
       {/if}
       <button type="button" class="btn btn-sm" disabled={loading} onclick={() => loadSystem()}>
         {loading ? 'Refreshing...' : 'Refresh'}
@@ -220,33 +308,30 @@
       onRetry={() => loadSystem()}
     />
   {:else}
-    <!-- 2-column Environment & Health Summary -->
+    <!-- 2-column Workers & Health Summary -->
     <section
       class="grid grid-cols-1 lg:grid-cols-2 gap-4"
-      aria-label="Environment and health summary"
+      aria-label="Worker and job queue summary"
     >
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Environment & runtime</h2>
-            <p class="card-subtitle">Active replica roles, target interchange spec, and UTC clock.</p>
+            <h2 class="card-title">Workers</h2>
+            <p class="card-subtitle">Background worker replicas and most recent heartbeat.</p>
           </div>
-          <span class="mono text-xs font-semibold text-ink px-2 py-1 rounded bg-subtle border border-border-muted">
-            {utcClockText}
-          </span>
         </div>
-        <div class="card-body grid grid-cols-3 gap-3">
+        <div class="card-body grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-1">
-            <span class="text-xs text-muted font-medium">Frontend</span>
-            <span class="mono text-lg font-semibold text-ink">{frontendCount}</span>
+            <span class="text-xs text-muted font-medium">Total workers</span>
+            <span class="mono text-lg font-semibold text-ink">{totalWorkers}</span>
           </div>
           <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-1">
-            <span class="text-xs text-muted font-medium">Worker</span>
-            <span class="mono text-lg font-semibold text-ink">{workerCount}</span>
+            <span class="text-xs text-muted font-medium">Active workers</span>
+            <span class="mono text-lg font-semibold text-ink">{activeWorkers}</span>
           </div>
           <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-1">
-            <span class="text-xs text-muted font-medium">ADIF spec</span>
-            <span class="mono text-lg font-semibold text-ink">3.1.8</span>
+            <span class="text-xs text-muted font-medium">Latest heartbeat</span>
+            <span class="mono text-xs font-semibold text-ink mt-1">{formatUtc(latestWorkerHeartbeat)}</span>
           </div>
         </div>
       </div>
@@ -278,60 +363,6 @@
             </div>
           </div>
         </div>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="instances-heading">
-      <div class="card-header">
-        <div>
-          <h2 id="instances-heading" class="card-title">Live instances</h2>
-          <p class="card-subtitle">
-            Active frontend and worker heartbeats registered across this deployment.
-          </p>
-        </div>
-      </div>
-
-      <div class="card-body">
-        {#if instances.length === 0}
-          <StateBox
-            state="empty"
-            title="No active instances"
-            message="No frontend or worker heartbeats are currently registered."
-          />
-        {:else}
-          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {#each instances as raw}
-              {@const inst = instanceFields(raw)}
-              <article class="p-4 border border-border rounded-md bg-subtle flex flex-col gap-3">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="mono font-semibold text-sm text-ink break-all">{inst.id}</span>
-                  <StatusBadge
-                    variant={inst.online ? 'confirmed' : 'alert'}
-                    label={inst.online ? 'Online' : 'Stale'}
-                  />
-                </div>
-                <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                  <div>
-                    <dt class="text-muted font-medium">Role</dt>
-                    <dd class="m-0 mt-0.5 text-ink capitalize">{inst.role}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-muted font-medium">Version</dt>
-                    <dd class="m-0 mt-0.5 mono text-ink break-all">{inst.version}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-muted font-medium">Hostname</dt>
-                    <dd class="m-0 mt-0.5 mono text-ink break-all">{inst.hostname}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-muted font-medium">Last seen</dt>
-                    <dd class="m-0 mt-0.5 mono text-ink">{formatUtc(inst.lastSeenAt)}</dd>
-                  </div>
-                </dl>
-              </article>
-            {/each}
-          </div>
-        {/if}
       </div>
     </section>
 
@@ -454,7 +485,7 @@
                   {@const status = jobStatusMeta(job.status)}
                   <tr>
                     <td class="mono whitespace-nowrap" title={job.id}>{shortId(job.id)}</td>
-                    <td class="mono whitespace-nowrap">{job.taskType}</td>
+                    <td class="whitespace-nowrap font-medium text-ink" title={job.taskType}>{humanizeTaskType(job.taskType)}</td>
                     <td>
                       <StatusBadge variant={status.variant} label={status.label} />
                     </td>

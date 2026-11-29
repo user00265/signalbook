@@ -19,11 +19,12 @@ import (
 )
 
 type updateMeRequest struct {
-	Email           *string `json:"email"`
-	Timezone        *string `json:"timezone"`
-	ActiveCallsign  *string `json:"active_callsign"`
-	CurrentPassword string  `json:"current_password"`
-	NewPassword     string  `json:"new_password"`
+	Email           *string                `json:"email"`
+	Timezone        *string                `json:"timezone"`
+	ActiveCallsign  *string                `json:"active_callsign"`
+	CurrentPassword string                 `json:"current_password"`
+	NewPassword     string                 `json:"new_password"`
+	Preferences     *model.UserPreferences `json:"preferences"`
 }
 
 type addCallsignRequest struct {
@@ -49,10 +50,13 @@ type apiKeyResponse struct {
 }
 
 type logbookRequest struct {
-	Name        string `json:"name"`
-	Callsign    string `json:"callsign"`
-	IsClub      bool   `json:"is_club"`
-	Description string `json:"description"`
+	Name            string `json:"name"`
+	Callsign        string `json:"callsign"`
+	IsClub          bool   `json:"is_club"`
+	Description     string `json:"description"`
+	OQRSEnabled     *bool  `json:"oqrs_enabled"`
+	OQRSNote        *string `json:"oqrs_note"`
+	OQRSNotifyEmail *bool  `json:"oqrs_notify_email"`
 }
 
 type logbookWithRole struct {
@@ -215,13 +219,29 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 }
 
 func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
-	tileURL, attribution := s.mapTileConfig()
+	appCfg, _ := s.settingsService().Load(r.Context())
+	contests, _ := s.settingsService().ListContests(r.Context())
+	tileURL := appCfg.MapTileURL
+	attribution := appCfg.MapAttribution
+	appDefaults := map[string]any{
+		"default_palette":      appCfg.DefaultPalette,
+		"default_units":        appCfg.DefaultUnits,
+		"default_date_format":  appCfg.DefaultDateFormat,
+		"callbook_order":       appCfg.CallbookOrder,
+		"show_dashboard_map":   appCfg.ShowDashboardMap,
+		"enable_dcl":           appCfg.EnableDCL,
+		"enable_club_stations": appCfg.EnableClubStations,
+		"local_auth_enabled":   appCfg.LocalAuthEnabled,
+	}
 	if s.deps.DB == nil {
 		warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"demo_mode":               true,
 			"version":                 s.deps.Version,
 			"user":                    demoOperatorProfile("demo", "KF0ACN", "kf0acn@example.org", "UTC"),
+			"preferences":             model.UserPreferences{},
+			"app_defaults":            appDefaults,
+			"contests":                contests,
 			"callsigns":               demoCallsigns(),
 			"logbooks":                demoLogbooksWithLocations(),
 			"station_locations":       demoStationLocations(),
@@ -274,6 +294,9 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":                    toUserProfile(user),
+		"preferences":             model.ParseUserPreferences(user.PreferencesJSON),
+		"app_defaults":            appDefaults,
+		"contests":                contests,
 		"callsigns":               callsigns,
 		"logbooks":                logbooks,
 		"untrusted_proxy_warning": warning,
@@ -304,8 +327,13 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
 			tz = strings.TrimSpace(*req.Timezone)
 		}
+		prefs := model.UserPreferences{}
+		if req.Preferences != nil {
+			prefs = *req.Preferences
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"user": demoOperatorProfile("demo", callsign, email, tz),
+			"user":        demoOperatorProfile("demo", callsign, email, tz),
+			"preferences": prefs,
 		})
 		return
 	}
@@ -346,6 +374,15 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		}
 		user.Email = email
 		user.EmailBlindIndex = bidx
+	}
+
+	if req.Preferences != nil {
+		rawPrefs, err := json.Marshal(req.Preferences)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid preferences payload")
+			return
+		}
+		user.PreferencesJSON = string(rawPrefs)
 	}
 
 	if req.Timezone != nil {
@@ -418,7 +455,8 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": toUserProfile(user),
+		"user":        toUserProfile(user),
+		"preferences": model.ParseUserPreferences(user.PreferencesJSON),
 	})
 }
 
@@ -817,6 +855,39 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		var req logbookRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		oqrsEnabled := false
+		if req.OQRSEnabled != nil {
+			oqrsEnabled = *req.OQRSEnabled
+		}
+		oqrsNotify := true
+		if req.OQRSNotifyEmail != nil {
+			oqrsNotify = *req.OQRSNotifyEmail
+		}
+		oqrsNote := ""
+		if req.OQRSNote != nil {
+			oqrsNote = strings.TrimSpace(*req.OQRSNote)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"logbook": model.Logbook{
+				ID:              logbookID,
+				Name:            req.Name,
+				Callsign:        req.Callsign,
+				IsClub:          req.IsClub,
+				Description:     strings.TrimSpace(req.Description),
+				OQRSEnabled:     oqrsEnabled,
+				OQRSNote:        oqrsNote,
+				OQRSNotifyEmail: oqrsNotify,
+				UpdatedAt:       time.Now().UTC(),
+			},
+		})
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLogbook); !ok {
 		return
 	}
@@ -846,6 +917,15 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 	}
 	lb.IsClub = req.IsClub
 	lb.Description = strings.TrimSpace(req.Description)
+	if req.OQRSEnabled != nil {
+		lb.OQRSEnabled = *req.OQRSEnabled
+	}
+	if req.OQRSNote != nil {
+		lb.OQRSNote = strings.TrimSpace(*req.OQRSNote)
+	}
+	if req.OQRSNotifyEmail != nil {
+		lb.OQRSNotifyEmail = *req.OQRSNotifyEmail
+	}
 	lb.UpdatedAt = time.Now().UTC()
 
 	if err := s.deps.DB.WithContext(r.Context()).Save(&lb).Error; err != nil {
@@ -861,6 +941,16 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleListLogbookMembers(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"members": []map[string]any{
+				{"user_id": "demo-user", "username": "demo", "active_callsign": "KF0ACN", "role": "officer"},
+				{"user_id": "demo-k6wx", "username": "k6wx", "active_callsign": "K6WX", "role": "editor"},
+				{"user_id": "demo-n0ham", "username": "n0ham", "active_callsign": "N0HAM", "role": "operator"},
+			},
+		})
+		return
+	}
 	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
 		return
 	}

@@ -3,6 +3,7 @@
   import ProxyWarningBanner from './lib/components/ProxyWarningBanner.svelte';
   import StateBox from './lib/components/StateBox.svelte';
   import TabBar from './lib/components/TabBar.svelte';
+  import Admin from './pages/Admin.svelte';
   import Awards from './pages/Awards.svelte';
   import Dashboard from './pages/Dashboard.svelte';
   import ImportExport from './pages/ImportExport.svelte';
@@ -12,7 +13,6 @@
   import Satellites from './pages/Satellites.svelte';
   import Settings from './pages/Settings.svelte';
   import Statistics from './pages/Statistics.svelte';
-  import SystemTasks from './pages/SystemTasks.svelte';
 
   const ALL_ROUTES = [
     { id: 'dashboard', path: '/', label: 'Dashboard', description: 'Recent contacts, band summary, and live solar conditions.' },
@@ -23,7 +23,8 @@
     { id: 'awards', path: '/awards', label: 'Awards', description: 'Progress toward DXCC, WAS, VUCC, IOTA, SOTA, POTA, and other awards.' },
     { id: 'satellites', path: '/satellites', label: 'Satellites', description: 'Pass predictions, TLE freshness, and AMSAT transponder reports.' },
     { id: 'import-export', path: '/import-export', label: 'Import & export', description: 'ADIF and SimpleFLE imports, exports, and QSL card batches.' },
-    { id: 'settings', path: '/settings', label: 'Settings', description: 'Callsigns, station locations, logbook members, and sync providers.' },
+    { id: 'settings', path: '/settings', label: 'Settings', description: 'Callsigns, preferences, station locations, logbook members, and sync providers.' },
+    { id: 'admin', path: '/admin', label: 'Application settings', description: 'Instance-wide configuration, email, map tiles, users, modes, contests, and scheduled tasks.' },
     { id: 'system-tasks', path: '/system-tasks', label: 'System tasks', description: 'Live frontend and worker instances, schedules, and background jobs.' }
   ];
 
@@ -44,11 +45,13 @@
   ];
 
   const OPERATOR_MENU_ITEMS = [
-    { tab: 'profile', label: 'Profile & callsigns' },
-    { tab: 'logbooks', label: 'Logbooks & roles' },
-    { tab: 'locations', label: 'Station locations' },
-    { tab: 'providers', label: 'Sync & LoTW' },
-    { tab: 'api-keys', label: 'API keys' }
+    { tab: 'profile', label: 'Profile & Callsigns' },
+    { tab: 'preferences', label: 'Preferences' },
+    { tab: 'logbooks', label: 'Logbooks & Roles' },
+    { tab: 'locations', label: 'Station Locations' },
+    { tab: 'providers', label: 'Sync & Schedules' },
+    { tab: 'lotw-certs', label: 'LoTW Certificates' },
+    { tab: 'api-keys', label: 'API Keys' }
   ];
 
   const THEME_STORAGE_KEY = 'signalbook-theme';
@@ -99,6 +102,8 @@
 
   let authStatus = $state('checking'); // 'checking' | 'unauthenticated' | 'authenticated'
   let needsSetup = $state(false);
+  let localAuthEnabled = $state(true);
+  let defaultPalette = $state('primer');
   let oidcEnabled = $state(false);
   let oidcDisplayName = $state('Single sign-on');
   let currentUser = $state(null);
@@ -107,12 +112,18 @@
   let stationLocations = $state([]);
   let activeLogbookId = $state('');
   let awardsPersonalScope = $state(false);
+  let adminInitialTab = $state('general');
 
-  // Login & First-Run Setup form state
-  let authTab = $state('login'); // 'login' | 'setup'
+  // Login, First-Run Setup, Forgot Password, and Invite/Reset Token form state
+  let authTab = $state('login'); // 'login' | 'setup' | 'forgot' | 'token'
   let authSubmitting = $state(false);
   let authError = $state('');
   let authNotice = $state('');
+  let forgotIdentifier = $state('');
+  let tokenPurpose = $state(''); // 'reset' | 'invite'
+  let tokenValue = $state('');
+  let tokenPassword = $state('');
+  let tokenConfirmPassword = $state('');
 
   let loginUsername = $state('');
   let loginPassword = $state('');
@@ -156,19 +167,24 @@
 
   let mapTileUrl = $derived(bootstrap?.map_tile_url || '');
   let mapAttribution = $derived(bootstrap?.map_attribution || '');
+  let activePalette = $derived(
+    bootstrap?.preferences?.palette || bootstrap?.app_defaults?.default_palette || defaultPalette || 'primer'
+  );
 
   function isNavGroupActive(groupId) {
     if (groupId === 'logbook') return currentRoute === 'logbook';
     if (groupId === 'qso') return currentRoute === 'log-qso' || (currentRoute === 'import-export' && importInitialTab === 'simplefle');
     if (groupId === 'analytics') return currentRoute === 'statistics' || currentRoute === 'maps';
     if (groupId === 'awards') return currentRoute === 'awards';
-    if (groupId === 'tools') return currentRoute === 'satellites' || currentRoute === 'import-export' || currentRoute === 'system-tasks';
+    if (groupId === 'tools') return currentRoute === 'satellites' || currentRoute === 'import-export';
+    if (groupId === 'admin') return currentRoute === 'admin' || currentRoute === 'system-tasks';
     if (groupId === 'operator') return currentRoute === 'settings';
     return false;
   }
 
   $effect(() => {
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.palette = activePalette;
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -392,6 +408,12 @@
       } else {
         needsSetup = false;
       }
+      if (typeof setupResult.value?.local_auth_enabled === 'boolean') {
+        localAuthEnabled = setupResult.value.local_auth_enabled;
+      }
+      if (typeof setupResult.value?.default_palette === 'string' && setupResult.value.default_palette) {
+        defaultPalette = setupResult.value.default_palette;
+      }
       oidcEnabled = setupResult.value?.oidc_enabled === true;
       if (typeof setupResult.value?.oidc_display_name === 'string' && setupResult.value.oidc_display_name.trim()) {
         oidcDisplayName = setupResult.value.oidc_display_name.trim();
@@ -399,6 +421,21 @@
     } else {
       needsSetup = false;
       oidcEnabled = false;
+    }
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const resetTok = params.get('reset_token');
+      const inviteTok = params.get('invite_token');
+      if (resetTok) {
+        tokenPurpose = 'reset';
+        tokenValue = resetTok;
+        authTab = 'token';
+      } else if (inviteTok) {
+        tokenPurpose = 'invite';
+        tokenValue = inviteTok;
+        authTab = 'token';
+      }
     }
 
     const ok = await loadSessionContext();
@@ -694,6 +731,22 @@
                 </button>
               </form>
 
+              {#if localAuthEnabled}
+                <div class="mt-3 text-center">
+                  <button
+                    type="button"
+                    class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
+                    onclick={() => {
+                      authTab = 'forgot';
+                      authError = '';
+                      authNotice = '';
+                    }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              {/if}
+
               {#if oidcEnabled}
                 <div class="flex items-center gap-3 my-4 text-xs text-muted" role="separator">
                   <span class="h-px flex-1 bg-border-muted"></span>
@@ -705,6 +758,94 @@
                 </a>
               {/if}
             </div>
+          {:else if authTab === 'forgot'}
+            <form
+              class="form-grid"
+              onsubmit={async (e) => {
+                e.preventDefault();
+                authError = '';
+                authNotice = '';
+                authSubmitting = true;
+                try {
+                  const res = await api.post('/auth/forgot-password', { identifier: forgotIdentifier.trim() });
+                  authNotice = res?.message || 'If an account matches, a password reset link has been sent.';
+                  forgotIdentifier = '';
+                } catch (err) {
+                  authError = err instanceof ApiError ? err.message : 'Could not send reset email.';
+                } finally {
+                  authSubmitting = false;
+                }
+              }}
+            >
+              <p class="field-hint">Enter your username or email address to receive a password reset link.</p>
+              <div class="field">
+                <label for="forgot-ident">Username or email</label>
+                <input id="forgot-ident" type="text" class="input" required bind:value={forgotIdentifier} />
+              </div>
+              <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                {authSubmitting ? 'Sending...' : 'Send reset link'}
+              </button>
+              <button
+                type="button"
+                class="btn w-full"
+                onclick={() => {
+                  authTab = 'login';
+                  authError = '';
+                }}
+              >
+                Back to sign in
+              </button>
+            </form>
+          {:else if authTab === 'token'}
+            <form
+              class="form-grid"
+              onsubmit={async (e) => {
+                e.preventDefault();
+                authError = '';
+                authNotice = '';
+                if (tokenPassword.length < 8) {
+                  authError = 'Password must be at least 8 characters.';
+                  return;
+                }
+                if (tokenPassword !== tokenConfirmPassword) {
+                  authError = 'Passwords do not match.';
+                  return;
+                }
+                authSubmitting = true;
+                try {
+                  const path = tokenPurpose === 'invite' ? '/auth/accept-invite' : '/auth/reset-password';
+                  const res = await api.post(path, { token: tokenValue, password: tokenPassword });
+                  authNotice = res?.message || 'Password updated. Sign in now.';
+                  tokenPassword = '';
+                  tokenConfirmPassword = '';
+                  authTab = 'login';
+                  if (typeof window !== 'undefined') {
+                    window.history.replaceState({}, '', '/');
+                  }
+                } catch (err) {
+                  authError = err instanceof ApiError ? err.message : 'Could not update password.';
+                } finally {
+                  authSubmitting = false;
+                }
+              }}
+            >
+              <p class="field-hint">
+                {tokenPurpose === 'invite'
+                  ? 'Set a password to activate your invited Signal Book account.'
+                  : 'Enter a new password for your Signal Book account.'}
+              </p>
+              <div class="field">
+                <label for="tok-pass">New password</label>
+                <input id="tok-pass" type="password" class="input" required minlength="8" bind:value={tokenPassword} />
+              </div>
+              <div class="field">
+                <label for="tok-pass-confirm">Confirm password</label>
+                <input id="tok-pass-confirm" type="password" class="input" required minlength="8" bind:value={tokenConfirmPassword} />
+              </div>
+              <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                {authSubmitting ? 'Saving...' : 'Set password'}
+              </button>
+            </form>
           {:else}
             <div id="panel-setup" role="tabpanel" aria-labelledby="tab-setup">
               <form class="form-grid" onsubmit={handleSetupSubmit} novalidate>
@@ -1019,16 +1160,24 @@
                   >
                     Import & export
                   </button>
-                  <button
-                    type="button"
-                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                    onclick={() => navigateToRoute('system-tasks')}
-                  >
-                    System tasks
-                  </button>
                 </div>
               {/if}
             </div>
+
+            {#if currentUser?.is_admin}
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('admin')
+                  ? 'bg-confirmed-bg text-confirmed font-semibold'
+                  : 'bg-transparent text-ink hover:bg-subtle'}"
+                onclick={() => {
+                  adminInitialTab = 'general';
+                  navigateToRoute('admin');
+                }}
+              >
+                Admin
+              </button>
+            {/if}
           </nav>
         </div>
 
@@ -1394,8 +1543,20 @@
           initialTab={settingsInitialTab}
           navigationNonce={navNonce}
         />
+      {:else if currentRoute === 'admin'}
+        <Admin
+          initialTab={adminInitialTab}
+          {navNonce}
+          currentUserId={currentUser?.id || ''}
+          onSettingsUpdated={loadSessionContext}
+        />
       {:else if currentRoute === 'system-tasks'}
-        <SystemTasks />
+        <Admin
+          initialTab="tasks"
+          {navNonce}
+          currentUserId={currentUser?.id || ''}
+          onSettingsUpdated={loadSessionContext}
+        />
       {:else}
         <Dashboard
           {activeLogbook}

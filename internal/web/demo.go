@@ -948,7 +948,7 @@ func demoLogbooks() []demoLogbook {
 			Name:            "W0NE Club Station",
 			StationCallsign: "W0NE",
 			Kind:            "club",
-			Role:            "operator",
+			Role:            "officer",
 			MemberCount:     14,
 			Roles:           []string{"officer", "editor", "operator", "viewer"},
 			QSOCount:        810,

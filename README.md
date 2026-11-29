@@ -261,7 +261,7 @@ Register `<SIGNALBOOK_SERVER_BASE_URL>/api/auth/callback` as the redirect URI at
 | `SIGNALBOOK_OIDC_DISPLAY_NAME` | `Single sign-on` | Label shown on the OIDC login button. |
 | `SIGNALBOOK_OIDC_AUTO_PROVISION` | `false` | Create a local user automatically on first OIDC login. |
 
-### Reverse proxy, worker, logging, maps, and API keys
+### Reverse proxy, worker, logging, and API keys
 
 | Variable | Default | Description |
 |---|---|---|
@@ -272,8 +272,6 @@ Register `<SIGNALBOOK_SERVER_BASE_URL>/api/auth/callback` as the redirect URI at
 | `SIGNALBOOK_WORKER_HEARTBEAT_TTL` | `45s` | How long an instance stays marked alive without a heartbeat. |
 | `SIGNALBOOK_LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error`. |
 | `SIGNALBOOK_LOG_FORMAT` | `json` | Log format: `json` or `text`. |
-| `SIGNALBOOK_MAP_TILE_URL` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | Raster tile URL template for QSO and grid maps. |
-| `SIGNALBOOK_MAP_ATTRIBUTION` | `© OpenStreetMap contributors` | Map attribution text. |
 | `SIGNALBOOK_CLUBLOG_API_KEY` | *(build-time default)* | Runtime override for the ClubLog application API key. |
 
 ## License

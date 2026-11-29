@@ -30,11 +30,13 @@ import (
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/lease"
 	"github.com/user00265/signalbook/internal/lotw"
+	"github.com/user00265/signalbook/internal/mailer"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/session"
+	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/db"
 	"github.com/user00265/signalbook/internal/store/migrate"
 	"github.com/user00265/signalbook/internal/store/model"
@@ -74,6 +76,8 @@ type App struct {
 	Redis      *redis.Client
 	Keyring    *crypto.Keyring
 	Blobs      blobstore.Store
+	Settings   *settings.Service
+	Mailer     *mailer.Service
 	QSOs       *qso.Service
 	RefData    *refdata.Service
 	LoTW       *lotw.Service
@@ -241,16 +245,23 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		}, a.HTTPClient)
 	}
 
+	settingsSvc := settings.NewService(gormDB)
+	a.Settings = settingsSvc
+
+	mailerSvc := mailer.NewService(settingsSvc, gormDB, cfg, logger)
+	a.Mailer = mailerSvc
+
 	refDataSvc := refdata.NewService(gormDB, a.HTTPClient, a.Leases, refdata.Config{
 		ClubLogAPIKey: cfg.ClubLogAPIKey,
 		InstanceID:    instanceID,
+		Settings:      settingsSvc,
 	}, logger)
 	a.RefData = refDataSvc
 
 	lotwSvc := lotw.NewService(gormDB, a.HTTPClient, refDataSvc, qsoSvc, Version, logger)
 	a.LoTW = lotwSvc
 
-	callbookSvc := callbook.NewService(gormDB, a.HTTPClient, logger)
+	callbookSvc := callbook.NewService(gormDB, a.HTTPClient, settingsSvc, logger)
 	a.Callbook = callbookSvc
 
 	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, cfg.ClubLogAPIKey, Version, logger)
@@ -266,6 +277,11 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		Hostname:          hostname,
 		HeartbeatInterval: cfg.Worker.HeartbeatInterval,
 		HeartbeatTTL:      cfg.Worker.HeartbeatTTL,
+		OnTaskError: func(taskCtx context.Context, taskType string, taskErr error) {
+			if strings.HasPrefix(taskType, "refdata.") || strings.HasPrefix(taskType, "notifications.") || taskType == worker.TaskScheduledSyncDispatch {
+				mailerSvc.SendTaskErrorAlert(taskCtx, taskType, taskErr)
+			}
+		},
 	}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("app: initialize worker runtime: %w", err)
@@ -273,8 +289,9 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
-	worker.RegisterSyncTasks(rt, syncerSvc, logger)
+	worker.RegisterSyncTasks(rt, syncerSvc, gormDB, mailerSvc, logger)
 	worker.RegisterScheduledSyncTask(rt, gormDB, a.Queue, logger)
+	worker.RegisterNotificationTasks(rt, gormDB, mailerSvc, logger)
 	a.Worker = rt
 
 	router, err := web.NewRouter(web.Deps{
@@ -282,6 +299,8 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		DB:         gormDB,
 		Keyring:    a.Keyring,
 		Blobs:      a.Blobs,
+		Settings:   settingsSvc,
+		Mailer:     mailerSvc,
 		QSOs:       qsoSvc,
 		RefData:    refDataSvc,
 		LoTW:       lotwSvc,
@@ -329,10 +348,12 @@ func NewDemo(_ context.Context, configPath string, listenAddrs []string, listenP
 		return nil, fmt.Errorf("app: generate instance id: %w", err)
 	}
 
+	settingsSvc := settings.NewService(nil)
 	sessions := session.NewMemory()
 	router, err := web.NewRouter(web.Deps{
 		Config:     cfg,
 		DB:         nil,
+		Settings:   settingsSvc,
 		Sessions:   sessions,
 		Version:    Version,
 		InstanceID: instanceID,

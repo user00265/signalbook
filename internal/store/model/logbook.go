@@ -16,17 +16,21 @@ func (InstanceSetting) TableName() string {
 
 // User represents a local or federated Signal Book user account.
 type User struct {
-	ID              string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Username        string    `gorm:"type:varchar(64);not null;uniqueIndex" json:"username"`
-	Email           string    `gorm:"type:text;not null" encrypt:"true" json:"email"`
-	EmailBlindIndex string    `gorm:"type:char(32);index" json:"-"`
-	PasswordHash    string    `gorm:"type:varchar(255);not null" json:"-"`
-	ActiveCallsign  string    `gorm:"type:varchar(32);not null;index" json:"active_callsign"`
-	Timezone        string    `gorm:"type:varchar(64);not null;default:'UTC'" json:"timezone"`
-	IsAdmin         bool      `gorm:"not null;default:false" json:"is_admin"`
-	Disabled        bool      `gorm:"not null;default:false" json:"disabled"`
-	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
+	ID               string     `gorm:"type:char(36);primaryKey" json:"id"`
+	Username         string     `gorm:"type:varchar(64);not null;uniqueIndex" json:"username"`
+	Email            string     `gorm:"type:text;not null" encrypt:"true" json:"email"`
+	EmailBlindIndex  string     `gorm:"type:char(32);index" json:"-"`
+	PasswordHash     string     `gorm:"type:varchar(255);not null" json:"-"`
+	ActiveCallsign   string     `gorm:"type:varchar(32);not null;index" json:"active_callsign"`
+	Timezone         string     `gorm:"type:varchar(64);not null;default:'UTC'" json:"timezone"`
+	IsAdmin          bool       `gorm:"not null;default:false" json:"is_admin"`
+	Disabled         bool       `gorm:"not null;default:false" json:"disabled"`
+	InvitePending    bool       `gorm:"not null;default:false" json:"invite_pending"`
+	FailedLoginCount int        `gorm:"not null;default:0" json:"failed_login_count"`
+	LockedUntil      *time.Time `gorm:"" json:"locked_until,omitempty"`
+	PreferencesJSON  string     `gorm:"type:text" json:"-"`
+	CreatedAt        time.Time  `gorm:"not null" json:"created_at"`
+	UpdatedAt        time.Time  `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for User.
@@ -69,14 +73,17 @@ func (APIKey) TableName() string {
 
 // Logbook represents a personal or club station logbook tied to a callsign.
 type Logbook struct {
-	ID          string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Name        string    `gorm:"type:varchar(128);not null" json:"name"`
-	Callsign    string    `gorm:"type:varchar(32);not null;index" json:"callsign"`
-	IsClub      bool      `gorm:"not null;default:false" json:"is_club"`
-	Description string    `gorm:"type:text" json:"description"`
-	CreatedBy   string    `gorm:"type:char(36);not null;index" json:"created_by"`
-	CreatedAt   time.Time `gorm:"not null" json:"created_at"`
-	UpdatedAt   time.Time `gorm:"not null" json:"updated_at"`
+	ID              string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Name            string    `gorm:"type:varchar(128);not null" json:"name"`
+	Callsign        string    `gorm:"type:varchar(32);not null;index" json:"callsign"`
+	IsClub          bool      `gorm:"not null;default:false" json:"is_club"`
+	Description     string    `gorm:"type:text" json:"description"`
+	OQRSEnabled     bool      `gorm:"not null;default:false" json:"oqrs_enabled"`
+	OQRSNote        string    `gorm:"type:text" json:"oqrs_note"`
+	OQRSNotifyEmail bool      `gorm:"not null;default:true" json:"oqrs_notify_email"`
+	CreatedBy       string    `gorm:"type:char(36);not null;index" json:"created_by"`
+	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for Logbook.

@@ -2,8 +2,33 @@ package radio
 
 import (
 	"errors"
+	"sort"
 	"strings"
 )
+
+// ModeEntry represents one ADIF mode or mode/submode pair.
+type ModeEntry struct {
+	Mode    string
+	Submode string
+}
+
+// Modes returns all ADIF 3.1.8 modes and submodes sorted by Mode then Submode.
+func Modes() []ModeEntry {
+	out := make([]ModeEntry, 0, len(adifModes)+len(submodeToMainMode))
+	for m := range adifModes {
+		out = append(out, ModeEntry{Mode: m})
+	}
+	for sub, main := range submodeToMainMode {
+		out = append(out, ModeEntry{Mode: main, Submode: sub})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Mode != out[j].Mode {
+			return out[i].Mode < out[j].Mode
+		}
+		return out[i].Submode < out[j].Submode
+	})
+	return out
+}
 
 // ADIF QSL_SENT and QSL_RCVD status codes.
 const (

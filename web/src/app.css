@@ -102,6 +102,104 @@
   --overlay-backdrop: rgba(1, 4, 9, 0.68);
 }
 
+/* Palette: Slate (cool maritime steel) */
+[data-palette="slate"] {
+  --bg-canvas: #F1F5F9;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #E2E8F0;
+  --border-default: #CBD5E1;
+  --border-muted: #E2E8F0;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --accent: #1D4ED8;
+  --accent-hover: #1E40AF;
+  --focus-ring: #1D4ED8;
+}
+[data-palette="slate"][data-theme="dark"] {
+  --bg-canvas: #0B1120;
+  --bg-surface: #131C31;
+  --bg-subtle: #1E293B;
+  --border-default: #334155;
+  --border-muted: #1E293B;
+  --text-primary: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --accent: #60A5FA;
+  --accent-hover: #93C5FD;
+  --accent-contrast: #0B1120;
+  --focus-ring: #60A5FA;
+}
+
+/* Palette: Amber (shack-lamp neutral + warm amber accent) */
+[data-palette="amber"] {
+  --bg-canvas: #F8F7F4;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1EFE9;
+  --border-default: #D6D3CB;
+  --border-muted: #E7E5DF;
+  --text-primary: #1C1917;
+  --text-secondary: #57534E;
+  --accent: #B45309;
+  --accent-hover: #92400E;
+  --focus-ring: #B45309;
+}
+[data-palette="amber"][data-theme="dark"] {
+  --bg-canvas: #12110F;
+  --bg-surface: #1C1A17;
+  --bg-subtle: #292520;
+  --border-default: #3F3A32;
+  --border-muted: #292520;
+  --text-primary: #F5F5F4;
+  --text-secondary: #A8A29E;
+  --accent: #F59E0B;
+  --accent-hover: #FBBF24;
+  --accent-contrast: #12110F;
+  --focus-ring: #F59E0B;
+}
+
+/* Palette: High Contrast (WCAG AAA) */
+[data-palette="high-contrast"] {
+  --bg-canvas: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F2F2F2;
+  --border-default: #111111;
+  --border-muted: #444444;
+  --text-primary: #000000;
+  --text-secondary: #222222;
+  --status-confirmed: #0033CC;
+  --status-confirmed-bg: #E6EEFF;
+  --status-worked: #6B4200;
+  --status-worked-bg: #FFF3CC;
+  --status-queued: #5B00A3;
+  --status-queued-bg: #F3E6FF;
+  --status-alert: #A4000F;
+  --status-alert-bg: #FFE5E7;
+  --accent: #0033CC;
+  --accent-hover: #002299;
+  --accent-contrast: #FFFFFF;
+  --focus-ring: #000000;
+}
+[data-palette="high-contrast"][data-theme="dark"] {
+  --bg-canvas: #000000;
+  --bg-surface: #0A0A0A;
+  --bg-subtle: #1A1A1A;
+  --border-default: #FFFFFF;
+  --border-muted: #CCCCCC;
+  --text-primary: #FFFFFF;
+  --text-secondary: #E5E5E5;
+  --status-confirmed: #7DD3FC;
+  --status-confirmed-bg: #082F49;
+  --status-worked: #FDE047;
+  --status-worked-bg: #422006;
+  --status-queued: #E9D5FF;
+  --status-queued-bg: #3B0764;
+  --status-alert: #FCA5A5;
+  --status-alert-bg: #450A0A;
+  --accent: #7DD3FC;
+  --accent-hover: #BAE6FD;
+  --accent-contrast: #000000;
+  --focus-ring: #FFFFFF;
+}
+
 @layer base {
   *,
   *::before,
@@ -394,7 +492,10 @@
 
   .input,
   .select,
-  .textarea {
+  .textarea,
+  .field input:not([type="checkbox"]):not([type="radio"]),
+  .field select,
+  .field textarea {
     width: 100%;
     min-height: 36px;
     padding: 0.4375rem 0.6875rem;
@@ -410,19 +511,28 @@
 
   .input.mono,
   .select.mono,
-  .textarea.mono {
+  .textarea.mono,
+  .field input.mono,
+  .field select.mono,
+  .field textarea.mono {
     font-family: var(--font-mono);
   }
 
   .input:hover:not(:disabled),
   .select:hover:not(:disabled),
-  .textarea:hover:not(:disabled) {
+  .textarea:hover:not(:disabled),
+  .field input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled),
+  .field select:hover:not(:disabled),
+  .field textarea:hover:not(:disabled) {
     border-color: var(--text-secondary);
   }
 
   .input:focus,
   .select:focus,
-  .textarea:focus {
+  .textarea:focus,
+  .field input:not([type="checkbox"]):not([type="radio"]):focus,
+  .field select:focus,
+  .field textarea:focus {
     border-color: var(--accent);
   }
 

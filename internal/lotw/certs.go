@@ -218,6 +218,146 @@ func (s *Service) RequestRenewal(
 	return pending, nil
 }
 
+// PendingRequestSummary is the non-secret metadata for an awaiting .tq5 certificate request.
+type PendingRequestSummary struct {
+	ID           string    `json:"id"`
+	Callsign     string    `json:"callsign"`
+	DXCC         int       `json:"dxcc"`
+	SourceCertID string    `json:"source_cert_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// NewCertRequestInput holds operator details for building and submitting a new LoTW .tq5 CSR.
+type NewCertRequestInput struct {
+	Callsign     string
+	DXCC         int
+	Name         string
+	Email        string
+	Address1     string
+	Address2     string
+	City         string
+	State        string
+	Postal       string
+	Country      string
+	QSONotBefore time.Time
+	QSONotAfter  time.Time
+}
+
+// ListPendingRequests returns all pending .tq5 requests (new or renewal) awaiting a .tq6 response.
+func (s *Service) ListPendingRequests(ctx context.Context, ownerType, ownerID string) ([]PendingRequestSummary, error) {
+	var rows []model.LoTWPendingRenewal
+	if err := s.db.WithContext(ctx).
+		Where("owner_type = ? AND owner_id = ?", strings.TrimSpace(ownerType), strings.TrimSpace(ownerID)).
+		Order("created_at DESC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("lotw: list pending requests: %w", err)
+	}
+	out := make([]PendingRequestSummary, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, PendingRequestSummary{
+			ID:           r.ID,
+			Callsign:     r.Callsign,
+			DXCC:         r.DXCC,
+			SourceCertID: r.SourceCertID,
+			CreatedAt:    r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// CreateCertRequest generates a new RSA key pair and unsigned .tq5 certificate request,
+// uploads it to ARRL LoTW, and stores the encrypted private key until the .tq6 arrives.
+func (s *Service) CreateCertRequest(
+	ctx context.Context,
+	ownerType, ownerID string,
+	in NewCertRequestInput,
+) (PendingRequestSummary, error) {
+	ownerType = strings.TrimSpace(ownerType)
+	ownerID = strings.TrimSpace(ownerID)
+	callsign := strings.ToUpper(strings.TrimSpace(in.Callsign))
+	name := strings.TrimSpace(in.Name)
+	email := strings.TrimSpace(in.Email)
+	if ownerType == "" || ownerID == "" || callsign == "" || name == "" || email == "" || in.DXCC <= 0 {
+		return PendingRequestSummary{}, fmt.Errorf("%w: callsign, dxcc, name, and email are required", ErrInvalidInput)
+	}
+
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return PendingRequestSummary{}, err
+	}
+
+	qsoStart := in.QSONotBefore
+	if qsoStart.IsZero() {
+		qsoStart = time.Now().UTC()
+	}
+	req := gabbi.Request{
+		Kind:         gabbi.NewRequest,
+		Callsign:     callsign,
+		DXCC:         in.DXCC,
+		Name:         name,
+		Email:        email,
+		Address1:     strings.TrimSpace(in.Address1),
+		Address2:     strings.TrimSpace(in.Address2),
+		City:         strings.TrimSpace(in.City),
+		State:        strings.TrimSpace(in.State),
+		Postal:       strings.TrimSpace(in.Postal),
+		Country:      strings.TrimSpace(in.Country),
+		QSONotBefore: gabbi.Date{Year: qsoStart.Year(), Month: qsoStart.Month(), Day: qsoStart.Day()},
+	}
+	if !in.QSONotAfter.IsZero() {
+		req.QSONotAfter = gabbi.Date{Year: in.QSONotAfter.Year(), Month: in.QSONotAfter.Month(), Day: in.QSONotAfter.Day()}
+	}
+
+	tq5Bytes, privKey, err := gabbi.BuildRequest(cfg, req, s.ident(), rand.Reader)
+	if err != nil {
+		return PendingRequestSummary{}, fmt.Errorf("lotw: build certificate request: %w", err)
+	}
+
+	filename := strings.ToLower(callsign) + ".tq5"
+	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
+	if err != nil {
+		return PendingRequestSummary{}, fmt.Errorf("lotw: submit certificate request: %w", err)
+	}
+
+	pemBytes := pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(privKey),
+	})
+
+	pendingID, err := id.New()
+	if err != nil {
+		return PendingRequestSummary{}, fmt.Errorf("lotw: generate pending request id: %w", err)
+	}
+
+	now := time.Now().UTC()
+	pending := model.LoTWPendingRenewal{
+		ID:            pendingID,
+		OwnerType:     ownerType,
+		OwnerID:       ownerID,
+		Callsign:      callsign,
+		DXCC:          in.DXCC,
+		SourceCertID:  "",
+		PrivateKeyPEM: string(pemBytes),
+		CreatedAt:     now,
+	}
+	if err := s.db.WithContext(ctx).Create(&pending).Error; err != nil {
+		return PendingRequestSummary{}, fmt.Errorf("lotw: save pending certificate request: %w", err)
+	}
+
+	s.logger.InfoContext(ctx, "submitted new LoTW certificate request",
+		"pending_id", pending.ID,
+		"callsign", pending.Callsign,
+		"dxcc", pending.DXCC,
+		"message", uploadRes.Message,
+	)
+	return PendingRequestSummary{
+		ID:        pending.ID,
+		Callsign:  pending.Callsign,
+		DXCC:      pending.DXCC,
+		CreatedAt: pending.CreatedAt,
+	}, nil
+}
+
 // PairTQ6 parses an ARRL .tq6 response, pairs its user certificate with a matching
 // pending renewal private key for (ownerType, ownerID), exports a .p12 bundle,
 // stores the new LoTWCert, and removes the consumed pending renewal row.

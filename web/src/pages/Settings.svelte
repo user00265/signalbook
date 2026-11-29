@@ -1,5 +1,6 @@
 <script>
   import { api, ApiError } from '../lib/api.js';
+  import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
 
@@ -12,16 +13,12 @@
   } = $props();
 
   const MAIN_TABS = [
-    { id: 'profile', label: 'Profile & callsigns' },
-    { id: 'api-keys', label: 'API keys' },
-    { id: 'station', label: 'Station setup' },
-    { id: 'providers', label: 'Sync & LoTW' }
-  ];
-
-  const SYNC_SUB_TABS = [
-    { id: 'accounts', label: 'Accounts' },
-    { id: 'sync', label: 'Sync & schedules' },
-    { id: 'certs', label: 'LoTW certificates' }
+    { id: 'profile', label: 'Profile & Callsigns' },
+    { id: 'preferences', label: 'Preferences' },
+    { id: 'api-keys', label: 'API Keys' },
+    { id: 'station', label: 'Station Setup' },
+    { id: 'providers', label: 'Sync & Schedules' },
+    { id: 'lotw-certs', label: 'LoTW Certificates' }
   ];
 
   const TIMEZONES = [
@@ -54,12 +51,120 @@
 
   function mapInitialTab(tab) {
     if (tab === 'logbooks' || tab === 'locations' || tab === 'station') return 'station';
-    if (tab === 'profile' || tab === 'api-keys' || tab === 'providers') return tab;
+    if (tab === 'profile' || tab === 'preferences' || tab === 'api-keys' || tab === 'providers' || tab === 'lotw-certs') return tab;
     return 'profile';
   }
 
-  let activeTab = $state('profile'); // 'profile' | 'api-keys' | 'station' | 'providers'
-  let syncSubTab = $state('accounts'); // 'accounts' | 'sync' | 'certs'
+  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'api-keys' | 'station' | 'providers' | 'lotw-certs'
+
+  // User preferences state
+  let prefPalette = $state('');
+  let prefUnits = $state('');
+  let prefDateFormat = $state('');
+  let prefCallbookCustom = $state(false);
+  let prefCallbookOrder = $state(['qrz', 'hamqth', 'qrzru', 'callook']);
+  let prefRadioTimeoutSec = $state(180);
+  let prefShowDashboardMap = $state('inherit'); // 'inherit' | 'true' | 'false'
+  let prefEmailFailedLogin = $state(true);
+  let prefEmailQSLDigest = $state(false);
+  let prefEmailContestReminders = $state(false);
+  let prefWatchedContests = $state([]);
+
+  // Per-logbook OQRS state
+  let oqrsEnabled = $state(false);
+  let oqrsNotifyEmail = $state(true);
+  let oqrsNote = $state('');
+
+  let availableContests = $derived(Array.isArray(bootstrap?.contests) ? bootstrap.contests : []);
+  let instanceDefaults = $derived(bootstrap?.app_defaults || {});
+
+  $effect(() => {
+    const p = bootstrap?.preferences;
+    if (!p) return;
+    prefPalette = p.palette || '';
+    prefUnits = p.units || '';
+    prefDateFormat = p.date_format || '';
+    prefCallbookCustom = Array.isArray(p.callbook_order) && p.callbook_order.length > 0;
+    prefCallbookOrder = prefCallbookCustom
+      ? [...p.callbook_order]
+      : [...(instanceDefaults.callbook_order || ['qrz', 'hamqth', 'qrzru', 'callook'])];
+    prefRadioTimeoutSec = Number(p.radio_timeout_sec) || 180;
+    prefShowDashboardMap =
+      p.show_dashboard_map === true ? 'true' : p.show_dashboard_map === false ? 'false' : 'inherit';
+    prefEmailFailedLogin = p.email_failed_login !== false;
+    prefEmailQSLDigest = Boolean(p.email_qsl_digest);
+    prefEmailContestReminders = Boolean(p.email_contest_reminders);
+    prefWatchedContests = Array.isArray(p.watched_contests) ? [...p.watched_contests] : [];
+  });
+
+  $effect(() => {
+    const lb = selectedMembersLogbook;
+    if (!lb) return;
+    oqrsEnabled = Boolean(lb.oqrs_enabled);
+    oqrsNotifyEmail = lb.oqrs_notify_email !== false;
+    oqrsNote = lb.oqrs_note || '';
+  });
+
+  function toggleWatchedContest(name) {
+    if (prefWatchedContests.includes(name)) {
+      prefWatchedContests = prefWatchedContests.filter((c) => c !== name);
+    } else {
+      prefWatchedContests = [...prefWatchedContests, name];
+    }
+  }
+
+  async function handleSavePreferences(event) {
+    event.preventDefault();
+    clearFeedback();
+    savingSection = 'preferences';
+    try {
+      const preferences = {
+        palette: prefPalette,
+        units: prefUnits,
+        date_format: prefDateFormat,
+        callbook_order: prefCallbookCustom ? prefCallbookOrder : [],
+        radio_timeout_sec: Number(prefRadioTimeoutSec) || 180,
+        show_dashboard_map:
+          prefShowDashboardMap === 'true' ? true : prefShowDashboardMap === 'false' ? false : null,
+        email_failed_login: prefEmailFailedLogin,
+        email_qsl_digest: prefEmailQSLDigest,
+        email_contest_reminders: prefEmailContestReminders,
+        watched_contests: prefWatchedContests
+      };
+      await api.put('/me', { preferences });
+      sectionMessage = 'User preferences saved.';
+      await refreshParent();
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not save preferences.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleSaveLogbookOQRS(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lb = selectedMembersLogbook;
+    if (!lb?.id) return;
+    savingSection = 'oqrs';
+    try {
+      await api.put(`/logbooks/${encodeURIComponent(lb.id)}`, {
+        name: lb.name,
+        callsign: lb.callsign || lb.station_callsign,
+        is_club: lb.kind === 'club' || Boolean(lb.is_club),
+        description: lb.description || '',
+        oqrs_enabled: oqrsEnabled,
+        oqrs_notify_email: oqrsNotifyEmail,
+        oqrs_note: oqrsNote.trim()
+      });
+      sectionMessage = `Saved OQRS settings for "${lb.name}".`;
+      await refreshParent();
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not save OQRS settings.';
+    } finally {
+      savingSection = '';
+    }
+  }
 
   $effect(() => {
     const _n = navigationNonce;
@@ -87,7 +192,23 @@
   let apiKeysLoading = $state(false);
   let apiKeysLoaded = $state(false);
   let newKeyName = $state('');
-  let newKeyScopes = $state('read,write');
+  const API_KEY_SCOPE_OPTIONS = [
+    { id: 'read', label: 'Read', hint: 'Read QSOs, logbooks, stats, and awards' },
+    { id: 'write', label: 'Write', hint: 'Log, edit, and delete QSOs' },
+    { id: 'import', label: 'Import', hint: 'Upload ADIF and SimpleFLE logs' },
+    { id: 'export', label: 'Export', hint: 'Download ADIF, CSV, KML, and Cabrillo' },
+    { id: 'sync', label: 'Sync', hint: 'Trigger LoTW and external logbook syncs' }
+  ];
+
+  let newKeyScopes = $state(['read', 'write']);
+
+  function toggleNewKeyScope(scopeId) {
+    if (newKeyScopes.includes(scopeId)) {
+      newKeyScopes = newKeyScopes.filter((s) => s !== scopeId);
+    } else {
+      newKeyScopes = [...newKeyScopes, scopeId];
+    }
+  }
   let newKeyExpires = $state('');
   let createdRawKey = $state('');
   let revokingKeyId = $state('');
@@ -158,16 +279,29 @@
   ];
 
   const EXTERNAL_SYNC_PROVIDERS = [
-    { value: 'qrz', label: 'QRZ.com Logbook', scope: 'Station location API key', supportsDownload: true },
-    { value: 'clublog', label: 'ClubLog', scope: 'Linked account', supportsDownload: false },
-    { value: 'eqsl', label: 'eQSL.cc', scope: 'Linked account + optional QTH nickname', supportsDownload: true },
-    { value: 'hrdlog', label: 'HRDlog', scope: 'Station location upload code', supportsDownload: false },
-    { value: 'hamqth', label: 'HamQTH', scope: 'Linked account or station location', supportsDownload: false },
-    { value: 'dxqso', label: 'DxQSO', scope: 'Station location or linked account', supportsDownload: false },
-    { value: 'potacat', label: 'POTACAT', scope: 'Station location or linked account', supportsDownload: false },
-    { value: 'dcl', label: 'DARC DCL', scope: 'Station location or linked account', supportsDownload: false },
-    { value: 'webadif', label: 'WebADIF / QO-100', scope: 'Station location API key', supportsDownload: false }
+    { value: 'qrz', aliases: ['qrz', 'qrz_logbook'], label: 'QRZ.com Logbook', scope: 'Station location API key', supportsDownload: true },
+    { value: 'clublog', aliases: ['clublog'], label: 'ClubLog', scope: 'Linked account', supportsDownload: false },
+    { value: 'eqsl', aliases: ['eqsl', 'eqsl_qth'], label: 'eQSL.cc', scope: 'Linked account + optional QTH nickname', supportsDownload: true },
+    { value: 'hrdlog', aliases: ['hrdlog'], label: 'HRDlog', scope: 'Station location upload code', supportsDownload: false },
+    { value: 'hamqth', aliases: ['hamqth'], label: 'HamQTH', scope: 'Linked account or station location', supportsDownload: false },
+    { value: 'dxqso', aliases: ['dxqso'], label: 'DxQSO', scope: 'Station location or linked account', supportsDownload: false },
+    { value: 'potacat', aliases: ['potacat'], label: 'POTACAT', scope: 'Station location or linked account', supportsDownload: false },
+    { value: 'dcl', aliases: ['dcl'], label: 'DARC DCL', scope: 'Station location or linked account', supportsDownload: false },
+    { value: 'webadif', aliases: ['webadif'], label: 'WebADIF / QO-100', scope: 'Station location API key', supportsDownload: false }
   ];
+
+  let configuredExternalSyncProviders = $derived.by(() => {
+    const saved = new Set();
+    for (const acct of providerAccounts) {
+      if (acct?.provider) saved.add(String(acct.provider).toLowerCase());
+    }
+    for (const cred of locationCreds) {
+      if (cred?.provider) saved.add(String(cred.provider).toLowerCase());
+    }
+    return EXTERNAL_SYNC_PROVIDERS.filter((svc) =>
+      svc.aliases.some((alias) => saved.has(alias))
+    );
+  });
 
   // Station-location credentials state
   let locationCreds = $state([]);
@@ -220,6 +354,17 @@
 
   // LoTW Certificate Lifecycle (Callsign-scoped) state
   let lotwCerts = $state([]);
+  let pendingCertRequests = $state([]);
+  let newReqCallsign = $state('');
+  let newReqDXCC = $state('291');
+  let newReqName = $state('');
+  let newReqEmail = $state('');
+  let newReqAddress1 = $state('');
+  let newReqCity = $state('');
+  let newReqState = $state('');
+  let newReqPostal = $state('');
+  let newReqCountry = $state('United States');
+  let newReqQsoStart = $state('');
   let lotwRenewalWarning = $state('');
   let p12File = $state(null);
   let p12Passphrase = $state('');
@@ -360,7 +505,7 @@
   });
 
   $effect(() => {
-    if (activeTab === 'providers' && !providersLoaded && !providersLoading) {
+    if ((activeTab === 'providers' || activeTab === 'lotw-certs') && !providersLoaded && !providersLoading) {
       loadProvidersAndCerts();
     }
   });
@@ -636,9 +781,14 @@
       return;
     }
 
+    if (newKeyScopes.length === 0) {
+      sectionError = 'Select at least one scope for the API key.';
+      return;
+    }
+
     const payload = {
       name,
-      scopes: newKeyScopes.trim() || 'read,write'
+      scopes: newKeyScopes.join(',')
     };
     if (newKeyExpires) {
       payload.expires_at = `${newKeyExpires}T23:59:59Z`;
@@ -1198,6 +1348,7 @@
       ]);
       providerAccounts = Array.isArray(accountsRes?.accounts) ? accountsRes.accounts : [];
       lotwCerts = Array.isArray(certsRes?.certs) ? certsRes.certs : [];
+      pendingCertRequests = Array.isArray(certsRes?.pending_requests) ? certsRes.pending_requests : [];
       lotwRenewalWarning =
         typeof certsRes?.renewal_warning === 'string' ? certsRes.renewal_warning : '';
       providersLoaded = true;
@@ -1405,9 +1556,8 @@
       const paired = res?.cert;
       if (paired) {
         lotwCerts = [paired, ...lotwCerts.filter((c) => c.id !== paired.id)];
-      } else {
-        await loadProvidersAndCerts();
       }
+      await loadProvidersAndCerts();
       tq6File = null;
       if (tq6InputEl) {
         tq6InputEl.value = '';
@@ -1435,6 +1585,49 @@
   function cancelRenewalConfirm() {
     renewingCertId = '';
     renewalAcknowledged = false;
+  }
+
+  async function handleCreateCertRequest(event) {
+    event.preventDefault();
+    clearFeedback();
+    const call = (newReqCallsign || activeCallsign).trim().toUpperCase();
+    const dxccNum = Number(newReqDXCC);
+    if (!call || !dxccNum || !newReqName.trim() || !(newReqEmail || email).trim()) {
+      sectionError = 'Enter callsign, DXCC entity number, full name, and email.';
+      return;
+    }
+    savingSection = 'lotw-create';
+    try {
+      const res = await api.post('/lotw/certs/request', {
+        callsign: call,
+        dxcc: dxccNum,
+        name: newReqName.trim(),
+        email: (newReqEmail || email).trim(),
+        address1: newReqAddress1.trim(),
+        city: newReqCity.trim(),
+        state: newReqState.trim(),
+        postal: newReqPostal.trim(),
+        country: newReqCountry.trim(),
+        qso_not_before: newReqQsoStart.trim()
+      });
+      if (res?.pending) {
+        pendingCertRequests = [res.pending, ...pendingCertRequests];
+      } else {
+        await loadProvidersAndCerts();
+      }
+      sectionMessage = res?.message || `Submitted certificate request for ${call} to ARRL LoTW.`;
+      newReqCallsign = '';
+      newReqName = '';
+      newReqAddress1 = '';
+      newReqCity = '';
+      newReqState = '';
+      newReqPostal = '';
+      newReqQsoStart = '';
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not submit LoTW certificate request.';
+    } finally {
+      savingSection = '';
+    }
   }
 
   async function handleRequestRenewal(event) {
@@ -1717,6 +1910,118 @@
         </form>
       </section>
     </div>
+  {:else if activeTab === 'preferences'}
+    <div id="panel-preferences" role="tabpanel" aria-labelledby="tab-preferences">
+      <form class="card" onsubmit={handleSavePreferences}>
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Personal preferences</h2>
+          <p class="card-subtitle">
+            Override instance defaults for appearance, units, date format, callbook lookup order, radio timeout, and email alerts.
+          </p>
+        </div>
+      </div>
+      <div class="card-body space-y-5">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="field">
+            <label for="pref-palette">Color palette</label>
+            <select id="pref-palette" class="select" bind:value={prefPalette}>
+              <option value="">Instance default ({instanceDefaults.default_palette || 'primer'})</option>
+              <option value="primer">Primer</option>
+              <option value="slate">Slate</option>
+              <option value="amber">Amber</option>
+              <option value="high-contrast">High contrast (WCAG AAA)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pref-units">Measurement units</label>
+            <select id="pref-units" class="select" bind:value={prefUnits}>
+              <option value="">Instance default ({instanceDefaults.default_units || 'km'})</option>
+              <option value="km">Kilometers (km)</option>
+              <option value="mi">Miles (mi)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pref-date-fmt">Date format</label>
+            <select id="pref-date-fmt" class="select" bind:value={prefDateFormat}>
+              <option value="">Instance default ({instanceDefaults.default_date_format || 'YYYY-MM-DD'})</option>
+              <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+              <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+              <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pref-dash-map">Dashboard QSO map</label>
+            <select id="pref-dash-map" class="select" bind:value={prefShowDashboardMap}>
+              <option value="inherit">Instance default ({instanceDefaults.show_dashboard_map === false ? 'hidden' : 'shown'})</option>
+              <option value="true">Always show</option>
+              <option value="false">Hide</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="label">Callbook lookup order</span>
+            <label class="flex items-center gap-2 text-xs text-muted mb-1">
+              <input type="checkbox" bind:checked={prefCallbookCustom} />
+              <span>Override instance default order</span>
+            </label>
+            <CallbookOrderList bind:order={prefCallbookOrder} disabled={!prefCallbookCustom} />
+          </div>
+          <div class="field">
+            <label for="pref-radio-timeout">CAT radio timeout warning (seconds)</label>
+            <input
+              id="pref-radio-timeout"
+              type="number"
+              min="10"
+              max="3600"
+              class="input"
+              bind:value={prefRadioTimeoutSec}
+            />
+          </div>
+        </div>
+
+        <div class="border-t border-border-muted pt-4 space-y-3">
+          <h3 class="text-sm font-semibold text-ink">Email notifications</h3>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" bind:checked={prefEmailFailedLogin} />
+            <span>Notify me on failed sign-in attempts</span>
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" bind:checked={prefEmailQSLDigest} />
+            <span>Send daily batch digest of new QSL confirmations</span>
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" bind:checked={prefEmailContestReminders} />
+            <span>Notify me when watched contests are coming up</span>
+          </label>
+
+          {#if prefEmailContestReminders && availableContests.length > 0}
+            <div class="pl-6 pt-2">
+              <p class="text-xs text-muted mb-2">Select contests to watch for upcoming reminders:</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto p-2 border border-border-muted rounded-md bg-subtle">
+                {#each availableContests.filter((c) => c.enabled !== false) as c}
+                  <label class="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prefWatchedContests.includes(c.name)}
+                      onchange={() => toggleWatchedContest(c.name)}
+                    />
+                    <span>{c.name}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
+
+        <div class="flex justify-end">
+          <button type="submit" class="btn btn-primary" disabled={savingSection === 'preferences'}>
+            {savingSection === 'preferences' ? 'Saving...' : 'Save preferences'}
+          </button>
+        </div>
+      </div>
+      </form>
+    </div>
+
   {:else if activeTab === 'api-keys'}
     <div
       id="panel-api-keys"
@@ -1759,27 +2064,34 @@
             />
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="field">
-              <label for="api-key-scopes">Scopes</label>
-              <input
-                id="api-key-scopes"
-                type="text"
-                class="input mono"
-                bind:value={newKeyScopes}
-                placeholder="read,write"
-              />
+          <div class="field">
+            <span class="label">Scopes</span>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3 border border-border rounded-md bg-subtle">
+              {#each API_KEY_SCOPE_OPTIONS as scope}
+                <label class="flex items-start gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    class="mt-0.5"
+                    checked={newKeyScopes.includes(scope.id)}
+                    onchange={() => toggleNewKeyScope(scope.id)}
+                  />
+                  <span>
+                    <strong class="block font-medium leading-tight">{scope.label}</strong>
+                    <span class="text-xs text-muted">{scope.hint}</span>
+                  </span>
+                </label>
+              {/each}
             </div>
+          </div>
 
-            <div class="field">
-              <label for="api-key-expires">Expiration date (UTC, optional)</label>
-              <input
-                id="api-key-expires"
-                type="date"
-                class="input mono"
-                bind:value={newKeyExpires}
-              />
-            </div>
+          <div class="field max-w-xs">
+            <label for="api-key-expires">Expiration date (UTC, optional)</label>
+            <input
+              id="api-key-expires"
+              type="date"
+              class="input mono"
+              bind:value={newKeyExpires}
+            />
           </div>
 
           <div class="flex justify-end gap-2">
@@ -1909,7 +2221,7 @@
                             clearFeedback();
                           }}
                         >
-                          {isSelected ? 'Managing roles' : 'Manage roles'}
+                          {isSelected ? 'Selected' : 'Manage'}
                         </button>
                       </td>
                     </tr>
@@ -1920,123 +2232,164 @@
           {/if}
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-            <!-- Inline Club Member / Role Manager -->
-            <div class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 class="text-sm font-semibold text-ink">
-                    Club members and roles{selectedMembersLogbook ? `: ${selectedMembersLogbook.name}` : ''}
-                  </h3>
-                  <p class="text-xs text-muted mt-0.5">
-                    Assign officer, editor, operator, or viewer permissions on this logbook.
-                  </p>
-                </div>
-                {#if selectedMembersLogbook}
-                  <span class="callsign text-xs">
-                    {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
-                  </span>
-                {/if}
-              </div>
-
-              {#if !selectedMembersLogbook}
-                <p class="text-sm text-muted">Select a logbook above to view or edit members.</p>
-              {:else}
-                {#if membersLoading}
-                  <p class="text-sm text-muted">Loading members...</p>
-                {:else if logbookMembers.length === 0}
-                  <p class="text-sm text-muted">No members returned for this logbook.</p>
-                {:else}
-                  <div class="table-wrap">
-                    <table class="data-table">
-                      <thead>
-                        <tr>
-                          <th>Member</th>
-                          <th>Role</th>
-                          <th class="num">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {#each logbookMembers as member (member.user_id || member.id)}
-                          {@const badge = roleMeta(member.role)}
-                          <tr>
-                            <td>
-                              <strong class="text-ink">{member.username || member.user_id}</strong>
-                              {#if member.active_callsign}
-                                <div class="mono text-xs text-muted">{member.active_callsign}</div>
-                              {/if}
-                            </td>
-                            <td>
-                              {#if canManageSelectedMembers}
-                                <select
-                                  class="select py-1 text-xs min-h-[30px]"
-                                  aria-label={`Role for ${member.username || member.user_id}`}
-                                  value={member.role}
-                                  disabled={updatingMemberUserId === member.user_id}
-                                  onchange={(e) => handleUpdateMemberRole(member, e.currentTarget.value)}
-                                >
-                                  {#each ROLE_OPTIONS as opt}
-                                    <option value={opt.value}>{opt.label}</option>
-                                  {/each}
-                                </select>
-                              {:else}
-                                <StatusBadge variant={badge.variant} label={badge.label} />
-                              {/if}
-                            </td>
-                            <td class="num">
-                              {#if canManageSelectedMembers}
-                                <button
-                                  type="button"
-                                  class="btn btn-danger btn-sm"
-                                  disabled={removingMemberUserId === member.user_id}
-                                  onclick={() => handleRemoveMember(member)}
-                                >
-                                  {removingMemberUserId === member.user_id ? 'Removing...' : 'Remove'}
-                                </button>
-                              {:else}
-                                <span class="text-xs text-muted">Read only</span>
-                              {/if}
-                            </td>
-                          </tr>
-                        {/each}
-                      </tbody>
-                    </table>
+            <div class="flex flex-col gap-4">
+              {#if selectedMembersLogbook && (selectedMembersLogbook.kind === 'club' || selectedMembersLogbook.is_club)}
+                <!-- Club Member / Role Manager (club logbooks only) -->
+                <div class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 class="text-sm font-semibold text-ink">
+                        Club members and roles: {selectedMembersLogbook.name}
+                      </h3>
+                      <p class="text-xs text-muted mt-0.5">
+                        Assign officer, editor, operator, or viewer permissions on this club logbook.
+                      </p>
+                    </div>
+                    <span class="callsign text-xs">
+                      {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
+                    </span>
                   </div>
-                {/if}
 
-                {#if canManageSelectedMembers}
-                  <form class="flex flex-wrap items-end gap-2 pt-1" onsubmit={handleAddMember} novalidate>
-                    <div class="field flex-1 min-w-[150px]">
-                      <label for="member-username">Username</label>
-                      <input
-                        id="member-username"
-                        type="text"
-                        class="input"
-                        bind:value={newMemberUsername}
-                        placeholder="k6wx"
-                        required
-                      />
+                  {#if membersLoading}
+                    <p class="text-sm text-muted">Loading members...</p>
+                  {:else if logbookMembers.length === 0}
+                    <p class="text-sm text-muted">No members returned for this logbook.</p>
+                  {:else}
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>Member</th>
+                            <th>Role</th>
+                            <th class="num">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {#each logbookMembers as member (member.user_id || member.id)}
+                            {@const badge = roleMeta(member.role)}
+                            <tr>
+                              <td>
+                                <strong class="text-ink">{member.username || member.user_id}</strong>
+                                {#if member.active_callsign}
+                                  <div class="mono text-xs text-muted">{member.active_callsign}</div>
+                                {/if}
+                              </td>
+                              <td>
+                                {#if canManageSelectedMembers}
+                                  <select
+                                    class="select py-1 text-xs min-h-[30px]"
+                                    aria-label={`Role for ${member.username || member.user_id}`}
+                                    value={member.role}
+                                    disabled={updatingMemberUserId === member.user_id}
+                                    onchange={(e) => handleUpdateMemberRole(member, e.currentTarget.value)}
+                                  >
+                                    {#each ROLE_OPTIONS as opt}
+                                      <option value={opt.value}>{opt.label}</option>
+                                    {/each}
+                                  </select>
+                                {:else}
+                                  <StatusBadge variant={badge.variant} label={badge.label} />
+                                {/if}
+                              </td>
+                              <td class="num">
+                                {#if canManageSelectedMembers}
+                                  <button
+                                    type="button"
+                                    class="btn btn-danger btn-sm"
+                                    disabled={removingMemberUserId === member.user_id}
+                                    onclick={() => handleRemoveMember(member)}
+                                  >
+                                    {removingMemberUserId === member.user_id ? 'Removing...' : 'Remove'}
+                                  </button>
+                                {:else}
+                                  <span class="text-xs text-muted">Read only</span>
+                                {/if}
+                              </td>
+                            </tr>
+                          {/each}
+                        </tbody>
+                      </table>
                     </div>
-                    <div class="field w-32">
-                      <label for="member-role">Role</label>
-                      <select id="member-role" class="select" bind:value={newMemberRole}>
-                        {#each ROLE_OPTIONS as opt}
-                          <option value={opt.value}>{opt.label}</option>
-                        {/each}
-                      </select>
+                  {/if}
+
+                  {#if canManageSelectedMembers}
+                    <form class="flex flex-wrap items-end gap-2 pt-1" onsubmit={handleAddMember} novalidate>
+                      <div class="field flex-1 min-w-[150px]">
+                        <label for="member-username">Username</label>
+                        <input
+                          id="member-username"
+                          type="text"
+                          class="input"
+                          bind:value={newMemberUsername}
+                          placeholder="k6wx"
+                          required
+                        />
+                      </div>
+                      <div class="field w-32">
+                        <label for="member-role">Role</label>
+                        <select id="member-role" class="select" bind:value={newMemberRole}>
+                          {#each ROLE_OPTIONS as opt}
+                            <option value={opt.value}>{opt.label}</option>
+                          {/each}
+                        </select>
+                      </div>
+                      <button
+                        type="submit"
+                        class="btn btn-primary"
+                        disabled={savingSection === 'members'}
+                      >
+                        {savingSection === 'members' ? 'Saving...' : 'Add member'}
+                      </button>
+                    </form>
+                  {:else}
+                    <p class="text-xs text-muted">
+                      Only logbook officers can add, change, or remove members.
+                    </p>
+                  {/if}
+                </div>
+              {/if}
+
+              <!-- Separate Per-Logbook OQRS Settings Card -->
+              {#if selectedMembersLogbook}
+                <form
+                  class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                  onsubmit={handleSaveLogbookOQRS}
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 class="text-sm font-semibold text-ink">OQRS: {selectedMembersLogbook.name}</h3>
+                      <p class="text-xs text-muted mt-0.5">
+                        Online QSL Request System settings for this logbook.
+                      </p>
                     </div>
-                    <button
-                      type="submit"
-                      class="btn btn-primary"
-                      disabled={savingSection === 'members'}
-                    >
-                      {savingSection === 'members' ? 'Saving...' : 'Add member'}
-                    </button>
-                  </form>
-                {:else}
-                  <p class="text-xs text-muted">
-                    Only logbook officers can add, change, or remove members.
-                  </p>
-                {/if}
+                    <span class="callsign text-xs">
+                      {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
+                    </span>
+                  </div>
+                  {#if canManageSelectedMembers}
+                    <label class="flex items-center gap-2 text-sm">
+                      <input type="checkbox" bind:checked={oqrsEnabled} />
+                      <span>Enable OQRS requests for this logbook</span>
+                    </label>
+                    <label class="flex items-center gap-2 text-sm">
+                      <input type="checkbox" bind:checked={oqrsNotifyEmail} />
+                      <span>Email logbook operators on new OQRS requests</span>
+                    </label>
+                    <div class="field">
+                      <label for="oqrs-note">OQRS instructions / QSL manager note</label>
+                      <textarea id="oqrs-note" rows="2" class="textarea" bind:value={oqrsNote} placeholder="Direct QSL via bureau or PayPal..."></textarea>
+                    </div>
+                    <div class="flex justify-end">
+                      <button type="submit" class="btn btn-primary btn-sm" disabled={savingSection === 'oqrs'}>
+                        {savingSection === 'oqrs' ? 'Saving...' : 'Save OQRS settings'}
+                      </button>
+                    </div>
+                  {:else}
+                    <p class="text-xs text-muted">
+                      Only logbook officers can change OQRS settings for this logbook.
+                    </p>
+                  {/if}
+                </form>
               {/if}
             </div>
 
@@ -2578,36 +2931,17 @@
         </div>
       </section>
     </div>
-  {:else}
+  {:else if activeTab === 'providers'}
     <div
       id="panel-providers"
       role="tabpanel"
       aria-labelledby="tab-providers"
       class="flex flex-col gap-4"
     >
-      <div class="bg-surface border border-border rounded-lg px-3 pt-1">
-        <TabBar
-          tabs={SYNC_SUB_TABS}
-          active={syncSubTab}
-          ariaLabel="Sync and LoTW sections"
-          compact={true}
-          onSelect={(id) => {
-            syncSubTab = id;
-            clearFeedback();
-          }}
-        />
-      </div>
-
-      {#if syncSubTab === 'accounts'}
-        <div
-          id="panel-accounts"
-          role="tabpanel"
-          aria-labelledby="tab-accounts"
-        >
-          <section class="card">
+      <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Account-scoped sync providers</h2>
+              <h2 class="card-title">Accounts</h2>
               <p class="card-subtitle">
                 Credentials are encrypted at rest and linked explicitly to each logbook.
               </p>
@@ -2721,16 +3055,9 @@
               </div>
             </form>
           </div>
-          </section>
-        </div>
-      {:else if syncSubTab === 'sync'}
-        <div
-          id="panel-sync"
-          role="tabpanel"
-          aria-labelledby="tab-sync"
-          class="flex flex-col gap-4"
-        >
-          {#if logbooksList.length === 0}
+        </section>
+
+        {#if logbooksList.length === 0}
             <section class="card">
               <div class="card-body">
                 <p class="text-sm text-muted">Create a logbook before triggering sync jobs or configuring schedules.</p>
@@ -2741,7 +3068,7 @@
               <div class="card-body py-3 flex flex-wrap items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-3">
                   <label for="lotw-sync-logbook" class="text-sm font-medium text-ink">
-                    Target logbook
+                    Target Logbook
                   </label>
                   <select
                     id="lotw-sync-logbook"
@@ -2997,6 +3324,13 @@
               </div>
 
               <div class="card-body">
+                {#if configuredExternalSyncProviders.length === 0}
+                  <p class="text-sm text-muted">
+                    No external logbook services have saved credentials yet. Add an account under
+                    <strong>Accounts</strong> or a station-location key under <strong>Station setup</strong>
+                    to enable sync here.
+                  </p>
+                {:else}
                 <div class="table-wrap">
                   <table class="data-table">
                     <thead>
@@ -3008,7 +3342,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      {#each EXTERNAL_SYNC_PROVIDERS as svc (svc.value)}
+                      {#each configuredExternalSyncProviders as svc (svc.value)}
                         {@const sched = syncSchedules.find((s) => String(s.provider).toLowerCase() === svc.value)}
                         <tr>
                           <td>
@@ -3062,20 +3396,21 @@
                     </tbody>
                   </table>
                 </div>
+                {/if}
               </div>
             </section>
           {/if}
-        </div>
-      {:else}
-        <div
-          id="panel-certs"
-          role="tabpanel"
-          aria-labelledby="tab-certs"
-        >
-          <section class="card">
+    </div>
+  {:else if activeTab === 'lotw-certs'}
+    <div
+      id="panel-lotw-certs"
+      role="tabpanel"
+      aria-labelledby="tab-lotw-certs"
+    >
+      <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Callsign-scoped LoTW certificates</h2>
+              <h2 class="card-title">LoTW Certificates</h2>
               <p class="card-subtitle">
                 Certificates attach by callsign and serve every logbook under it. Signing and renewals run in pure Go with no TQSL binary required.
               </p>
@@ -3249,13 +3584,17 @@
               </form>
             {/if}
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+              <!-- 1. Upload (.p12) -->
               <form
                 class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
                 onsubmit={handleUploadP12}
                 novalidate
               >
-                <h3 class="text-sm font-semibold text-ink">Upload callsign certificate (.p12)</h3>
+                <h3 class="text-sm font-semibold text-ink">Upload (.p12)</h3>
+                <p class="field-hint">
+                  Import an existing callsign certificate exported from TQSL.
+                </p>
                 <div class="field">
                   <label for="lotw-p12-file">PKCS#12 certificate file</label>
                   <input
@@ -3276,7 +3615,7 @@
                     type="password"
                     class="input"
                     bind:value={p12Passphrase}
-                    placeholder="Leave blank for unencrypted .p12 exports"
+                    placeholder="Leave blank if unencrypted"
                     autocomplete="off"
                   />
                 </div>
@@ -3291,14 +3630,25 @@
                 </div>
               </form>
 
+              <!-- 2. Pair (.tq6) — enabled only when a pending CSR with stored private key exists -->
               <form
-                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3 {pendingCertRequests.length === 0 ? 'opacity-65' : ''}"
                 onsubmit={handleUploadTq6}
                 novalidate
               >
-                <h3 class="text-sm font-semibold text-ink">Pair signed response (.tq6)</h3>
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold text-ink">Pair (.tq6)</h3>
+                  <StatusBadge
+                    variant={pendingCertRequests.length > 0 ? 'queued' : 'unworked'}
+                    label={pendingCertRequests.length > 0 ? `${pendingCertRequests.length} pending CSR` : 'No pending CSR'}
+                  />
+                </div>
                 <p class="field-hint">
-                  After ARRL emails your renewed certificate, upload the .tq6 file here to pair it with your stored encrypted private key.
+                  {#if pendingCertRequests.length > 0}
+                    Awaiting signed response for: {pendingCertRequests.map((p) => p.callsign).join(', ')}. Upload the .tq6 file emailed by ARRL to pair it with your stored private key.
+                  {:else}
+                    Available once you create a new certificate request or start a renewal with a stored private key.
+                  {/if}
                 </p>
                 <div class="field">
                   <label for="lotw-tq6-file">Signed certificate file (.tq6)</label>
@@ -3307,6 +3657,7 @@
                     type="file"
                     class="input py-1.5 px-2"
                     accept=".tq6"
+                    disabled={pendingCertRequests.length === 0}
                     bind:this={tq6InputEl}
                     onchange={(e) => {
                       tq6File = e.currentTarget.files?.[0] || null;
@@ -3317,9 +3668,76 @@
                   <button
                     type="submit"
                     class="btn btn-primary"
-                    disabled={!tq6File || savingSection === 'lotw-tq6'}
+                    disabled={pendingCertRequests.length === 0 || !tq6File || savingSection === 'lotw-tq6'}
                   >
-                    {savingSection === 'lotw-tq6' ? 'Pairing...' : 'Upload .tq6 response'}
+                    {savingSection === 'lotw-tq6' ? 'Pairing...' : 'Pair signed response'}
+                  </button>
+                </div>
+              </form>
+
+              <!-- 3. Create (new .tq5 CSR submitted to ARRL LoTW) -->
+              <form
+                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                onsubmit={handleCreateCertRequest}
+                novalidate
+              >
+                <h3 class="text-sm font-semibold text-ink">Create (.tq5 request)</h3>
+                <p class="field-hint">
+                  Generate a new RSA key pair and submit a certificate request directly to ARRL LoTW.
+                </p>
+                <div class="grid grid-cols-2 gap-2">
+                  <div class="field">
+                    <label for="lotw-req-call">Callsign</label>
+                    <input id="lotw-req-call" type="text" class="input mono uppercase" bind:value={newReqCallsign} placeholder={activeCallsign || 'KF0ACN'} required />
+                  </div>
+                  <div class="field">
+                    <label for="lotw-req-dxcc">DXCC #</label>
+                    <input id="lotw-req-dxcc" type="number" class="input mono" min="1" bind:value={newReqDXCC} required />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="lotw-req-name">Full name</label>
+                  <input id="lotw-req-name" type="text" class="input" bind:value={newReqName} placeholder="Jane Operator" required />
+                </div>
+                <div class="field">
+                  <label for="lotw-req-email">Email</label>
+                  <input id="lotw-req-email" type="email" class="input" bind:value={newReqEmail} placeholder={email || 'you@example.org'} required />
+                </div>
+                <div class="field">
+                  <label for="lotw-req-addr">Street address</label>
+                  <input id="lotw-req-addr" type="text" class="input" bind:value={newReqAddress1} placeholder="123 Main St" />
+                </div>
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="field">
+                    <label for="lotw-req-city">City</label>
+                    <input id="lotw-req-city" type="text" class="input" bind:value={newReqCity} />
+                  </div>
+                  <div class="field">
+                    <label for="lotw-req-state">State</label>
+                    <input id="lotw-req-state" type="text" class="input" bind:value={newReqState} />
+                  </div>
+                  <div class="field">
+                    <label for="lotw-req-postal">Postal</label>
+                    <input id="lotw-req-postal" type="text" class="input mono" bind:value={newReqPostal} />
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div class="field">
+                    <label for="lotw-req-country">Country</label>
+                    <input id="lotw-req-country" type="text" class="input" bind:value={newReqCountry} />
+                  </div>
+                  <div class="field">
+                    <label for="lotw-req-start">QSO start date</label>
+                    <input id="lotw-req-start" type="date" class="input mono" bind:value={newReqQsoStart} />
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    disabled={savingSection === 'lotw-create'}
+                  >
+                    {savingSection === 'lotw-create' ? 'Submitting...' : 'Create & submit request'}
                   </button>
                 </div>
               </form>
@@ -3327,7 +3745,5 @@
           </div>
           </section>
         </div>
-      {/if}
-    </div>
   {/if}
 </div>

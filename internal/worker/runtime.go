@@ -30,13 +30,14 @@ const (
 // TaskFunc executes a single background job.
 type TaskFunc func(ctx context.Context, job queue.Job) error
 
-// Options configures worker identity and heartbeat cadence.
+// Options configures worker identity, heartbeat cadence, and optional error hooks.
 type Options struct {
 	InstanceID        string
 	Version           string
 	Hostname          string
 	HeartbeatInterval time.Duration
 	HeartbeatTTL      time.Duration
+	OnTaskError       func(ctx context.Context, taskType string, err error)
 }
 
 // Runtime bridges the backend-agnostic queue, lease store, and Hollywood actor
@@ -165,6 +166,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 		select {
 		case err := <-done:
+			if err != nil && r.opts.OnTaskError != nil {
+				r.opts.OnTaskError(jobCtx, job.TaskType, err)
+			}
 			return err
 		case <-jobCtx.Done():
 			return jobCtx.Err()

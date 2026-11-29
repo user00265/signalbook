@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -499,8 +500,9 @@ func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Reques
 func (s *server) handleListLoTWCerts(w http.ResponseWriter, r *http.Request) {
 	if s.deps.DB == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"certs":           demoLoTWCertSummaries(),
-			"renewal_warning": gabbi.RenewalWarning,
+			"certs":            demoLoTWCertSummaries(),
+			"pending_requests": []lotw.PendingRequestSummary{},
+			"renewal_warning":  gabbi.RenewalWarning,
 		})
 		return
 	}
@@ -523,10 +525,106 @@ func (s *server) handleListLoTWCerts(w http.ResponseWriter, r *http.Request) {
 	if certs == nil {
 		certs = make([]lotw.CertSummary, 0)
 	}
+	pending, err := s.deps.LoTW.ListPendingRequests(r.Context(), providerOwnerUser, userID)
+	if err != nil {
+		s.deps.Logger.WarnContext(r.Context(), "failed to list pending LoTW requests", "user_id", userID, "error", err)
+		pending = make([]lotw.PendingRequestSummary, 0)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"certs":           certs,
-		"renewal_warning": gabbi.RenewalWarning,
+		"certs":            certs,
+		"pending_requests": pending,
+		"renewal_warning":  gabbi.RenewalWarning,
+	})
+}
+
+func (s *server) handleCreateLoTWCertRequest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Callsign     string `json:"callsign"`
+		DXCC         int    `json:"dxcc"`
+		Name         string `json:"name"`
+		Email        string `json:"email"`
+		Address1     string `json:"address1"`
+		Address2     string `json:"address2"`
+		City         string `json:"city"`
+		State        string `json:"state"`
+		Postal       string `json:"postal"`
+		Country      string `json:"country"`
+		QSONotBefore string `json:"qso_not_before"`
+		QSONotAfter  string `json:"qso_not_after"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid certificate request payload")
+		return
+	}
+	callsign := strings.ToUpper(strings.TrimSpace(req.Callsign))
+	if callsign == "" || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Email) == "" || req.DXCC <= 0 {
+		writeError(w, http.StatusBadRequest, "callsign, DXCC entity number, name, and email are required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		demoID, _ := id.New()
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"pending": lotw.PendingRequestSummary{
+				ID:        demoID,
+				Callsign:  callsign,
+				DXCC:      req.DXCC,
+				CreatedAt: time.Now().UTC(),
+			},
+			"message": fmt.Sprintf("Certificate request for %s submitted in demo mode. Pair the signed .tq6 once received.", callsign),
+		})
+		return
+	}
+	if !s.requireLoTWService(w) {
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	input := lotw.NewCertRequestInput{
+		Callsign: callsign,
+		DXCC:     req.DXCC,
+		Name:     req.Name,
+		Email:    req.Email,
+		Address1: req.Address1,
+		Address2: req.Address2,
+		City:     req.City,
+		State:    req.State,
+		Postal:   req.Postal,
+		Country:  req.Country,
+	}
+	if strings.TrimSpace(req.QSONotBefore) != "" {
+		t, err := time.Parse("2006-01-02", strings.TrimSpace(req.QSONotBefore))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "qso_not_before must be YYYY-MM-DD")
+			return
+		}
+		input.QSONotBefore = t
+	}
+	if strings.TrimSpace(req.QSONotAfter) != "" {
+		t, err := time.Parse("2006-01-02", strings.TrimSpace(req.QSONotAfter))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "qso_not_after must be YYYY-MM-DD")
+			return
+		}
+		input.QSONotAfter = t
+	}
+
+	pending, err := s.deps.LoTW.CreateCertRequest(r.Context(), providerOwnerUser, userID, input)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to submit LoTW certificate request", "user_id", userID, "callsign", callsign, "error", err)
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"pending": pending,
+		"message": fmt.Sprintf("Submitted .tq5 certificate request for %s to ARRL LoTW. Upload the .tq6 response once received.", callsign),
 	})
 }
 

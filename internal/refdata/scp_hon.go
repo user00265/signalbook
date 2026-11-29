@@ -90,7 +90,13 @@ func (s *Service) SyncSCP(ctx context.Context) (string, error) {
 
 // SyncHamsOfNote fetches the Ham2K Hams of Note list and replaces hams_of_note in batches.
 func (s *Service) SyncHamsOfNote(ctx context.Context) (string, error) {
-	raw, err := s.fetchBytes(ctx, hamsOfNoteURL)
+	feedURL := hamsOfNoteURL
+	if s.cfg.Settings != nil {
+		if appCfg, err := s.cfg.Settings.Load(ctx); err == nil && strings.TrimSpace(appCfg.HamsOfNoteURL) != "" {
+			feedURL = strings.TrimSpace(appCfg.HamsOfNoteURL)
+		}
+	}
+	raw, err := s.fetchBytes(ctx, feedURL)
 	if err != nil {
 		return "", err
 	}

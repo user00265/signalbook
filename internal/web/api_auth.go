@@ -81,12 +81,17 @@ func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	appCfg, _ := s.settingsService().Load(r.Context())
+
 	if s.deps.DB == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"needs_setup":       false,
-			"demo_mode":         true,
-			"oidc_enabled":      oidcEnabled,
-			"oidc_display_name": oidcDisplayName,
+			"needs_setup":        false,
+			"demo_mode":          true,
+			"oidc_enabled":       oidcEnabled,
+			"oidc_display_name":  oidcDisplayName,
+			"local_auth_enabled": appCfg.LocalAuthEnabled,
+			"open_registration":  appCfg.OpenRegistration,
+			"default_palette":    appCfg.DefaultPalette,
 		})
 		return
 	}
@@ -99,9 +104,12 @@ func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"needs_setup":       count == 0,
-		"oidc_enabled":      oidcEnabled,
-		"oidc_display_name": oidcDisplayName,
+		"needs_setup":        count == 0,
+		"oidc_enabled":       oidcEnabled,
+		"oidc_display_name":  oidcDisplayName,
+		"local_auth_enabled": appCfg.LocalAuthEnabled,
+		"open_registration":  appCfg.OpenRegistration,
+		"default_palette":    appCfg.DefaultPalette,
 	})
 }
 
@@ -172,6 +180,12 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	appCfg, _ := s.settingsService().Load(r.Context())
+	if !appCfg.LocalAuthEnabled {
+		writeError(w, http.StatusForbidden, "local password login is disabled on this instance")
+		return
+	}
+
 	var user model.User
 	if err := s.deps.DB.WithContext(r.Context()).Where("username = ?", username).First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -183,8 +197,19 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.InvitePending {
+		writeError(w, http.StatusForbidden, "account invitation has not been accepted yet")
+		return
+	}
+
 	if user.Disabled {
 		writeError(w, http.StatusForbidden, "account is disabled")
+		return
+	}
+
+	now := time.Now().UTC()
+	if user.LockedUntil != nil && now.Before(*user.LockedUntil) {
+		writeError(w, http.StatusTooManyRequests, "account is temporarily locked due to failed login attempts")
 		return
 	}
 
@@ -195,8 +220,43 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		attempts := user.FailedLoginCount + 1
+		updates := map[string]any{
+			"failed_login_count": attempts,
+			"updated_at":         now,
+		}
+		var lockedUntil *time.Time
+		if appCfg.MaxLoginAttempts > 0 && attempts >= appCfg.MaxLoginAttempts {
+			until := now.Add(time.Duration(appCfg.LockoutMinutes) * time.Minute)
+			lockedUntil = &until
+			updates["locked_until"] = until
+		}
+		_ = s.deps.DB.WithContext(r.Context()).Model(&model.User{}).Where("id = ?", user.ID).Updates(updates).Error
+
+		clientIP := ClientIP(r.Context())
+		if clientIP == "" {
+			clientIP = r.RemoteAddr
+		}
+		if s.deps.Mailer != nil {
+			s.deps.Mailer.SendFailedLoginAlert(r.Context(), user, clientIP)
+			if lockedUntil != nil {
+				s.deps.Mailer.SendAdminLockoutAlert(r.Context(), user, attempts, *lockedUntil, clientIP)
+			}
+		}
+		if lockedUntil != nil {
+			writeError(w, http.StatusTooManyRequests, "account is temporarily locked due to failed login attempts")
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
+	}
+
+	if user.FailedLoginCount > 0 || user.LockedUntil != nil {
+		_ = s.deps.DB.WithContext(r.Context()).Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
+			"failed_login_count": 0,
+			"locked_until":       nil,
+			"updated_at":         now,
+		}).Error
 	}
 
 	if err := s.issueSession(w, r, user.ID); err != nil {
@@ -260,8 +320,121 @@ func (s *server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.deps.Mailer != nil {
+		s.deps.Mailer.SendWelcome(r.Context(), user)
+	}
+
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user": toUserProfile(user),
+	})
+}
+
+func (s *server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
+	appCfg, _ := s.settingsService().Load(r.Context())
+	if !appCfg.LocalAuthEnabled {
+		writeError(w, http.StatusForbidden, "password reset is unavailable when local authentication is disabled")
+		return
+	}
+
+	var req struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	ident := strings.TrimSpace(req.Identifier)
+	if ident == "" {
+		writeError(w, http.StatusBadRequest, "username or email is required")
+		return
+	}
+
+	// Always return 200 to avoid leaking whether an account exists.
+	okResp := map[string]any{
+		"status":  "ok",
+		"message": "If an account matches, a password reset link has been sent.",
+	}
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, okResp)
+		return
+	}
+
+	var user model.User
+	err := s.deps.DB.WithContext(r.Context()).Where("username = ?", ident).First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if bidx, bErr := s.computeEmailBlindIndex(r.Context(), ident); bErr == nil && bidx != "" {
+			err = s.deps.DB.WithContext(r.Context()).Where("email_blind_index = ?", bidx).First(&user).Error
+		}
+	}
+	if err == nil && !user.Disabled && !user.InvitePending {
+		if rawTok, tokErr := s.createUserToken(r.Context(), user.ID, model.TokenPurposePasswordReset, passwordResetTokenTTL); tokErr == nil && s.deps.Mailer != nil {
+			s.deps.Mailer.SendPasswordReset(r.Context(), user, rawTok)
+		}
+	}
+	writeJSON(w, http.StatusOK, okResp)
+}
+
+func (s *server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	appCfg, _ := s.settingsService().Load(r.Context())
+	if !appCfg.LocalAuthEnabled {
+		writeError(w, http.StatusForbidden, "password reset is unavailable when local authentication is disabled")
+		return
+	}
+	s.handleSetPasswordFromToken(w, r, model.TokenPurposePasswordReset)
+}
+
+func (s *server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
+	s.handleSetPasswordFromToken(w, r, model.TokenPurposeInvite)
+}
+
+func (s *server) handleSetPasswordFromToken(w http.ResponseWriter, r *http.Request, purpose string) {
+	var req struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if len(req.Password) < 8 {
+		writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
+		return
+	}
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "message": "Password updated in demo mode."})
+		return
+	}
+
+	tok, err := s.consumeUserToken(r.Context(), req.Token, purpose)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"password_hash":      hash,
+		"failed_login_count": 0,
+		"locked_until":       nil,
+		"updated_at":         now,
+	}
+	if purpose == model.TokenPurposeInvite {
+		updates["invite_pending"] = false
+		updates["disabled"] = false
+	}
+	if err := s.deps.DB.WithContext(r.Context()).Model(&model.User{}).
+		Where("id = ?", tok.UserID).
+		Updates(updates).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update password")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"message": "Password updated. You can sign in now.",
 	})
 }
 

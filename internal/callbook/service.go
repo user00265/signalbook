@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -62,27 +65,36 @@ type sessionKey struct {
 	username string
 }
 
+type cachedResult struct {
+	result    Result
+	expiresAt time.Time
+}
+
 // Service performs callsign lookups across configured user callbook accounts
 // and falls back to the keyless Callook.info API.
 type Service struct {
 	db         *gorm.DB
 	httpClient *http.Client
+	settings   *settings.Service
 	logger     *slog.Logger
 
 	mu       sync.RWMutex
 	sessions map[sessionKey]string
+	cache    map[string]cachedResult
 }
 
 // NewService constructs a callbook Service using the shared injected *http.Client.
-func NewService(db *gorm.DB, httpClient *http.Client, logger *slog.Logger) *Service {
+func NewService(db *gorm.DB, httpClient *http.Client, settingsSvc *settings.Service, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Service{
 		db:         db,
 		httpClient: httpClient,
+		settings:   settingsSvc,
 		logger:     logger,
 		sessions:   make(map[sessionKey]string),
+		cache:      make(map[string]cachedResult),
 	}
 }
 
@@ -103,6 +115,36 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		return Result{}, ErrNotFound
 	}
 
+	ttlSec := 0
+	order := []string{"qrz", "hamqth", "qrzru", "callook"}
+	if s.settings != nil {
+		if appCfg, err := s.settings.Load(ctx); err == nil {
+			ttlSec = appCfg.CallbookCacheTTLSec
+			if len(appCfg.CallbookOrder) > 0 {
+				order = appCfg.CallbookOrder
+			}
+		}
+	}
+	if s.db != nil && userID != "" {
+		var u model.User
+		if err := s.db.WithContext(ctx).Select("preferences_json").Where("id = ?", userID).First(&u).Error; err == nil {
+			prefs := model.ParseUserPreferences(u.PreferencesJSON)
+			if len(prefs.CallbookOrder) > 0 {
+				order = prefs.CallbookOrder
+			}
+		}
+	}
+
+	cacheKey := userID + ":" + call
+	if ttlSec > 0 {
+		s.mu.RLock()
+		entry, ok := s.cache[cacheKey]
+		s.mu.RUnlock()
+		if ok && time.Now().Before(entry.expiresAt) {
+			return entry.result, nil
+		}
+	}
+
 	accounts, err := s.loadUserAccounts(ctx, userID)
 	if err != nil {
 		return Result{}, err
@@ -118,44 +160,58 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		}
 	}
 
-	for _, provider := range providerPriority {
-		acct, ok := byProvider[provider]
-		if !ok {
-			continue
+	storeCache := func(r Result) Result {
+		if ttlSec > 0 {
+			s.mu.Lock()
+			s.cache[cacheKey] = cachedResult{
+				result:    r,
+				expiresAt: time.Now().Add(time.Duration(ttlSec) * time.Second),
+			}
+			s.mu.Unlock()
 		}
-
-		res, err := s.lookupProvider(ctx, acct, call)
-		if err == nil {
-			return res, nil
-		}
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
-		}
-		s.logger.WarnContext(ctx, "callbook provider lookup failed",
-			"provider", provider,
-			"callsign", call,
-			"error", err,
-		)
+		return r
 	}
 
-	res, err := s.lookupCallook(ctx, call)
-	if err == nil {
-		return res, nil
-	}
-	if errors.Is(err, ErrNotFound) {
-		return Result{}, ErrNotFound
-	}
-	if ctx.Err() != nil {
-		return Result{}, ctx.Err()
+	for _, name := range order {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "callook":
+			res, err := s.lookupCallook(ctx, call)
+			if err == nil {
+				return storeCache(res), nil
+			}
+			if !errors.Is(err, ErrNotFound) && ctx.Err() == nil {
+				s.logger.WarnContext(ctx, "callook fallback lookup failed", "callsign", call, "error", err)
+			}
+		case "qrz", "qrz_xml", "hamqth", "qrzru", "qrzru_xml":
+			provKey := providerQRZCom
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "hamqth":
+				provKey = providerHamQTH
+			case "qrzru", "qrzru_xml":
+				provKey = providerQRZRu
+			}
+			acct, ok := byProvider[provKey]
+			if !ok {
+				continue
+			}
+			res, err := s.lookupProvider(ctx, acct, call)
+			if err == nil {
+				return storeCache(res), nil
+			}
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			s.logger.WarnContext(ctx, "callbook provider lookup failed",
+				"provider", provKey,
+				"callsign", call,
+				"error", err,
+			)
+		}
 	}
 
-	s.logger.WarnContext(ctx, "callook fallback lookup failed",
-		"callsign", call,
-		"error", err,
-	)
 	return Result{}, ErrNotFound
 }
 

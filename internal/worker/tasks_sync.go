@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 
+	"gorm.io/gorm"
+
+	"github.com/user00265/signalbook/internal/mailer"
 	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/syncer"
 )
 
@@ -31,12 +35,27 @@ type EQSLImagePayload struct {
 
 // RegisterSyncTasks registers the external logbook upload, confirmation download,
 // and eQSL card image fetch handlers on rt.
-func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, logger *slog.Logger) {
+func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mailer.Service, logger *slog.Logger) {
 	if rt == nil || svc == nil {
 		return
 	}
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	notifyCredFailure := func(ctx context.Context, logbookID, provider string, syncErr error) {
+		if mail == nil || db == nil || syncErr == nil || !looksLikeCredentialError(syncErr) {
+			return
+		}
+		var lb model.Logbook
+		if err := db.WithContext(ctx).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+			return
+		}
+		var user model.User
+		if err := db.WithContext(ctx).Where("id = ?", lb.CreatedBy).First(&user).Error; err != nil {
+			return
+		}
+		mail.SendCredentialErrorAlert(ctx, user, provider, syncErr.Error())
 	}
 
 	rt.Register(TaskSyncUpload, func(ctx context.Context, job queue.Job) error {
@@ -47,6 +66,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, logger *slog.Logger) {
 
 		report, err := svc.Upload(ctx, payload.LogbookID, payload.Provider)
 		if err != nil {
+			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
 			return fmt.Errorf("worker: sync upload for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
 		}
 
@@ -71,6 +91,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, logger *slog.Logger) {
 
 		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider)
 		if err != nil {
+			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
 			return fmt.Errorf("worker: sync download for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
 		}
 
