@@ -54,5 +54,5 @@ dev:
 
 # Build frontend assets
 web:
-    tailwindcss -i web/src/tailwind.in.css -o web/src/styles/tailwind.css --minify
+    pnpm --dir web exec tailwindcss -i src/tailwind.in.css -o src/styles/tailwind.css --minify
     pnpm --dir web build
