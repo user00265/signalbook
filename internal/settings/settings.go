@@ -217,7 +217,7 @@ func (s *Service) Load(ctx context.Context) (AppSettings, error) {
 
 	var secretCount int64
 	if err := s.db.WithContext(ctx).Model(&model.InstanceSecret{}).
-		Where("`key` = ?", secretKeySMTPPassword).
+		Where(clause.Eq{Column: "key", Value: secretKeySMTPPassword}).
 		Count(&secretCount).Error; err == nil {
 		cfg.SMTPPasswordSet = secretCount > 0
 	}

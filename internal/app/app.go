@@ -132,6 +132,25 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		}
 	}()
 
+	switch opts.Role {
+	case "frontend", "serve":
+		migProvider, err := migrate.NewProvider(gormDB, cfg.Database.Driver)
+		if err != nil {
+			return nil, fmt.Errorf("app: create migration provider: %w", err)
+		}
+		results, err := migProvider.Up(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("app: run startup migrations: %w", err)
+		}
+		if len(results) > 0 {
+			logger.InfoContext(ctx, "applied startup database migrations", "count", len(results))
+		}
+	case "worker":
+		if err := waitForSchemaReady(ctx, gormDB, cfg.Database.Driver, logger); err != nil {
+			return nil, err
+		}
+	}
+
 	if cfg.Encryption.Enabled && opts.RequireEncryption {
 		provider, err := newKEKProvider(cfg.Encryption)
 		if err != nil {
@@ -465,6 +484,42 @@ func (a *App) RunServe(ctx context.Context) error {
 	hbWG.Wait()
 
 	return serveErr
+}
+
+const (
+	schemaWaitTimeout  = 60 * time.Second
+	schemaPollInterval = time.Second
+)
+
+// waitForSchemaReady waits for the frontend/serve role to complete database
+// migrations on a fresh install without modifying the database from the worker.
+func waitForSchemaReady(ctx context.Context, gormDB *gorm.DB, driver string, logger *slog.Logger) error {
+	deadline := time.Now().Add(schemaWaitTimeout)
+	logged := false
+	for {
+		if gormDB.Migrator().HasTable("keyring") {
+			migProvider, err := migrate.NewProvider(gormDB, driver)
+			if err != nil {
+				return fmt.Errorf("app: create migration provider: %w", err)
+			}
+			pending, err := migProvider.HasPending(ctx)
+			if err == nil && !pending {
+				return nil
+			}
+		}
+		if !logged {
+			logger.InfoContext(ctx, "waiting for frontend to finish database migrations")
+			logged = true
+		}
+		if time.Now().After(deadline) {
+			return errors.New("app: timed out waiting for database migrations to complete; ensure the serve role is running or run 'signalbook migrate up'")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(schemaPollInterval):
+		}
+	}
 }
 
 // RunMigrate executes a schema migration command (up, down, clear, status).

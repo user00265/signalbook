@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 	"gorm.io/gorm"
 )
 
@@ -16,12 +17,25 @@ func NewProvider(gormDB *gorm.DB, driver string) (*goose.Provider, error) {
 		return nil, errors.New("migrate: gormDB is required")
 	}
 
-	var dialect goose.Dialect
+	var (
+		dialect goose.Dialect
+		lockOpt goose.ProviderOption
+	)
 	switch strings.ToLower(strings.TrimSpace(driver)) {
 	case "postgres":
 		dialect = goose.DialectPostgres
+		locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(2, 30))
+		if err != nil {
+			return nil, fmt.Errorf("migrate: create postgres session locker: %w", err)
+		}
+		lockOpt = goose.WithSessionLocker(locker)
 	case "mysql", "mariadb":
 		dialect = goose.DialectMySQL
+		locker, err := lock.NewMySQLTableLocker()
+		if err != nil {
+			return nil, fmt.Errorf("migrate: create mysql table locker: %w", err)
+		}
+		lockOpt = goose.WithLocker(locker)
 	default:
 		return nil, fmt.Errorf("migrate: unsupported driver %q", driver)
 	}
@@ -42,7 +56,7 @@ func NewProvider(gormDB *gorm.DB, driver string) (*goose.Provider, error) {
 		v0008OQRSMigration(gormDB),
 	}
 
-	provider, err := goose.NewProvider(dialect, sqlDB, nil, goose.WithGoMigrations(migrations...))
+	provider, err := goose.NewProvider(dialect, sqlDB, nil, goose.WithGoMigrations(migrations...), lockOpt)
 	if err != nil {
 		return nil, fmt.Errorf("migrate: create goose provider: %w", err)
 	}
