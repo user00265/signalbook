@@ -34,6 +34,12 @@ type addCallsignRequest struct {
 	EndDate   *time.Time `json:"end_date"`
 }
 
+type onboardingRequest struct {
+	Callsign    string `json:"callsign"`
+	LogbookName string `json:"logbook_name"`
+	Gridsquare  string `json:"gridsquare"`
+}
+
 type createAPIKeyRequest struct {
 	Name      string     `json:"name"`
 	Scopes    string     `json:"scopes"`
@@ -587,6 +593,142 @@ func (s *server) handleAddCallsign(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, status, map[string]any{
 		"callsigns": callsigns,
+	})
+}
+
+func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req onboardingRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	if callsign == "" || !radio.IsValidCallsign(callsign) {
+		writeError(w, http.StatusBadRequest, "enter a valid amateur radio callsign")
+		return
+	}
+
+	grid := strings.ToUpper(strings.TrimSpace(req.Gridsquare))
+	if grid != "" {
+		if _, _, ok := radio.GridToLatLon(grid); !ok {
+			writeError(w, http.StatusBadRequest, "gridsquare must be a valid 4- or 6-character Maidenhead locator")
+			return
+		}
+	}
+
+	logbookName := strings.TrimSpace(req.LogbookName)
+	if logbookName == "" {
+		logbookName = defaultLogbookName
+	}
+
+	var logbookID string
+	now := time.Now().UTC()
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return err
+		}
+
+		user.ActiveCallsign = callsign
+		user.UpdatedAt = now
+		if err := tx.Save(&user).Error; err != nil {
+			return err
+		}
+
+		if err := activateUserCallsignTx(tx, user.ID, callsign, nil, nil); err != nil {
+			return err
+		}
+
+		var memberCount int64
+		if err := tx.Model(&model.LogbookMember{}).Where("user_id = ?", user.ID).Count(&memberCount).Error; err != nil {
+			return err
+		}
+		if memberCount == 0 {
+			lbID, err := id.New()
+			if err != nil {
+				return err
+			}
+			memberID, err := id.New()
+			if err != nil {
+				return err
+			}
+			locID, err := id.New()
+			if err != nil {
+				return err
+			}
+
+			lb := model.Logbook{
+				ID:                  lbID,
+				Name:                logbookName,
+				Callsign:            callsign,
+				IsClub:              false,
+				OQRSNotifyEmail:     true,
+				OQRSAllowBureau:     true,
+				OQRSAllowDirect:     true,
+				OQRSAllowElectronic: false,
+				OQRSAutoMatch:       true,
+				OQRSAutoMatchDirect: true,
+				CreatedBy:           user.ID,
+				CreatedAt:           now,
+				UpdatedAt:           now,
+			}
+			if err := tx.Select("*").Create(&lb).Error; err != nil {
+				return err
+			}
+
+			member := model.LogbookMember{
+				ID:        memberID,
+				LogbookID: lb.ID,
+				UserID:    user.ID,
+				Role:      authz.RoleOfficer,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			if err := tx.Create(&member).Error; err != nil {
+				return err
+			}
+
+			loc := model.StationLocation{
+				ID:              locID,
+				LogbookID:       lb.ID,
+				Name:            "Home QTH",
+				StationCallsign: callsign,
+				Gridsquare:      grid,
+				IsDefault:       true,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			if err := tx.Create(&loc).Error; err != nil {
+				return err
+			}
+			logbookID = lb.ID
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to complete operator callsign onboarding", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to save callsign")
+		return
+	}
+
+	s.deps.Logger.InfoContext(r.Context(), "completed operator callsign onboarding", "user_id", userID, "callsign", callsign)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_callsign": callsign,
+		"logbook_id":      logbookID,
 	})
 }
 

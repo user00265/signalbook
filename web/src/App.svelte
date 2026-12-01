@@ -168,6 +168,24 @@
   let setupPassword = $state('');
   let setupConfirmPassword = $state('');
 
+  // Callsign onboarding modal state (OIDC users provisioned without a callsign)
+  let onboardingCallsign = $state('');
+  let onboardingLogbookName = $state('General');
+  let onboardingGrid = $state('');
+  let onboardingSubmitting = $state(false);
+  let onboardingError = $state('');
+  let onboardingCallsignInputEl = $state(null);
+
+  let needsCallsignOnboarding = $derived(
+    authStatus === 'authenticated' && !isDemoMode && Boolean(currentUser) && !currentUser.active_callsign
+  );
+
+  $effect(() => {
+    if (needsCallsignOnboarding && onboardingCallsignInputEl) {
+      onboardingCallsignInputEl.focus();
+    }
+  });
+
   let authTabs = $derived.by(() => {
     if (openRegistration) {
       return [
@@ -715,9 +733,49 @@
     }
   }
 
+  async function handleOnboardingSubmit(event) {
+    event.preventDefault();
+    onboardingError = '';
+
+    const callsign = onboardingCallsign.trim().toUpperCase();
+    const logbookName = onboardingLogbookName.trim() || 'General';
+    const gridsquare = onboardingGrid.trim().toUpperCase();
+
+    if (!callsign) {
+      onboardingError = 'Enter your active amateur radio callsign to continue.';
+      return;
+    }
+
+    onboardingCallsign = callsign;
+    onboardingGrid = gridsquare;
+    onboardingSubmitting = true;
+    try {
+      await api.post('/me/onboarding', {
+        callsign,
+        logbook_name: logbookName,
+        gridsquare
+      });
+      onboardingCallsign = '';
+      onboardingLogbookName = 'General';
+      onboardingGrid = '';
+      await bootstrapSession();
+    } catch (err) {
+      onboardingError =
+        err instanceof Error
+          ? err.message
+          : 'Could not save your callsign. Check the fields and try again.';
+    } finally {
+      onboardingSubmitting = false;
+    }
+  }
+
   async function handleSignOut() {
     openMenu = '';
     mobileNavOpen = false;
+    onboardingCallsign = '';
+    onboardingLogbookName = 'General';
+    onboardingGrid = '';
+    onboardingError = '';
     try {
       await api.post('/auth/logout');
     } catch {
@@ -1893,5 +1951,107 @@
         />
       {/if}
     </main>
+
+    {#if needsCallsignOnboarding}
+      <div
+        class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay-backdrop)]"
+        role="presentation"
+      >
+        <div
+          class="card w-full max-w-md shadow-[var(--shadow-lg)]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="onboarding-title"
+          aria-describedby="onboarding-desc"
+        >
+          <div class="card-header">
+            <div class="flex flex-col gap-1">
+              <div class="flex items-center gap-2">
+                <img src="/favicon.svg" alt="" class="w-6 h-6 rounded shrink-0" aria-hidden="true" />
+                <h2 id="onboarding-title" class="card-title">Set your callsign</h2>
+              </div>
+              <p id="onboarding-desc" class="card-subtitle">
+                Your username ({currentUser?.username}) is separate from your amateur radio callsign.
+                Enter your active callsign to create your first logbook and station location.
+              </p>
+            </div>
+          </div>
+
+          <form onsubmit={handleOnboardingSubmit} novalidate>
+            <div class="card-body form-grid">
+              {#if onboardingError}
+                <div class="alert alert-error" role="alert">
+                  <p>{onboardingError}</p>
+                </div>
+              {/if}
+
+              <div class="field">
+                <label for="onboarding-callsign">Active callsign</label>
+                <input
+                  bind:this={onboardingCallsignInputEl}
+                  id="onboarding-callsign"
+                  name="callsign"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="W1AW"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                  bind:value={onboardingCallsign}
+                  required
+                />
+              </div>
+
+              <div class="form-row">
+                <div class="field">
+                  <label for="onboarding-logbook">Default logbook name</label>
+                  <input
+                    id="onboarding-logbook"
+                    name="logbook_name"
+                    type="text"
+                    class="input"
+                    placeholder="General"
+                    bind:value={onboardingLogbookName}
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="onboarding-grid">Grid square (optional)</label>
+                  <input
+                    id="onboarding-grid"
+                    name="gridsquare"
+                    type="text"
+                    class="input mono uppercase"
+                    placeholder="EN34"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                    bind:value={onboardingGrid}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div class="card-footer flex items-center justify-between gap-3">
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={handleSignOut}
+                disabled={onboardingSubmitting}
+              >
+                Sign out
+              </button>
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={onboardingSubmitting}
+              >
+                {onboardingSubmitting ? 'Saving...' : 'Save callsign and continue'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    {/if}
   {/if}
 </div>

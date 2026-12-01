@@ -70,7 +70,10 @@
   let prefEmailContestReminders = $state(false);
   let prefWatchedContests = $state([]);
 
-  // Per-logbook OQRS state
+  // Per-logbook edit & OQRS state
+  let editLogbookName = $state('');
+  let editLogbookCallsign = $state('');
+  let editLogbookDescription = $state('');
   let oqrsEnabled = $state(false);
   let oqrsNotifyEmail = $state(true);
   let oqrsNote = $state('');
@@ -106,6 +109,9 @@
   $effect(() => {
     const lb = selectedMembersLogbook;
     if (!lb) return;
+    editLogbookName = lb.name || '';
+    editLogbookCallsign = lb.callsign || lb.station_callsign || '';
+    editLogbookDescription = lb.description || '';
     oqrsEnabled = Boolean(lb.oqrs_enabled);
     oqrsNotifyEmail = lb.oqrs_notify_email !== false;
     oqrsNote = lb.oqrs_note || '';
@@ -166,6 +172,36 @@
       }, 2500);
     } catch {
       sectionError = `Could not copy to clipboard. Share ${fullUrl} manually.`;
+    }
+  }
+
+  async function handleUpdateLogbookDetails(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lb = selectedMembersLogbook;
+    if (!lb?.id) return;
+    const name = editLogbookName.trim();
+    const call = editLogbookCallsign.trim().toUpperCase();
+    if (!name || !call) {
+      sectionError = 'Enter both a logbook name and a station callsign.';
+      return;
+    }
+
+    editLogbookCallsign = call;
+    savingSection = 'logbook-edit';
+    try {
+      await api.put(`/logbooks/${encodeURIComponent(lb.id)}`, {
+        name,
+        callsign: call,
+        is_club: lb.kind === 'club' || Boolean(lb.is_club),
+        description: editLogbookDescription.trim()
+      });
+      sectionMessage = `Updated logbook "${name}" (${call}).`;
+      await refreshParent();
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not update logbook details.';
+    } finally {
+      savingSection = '';
     }
   }
 
@@ -2321,6 +2357,81 @@
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
             <div class="flex flex-col gap-4">
+              {#if selectedMembersLogbook}
+                <!-- Edit Selected Logbook Details -->
+                <form
+                  class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                  onsubmit={handleUpdateLogbookDetails}
+                  novalidate
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 class="text-sm font-semibold text-ink">
+                        Logbook details: {selectedMembersLogbook.name}
+                      </h3>
+                      <p class="text-xs text-muted mt-0.5">
+                        Update the name, station callsign, or description for this logbook.
+                      </p>
+                    </div>
+                    <span class="callsign text-xs">
+                      {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
+                    </span>
+                  </div>
+
+                  {#if canManageSelectedMembers}
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div class="field">
+                        <label for="edit-lb-name">Logbook name</label>
+                        <input
+                          id="edit-lb-name"
+                          type="text"
+                          class="input"
+                          bind:value={editLogbookName}
+                          required
+                        />
+                      </div>
+
+                      <div class="field">
+                        <label for="edit-lb-call">Station callsign</label>
+                        <input
+                          id="edit-lb-call"
+                          type="text"
+                          class="input mono uppercase"
+                          bind:value={editLogbookCallsign}
+                          placeholder="W1AW"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div class="field">
+                      <label for="edit-lb-desc">Description (optional)</label>
+                      <input
+                        id="edit-lb-desc"
+                        type="text"
+                        class="input"
+                        bind:value={editLogbookDescription}
+                        placeholder="Primary HF and VHF log"
+                      />
+                    </div>
+
+                    <div class="flex justify-end">
+                      <button
+                        type="submit"
+                        class="btn btn-primary btn-sm"
+                        disabled={savingSection === 'logbook-edit'}
+                      >
+                        {savingSection === 'logbook-edit' ? 'Saving...' : 'Save logbook details'}
+                      </button>
+                    </div>
+                  {:else}
+                    <p class="text-xs text-muted">
+                      Only logbook officers can edit logbook details.
+                    </p>
+                  {/if}
+                </form>
+              {/if}
+
               {#if selectedMembersLogbook && (selectedMembersLogbook.kind === 'club' || selectedMembersLogbook.is_club)}
                 <!-- Club Member / Role Manager (club logbooks only) -->
                 <div class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3">

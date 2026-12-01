@@ -432,11 +432,6 @@ func (s *server) provisionOIDCUserTx(
 		username = fmt.Sprintf("%s_%s", baseUsername, suffix[len(suffix)-6:])
 	}
 
-	callsign := radio.ParseCallsign(username).Normalized
-	if callsign == "" {
-		callsign = "N0CALL"
-	}
-
 	email := strings.TrimSpace(tok.Email)
 	if email == "" {
 		email = username + "@oidc.local"
@@ -445,22 +440,6 @@ func (s *server) provisionOIDCUserTx(
 	userID, err := id.New()
 	if err != nil {
 		return model.User{}, fmt.Errorf("generate user id: %w", err)
-	}
-	callsignID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate callsign id: %w", err)
-	}
-	logbookID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate logbook id: %w", err)
-	}
-	memberID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate member id: %w", err)
-	}
-	locationID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate location id: %w", err)
 	}
 	identID, err := id.New()
 	if err != nil {
@@ -473,7 +452,7 @@ func (s *server) provisionOIDCUserTx(
 		Email:           email,
 		EmailBlindIndex: emailBlindIndex,
 		PasswordHash:    "",
-		ActiveCallsign:  callsign,
+		ActiveCallsign:  "",
 		Timezone:        "UTC",
 		IsAdmin:         isAdmin,
 		Disabled:        false,
@@ -482,55 +461,6 @@ func (s *server) provisionOIDCUserTx(
 	}
 	if err := tx.Create(&user).Error; err != nil {
 		return model.User{}, fmt.Errorf("create provisioned oidc user: %w", err)
-	}
-
-	uc := model.UserCallsign{
-		ID:        callsignID,
-		UserID:    user.ID,
-		Callsign:  callsign,
-		IsActive:  true,
-		CreatedAt: now,
-	}
-	if err := tx.Create(&uc).Error; err != nil {
-		return model.User{}, fmt.Errorf("create provisioned callsign: %w", err)
-	}
-
-	lb := model.Logbook{
-		ID:        logbookID,
-		Name:      defaultLogbookName,
-		Callsign:  callsign,
-		IsClub:    false,
-		CreatedBy: user.ID,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := tx.Create(&lb).Error; err != nil {
-		return model.User{}, fmt.Errorf("create provisioned logbook: %w", err)
-	}
-
-	member := model.LogbookMember{
-		ID:        memberID,
-		LogbookID: lb.ID,
-		UserID:    user.ID,
-		Role:      authz.RoleOfficer,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := tx.Create(&member).Error; err != nil {
-		return model.User{}, fmt.Errorf("create provisioned logbook member: %w", err)
-	}
-
-	loc := model.StationLocation{
-		ID:              locationID,
-		LogbookID:       lb.ID,
-		Name:            defaultLocationName,
-		StationCallsign: callsign,
-		IsDefault:       true,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
-	if err := tx.Create(&loc).Error; err != nil {
-		return model.User{}, fmt.Errorf("create provisioned station location: %w", err)
 	}
 
 	ident := model.OIDCIdentity{
