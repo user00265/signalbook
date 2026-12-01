@@ -99,22 +99,24 @@ type memberResponse struct {
 }
 
 type locationRequest struct {
-	Name            string `json:"name"`
-	StationCallsign string `json:"station_callsign"`
-	Gridsquare      string `json:"gridsquare"`
-	DXCC            int    `json:"dxcc"`
-	CQZone          int    `json:"cq_zone"`
-	ITUZone         int    `json:"itu_zone"`
-	State           string `json:"state"`
-	County          string `json:"county"`
-	IOTA            string `json:"iota"`
-	SOTARef         string `json:"sota_ref"`
-	POTARef         string `json:"pota_ref"`
-	WWFFRef         string `json:"wwff_ref"`
-	SIG             string `json:"sig"`
-	SIGInfo         string `json:"sig_info"`
-	PowerWatts      int    `json:"power_watts"`
-	IsDefault       bool   `json:"is_default"`
+	Name             string  `json:"name"`
+	StationCallsign  string  `json:"station_callsign"`
+	Gridsquare       string  `json:"gridsquare"`
+	DXCC             int     `json:"dxcc"`
+	CQZone           int     `json:"cq_zone"`
+	ITUZone          int     `json:"itu_zone"`
+	State            string  `json:"state"`
+	County           string  `json:"county"`
+	IOTA             string  `json:"iota"`
+	SOTARef          string  `json:"sota_ref"`
+	POTARef          string  `json:"pota_ref"`
+	WWFFRef          string  `json:"wwff_ref"`
+	SIG              string  `json:"sig"`
+	SIGInfo          string  `json:"sig_info"`
+	PowerWatts       int     `json:"power_watts"`
+	DefaultRadioID   *string `json:"default_radio_id"`
+	DefaultAntennaID *string `json:"default_antenna_id"`
+	IsDefault        bool    `json:"is_default"`
 }
 
 var (
@@ -1469,7 +1471,8 @@ func (s *server) handleListLocations(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
-	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations); !ok {
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations)
+	if !ok {
 		return
 	}
 
@@ -1485,15 +1488,35 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stationCall := radio.ParseCallsign(req.StationCallsign).Normalized
-	if stationCall == "" {
-		var lb model.Logbook
-		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
-			s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for default station callsign", "logbook_id", logbookID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to create station location")
+	var lb model.Logbook
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "logbook not found")
 			return
 		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for station location creation", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create station location")
+		return
+	}
+
+	stationCall := radio.ParseCallsign(req.StationCallsign).Normalized
+	if stationCall == "" {
 		stationCall = lb.Callsign
+	}
+
+	defaultRadioID := normalizeOptionalID(req.DefaultRadioID)
+	defaultAntennaID := normalizeOptionalID(req.DefaultAntennaID)
+	if defaultRadioID != nil || defaultAntennaID != nil {
+		validationErr, err := s.validateLocationEquipmentDefaults(r.Context(), lb, userID, defaultRadioID, defaultAntennaID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate station location equipment defaults", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate equipment defaults")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
 	}
 
 	locID, err := id.New()
@@ -1505,26 +1528,28 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	loc := model.StationLocation{
-		ID:              locID,
-		LogbookID:       logbookID,
-		Name:            name,
-		StationCallsign: stationCall,
-		Gridsquare:      strings.TrimSpace(req.Gridsquare),
-		DXCC:            req.DXCC,
-		CQZone:          req.CQZone,
-		ITUZone:         req.ITUZone,
-		State:           strings.TrimSpace(req.State),
-		County:          strings.TrimSpace(req.County),
-		IOTA:            strings.TrimSpace(req.IOTA),
-		SOTARef:         strings.TrimSpace(req.SOTARef),
-		POTARef:         strings.TrimSpace(req.POTARef),
-		WWFFRef:         strings.TrimSpace(req.WWFFRef),
-		SIG:             strings.TrimSpace(req.SIG),
-		SIGInfo:         strings.TrimSpace(req.SIGInfo),
-		PowerWatts:      req.PowerWatts,
-		IsDefault:       req.IsDefault,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:               locID,
+		LogbookID:        logbookID,
+		Name:             name,
+		StationCallsign:  stationCall,
+		Gridsquare:       strings.TrimSpace(req.Gridsquare),
+		DXCC:             req.DXCC,
+		CQZone:           req.CQZone,
+		ITUZone:          req.ITUZone,
+		State:            strings.TrimSpace(req.State),
+		County:           strings.TrimSpace(req.County),
+		IOTA:             strings.TrimSpace(req.IOTA),
+		SOTARef:          strings.TrimSpace(req.SOTARef),
+		POTARef:          strings.TrimSpace(req.POTARef),
+		WWFFRef:          strings.TrimSpace(req.WWFFRef),
+		SIG:              strings.TrimSpace(req.SIG),
+		SIGInfo:          strings.TrimSpace(req.SIGInfo),
+		PowerWatts:       req.PowerWatts,
+		DefaultRadioID:   defaultRadioID,
+		DefaultAntennaID: defaultAntennaID,
+		IsDefault:        req.IsDefault,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -1550,7 +1575,8 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
-	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations); !ok {
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLocations)
+	if !ok {
 		return
 	}
 
@@ -1566,6 +1592,17 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var lb model.Logbook
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "logbook not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for station location update", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load logbook")
+		return
+	}
+
 	var loc model.StationLocation
 	if err := s.deps.DB.WithContext(r.Context()).
 		Where("id = ? AND logbook_id = ?", locID, logbookID).
@@ -1577,6 +1614,21 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to load station location", "logbook_id", logbookID, "location_id", locID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load station location")
 		return
+	}
+
+	defaultRadioID := normalizeOptionalID(req.DefaultRadioID)
+	defaultAntennaID := normalizeOptionalID(req.DefaultAntennaID)
+	if defaultRadioID != nil || defaultAntennaID != nil {
+		validationErr, err := s.validateLocationEquipmentDefaults(r.Context(), lb, userID, defaultRadioID, defaultAntennaID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate station location equipment defaults", "logbook_id", logbookID, "location_id", locID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate equipment defaults")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
 	}
 
 	if name := strings.TrimSpace(req.Name); name != "" {
@@ -1598,6 +1650,8 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	loc.SIG = strings.TrimSpace(req.SIG)
 	loc.SIGInfo = strings.TrimSpace(req.SIGInfo)
 	loc.PowerWatts = req.PowerWatts
+	loc.DefaultRadioID = defaultRadioID
+	loc.DefaultAntennaID = defaultAntennaID
 	loc.IsDefault = req.IsDefault
 	loc.UpdatedAt = time.Now().UTC()
 

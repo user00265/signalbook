@@ -195,6 +195,16 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Post("/api-keys", s.handleCreateAPIKey)
 			authed.Delete("/api-keys/{id}", s.handleDeleteAPIKey)
 
+			authed.Get("/radios", s.handleListRadios)
+			authed.Post("/radios", s.handleCreateRadio)
+			authed.Put("/radios/{id}", s.handleUpdateRadio)
+			authed.Delete("/radios/{id}", s.handleDeleteRadio)
+
+			authed.Get("/antennas", s.handleListAntennas)
+			authed.Post("/antennas", s.handleCreateAntenna)
+			authed.Put("/antennas/{id}", s.handleUpdateAntenna)
+			authed.Delete("/antennas/{id}", s.handleDeleteAntenna)
+
 			authed.Get("/logbooks", s.handleListLogbooks)
 			authed.Post("/logbooks", s.handleCreateLogbook)
 			authed.Put("/logbooks/{id}", s.handleUpdateLogbook)

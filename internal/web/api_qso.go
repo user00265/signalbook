@@ -112,6 +112,11 @@ func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type qsoRequest struct {
+	model.QSO
+	ExplicitEquipment bool `json:"explicit_equipment"`
+}
+
 func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if s.deps.DB == nil {
@@ -126,11 +131,14 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input model.QSO
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	var req qsoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid QSO payload")
 		return
 	}
+	input := req.QSO
+	input.RadioID = normalizeOptionalID(input.RadioID)
+	input.AntennaID = normalizeOptionalID(input.AntennaID)
 
 	if s.deps.Settings != nil {
 		modes, err := s.deps.Settings.ListModes(r.Context())
@@ -141,6 +149,29 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 		}
 		if isModeDisabled(modes, input.Mode, input.Submode) {
 			writeError(w, http.StatusBadRequest, "mode is disabled by the instance administrator")
+			return
+		}
+	}
+
+	if input.RadioID != nil || input.AntennaID != nil {
+		var lb model.Logbook
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeError(w, http.StatusNotFound, "logbook not found")
+				return
+			}
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for QSO equipment validation", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate QSO equipment")
+			return
+		}
+		validationErr, err := s.validateEquipmentVisibleForQSO(r.Context(), lb, userID, input.RadioID, input.AntennaID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate QSO equipment", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate QSO equipment")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
 			return
 		}
 	}
@@ -167,7 +198,9 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 		input.StationLocationID = locID
 	}
 
-	saved, action, err := s.deps.QSOs.Upsert(r.Context(), &input)
+	saved, action, err := s.deps.QSOs.Upsert(r.Context(), &input, qso.UpsertOptions{
+		SkipLocationEquipmentDefaults: req.ExplicitEquipment,
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, qso.ErrInvalidInput), errors.Is(err, qso.ErrStationLocationNotFound):
@@ -255,19 +288,20 @@ func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	existing, err := s.deps.QSOs.Get(r.Context(), logbookID, qsoID)
+	if err != nil {
+		if errors.Is(err, qso.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "QSO not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load QSO for update", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load QSO")
+		return
+	}
+
 	if !authz.Can(role, authz.ActionEditAnyQSO) {
 		if !authz.Can(role, authz.ActionEditOwnQSO) {
 			writeError(w, http.StatusForbidden, "insufficient permissions")
-			return
-		}
-		existing, err := s.deps.QSOs.Get(r.Context(), logbookID, qsoID)
-		if err != nil {
-			if errors.Is(err, qso.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "QSO not found")
-				return
-			}
-			s.deps.Logger.ErrorContext(r.Context(), "failed to load QSO for ownership check", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to load QSO")
 			return
 		}
 		operatorCall, err := s.loadUserActiveCallsign(r.Context(), userID)
@@ -282,10 +316,43 @@ func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var patch model.QSO
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+	var req qsoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid QSO payload")
 		return
+	}
+	patch := req.QSO
+	patch.RadioID = normalizeOptionalID(patch.RadioID)
+	patch.AntennaID = normalizeOptionalID(patch.AntennaID)
+
+	var radioToValidate, antennaToValidate *string
+	if patch.RadioID != nil && !equalStringPtr(patch.RadioID, existing.RadioID) {
+		radioToValidate = patch.RadioID
+	}
+	if patch.AntennaID != nil && !equalStringPtr(patch.AntennaID, existing.AntennaID) {
+		antennaToValidate = patch.AntennaID
+	}
+	if radioToValidate != nil || antennaToValidate != nil {
+		var lb model.Logbook
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeError(w, http.StatusNotFound, "logbook not found")
+				return
+			}
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for QSO equipment validation", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate QSO equipment")
+			return
+		}
+		validationErr, err := s.validateEquipmentVisibleForQSO(r.Context(), lb, userID, radioToValidate, antennaToValidate)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate QSO equipment", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate QSO equipment")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
 	}
 
 	updated, err := s.deps.QSOs.Update(r.Context(), logbookID, qsoID, &patch)
@@ -419,7 +486,8 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 	modeParam := strings.TrimSpace(r.FormValue("mode"))
 	if syncParam == "1" || strings.EqualFold(syncParam, "true") || strings.EqualFold(modeParam, "sync") {
 		report, err := s.deps.QSOs.ImportADIF(r.Context(), logbookID, locID, operatorCall, file, qso.ImportOptions{
-			MarkUploaded: markUploaded,
+			MarkUploaded:   markUploaded,
+			ImporterUserID: userID,
 		})
 		if err != nil {
 			s.deps.Logger.ErrorContext(r.Context(), "inline ADIF import failed", "logbook_id", logbookID, "error", err)
@@ -458,6 +526,7 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 		StationLocationID: locID,
 		OperatorCallsign:  operatorCall,
 		UserID:            userID,
+		ImporterUserID:    userID,
 		BlobNamespace:     string(blobstore.NamespaceUploads),
 		BlobKey:           blobKey,
 		MarkUploaded:      markUploaded,

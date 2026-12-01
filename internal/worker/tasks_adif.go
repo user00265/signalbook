@@ -32,6 +32,7 @@ type ADIFImportPayload struct {
 	StationLocationID string   `json:"station_location_id"`
 	OperatorCallsign  string   `json:"operator_callsign"`
 	UserID            string   `json:"user_id,omitempty"`
+	ImporterUserID    string   `json:"importer_user_id,omitempty"`
 	BlobNamespace     string   `json:"blob_namespace,omitempty"`
 	BlobKey           string   `json:"blob_key"`
 	MarkUploaded      []string `json:"mark_uploaded,omitempty"`
@@ -72,13 +73,21 @@ func RegisterADIFTasks(
 			return fmt.Errorf("worker: open adif upload %s: %w", payload.BlobKey, err)
 		}
 
+		importerUserID := payload.ImporterUserID
+		if importerUserID == "" {
+			importerUserID = payload.UserID
+		}
+
 		report, importErr := qsos.ImportADIF(
 			ctx,
 			payload.LogbookID,
 			payload.StationLocationID,
 			payload.OperatorCallsign,
 			rc,
-			qso.ImportOptions{MarkUploaded: payload.MarkUploaded},
+			qso.ImportOptions{
+				MarkUploaded:   payload.MarkUploaded,
+				ImporterUserID: importerUserID,
+			},
 		)
 		closeErr := rc.Close()
 		if importErr != nil {

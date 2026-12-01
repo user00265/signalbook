@@ -74,9 +74,16 @@ func NewService(db *gorm.DB) *Service {
 	return &Service{db: db}
 }
 
+// UpsertOptions configures optional behavior for Service.Upsert.
+type UpsertOptions struct {
+	// SkipLocationEquipmentDefaults prevents snapshotStationLocation from
+	// inheriting the station location's default radio, antenna, and power.
+	SkipLocationEquipmentDefaults bool
+}
+
 // Upsert is the single shared insert, enrichment, deduplication, and merge path
 // used by both manual QSO entry and ADIF import.
-func (s *Service) Upsert(ctx context.Context, input *model.QSO) (model.QSO, UpsertAction, error) {
+func (s *Service) Upsert(ctx context.Context, input *model.QSO, opts UpsertOptions) (model.QSO, UpsertAction, error) {
 	if input == nil {
 		return model.QSO{}, "", fmt.Errorf("%w: nil QSO", ErrInvalidInput)
 	}
@@ -90,7 +97,10 @@ func (s *Service) Upsert(ctx context.Context, input *model.QSO) (model.QSO, Upse
 	if err != nil {
 		return model.QSO{}, "", err
 	}
-	snapshotStationLocation(&q, loc)
+	snapshotStationLocation(&q, loc, !opts.SkipLocationEquipmentDefaults)
+	if err := s.resolveEquipmentSnapshots(ctx, &q); err != nil {
+		return model.QSO{}, "", err
+	}
 	enrichQSO(&q)
 
 	existing, found, err := s.findDuplicate(ctx, q)
@@ -163,6 +173,9 @@ func (s *Service) Update(ctx context.Context, logbookID, qsoID string, patch *mo
 
 	applyPatch(&existing, patch)
 	if err := normalizeAndValidate(&existing); err != nil {
+		return model.QSO{}, err
+	}
+	if err := s.resolveEquipmentSnapshots(ctx, &existing); err != nil {
 		return model.QSO{}, err
 	}
 
@@ -269,6 +282,34 @@ func (s *Service) ReapplyStationLocation(ctx context.Context, logbookID, locatio
 		"my_pota_ref":      strings.TrimSpace(loc.POTARef),
 		"my_wwff_ref":      strings.TrimSpace(loc.WWFFRef),
 		"updated_at":       time.Now().UTC(),
+	}
+
+	if loc.DefaultRadioID != nil {
+		if radioID := strings.TrimSpace(*loc.DefaultRadioID); radioID != "" {
+			name, ok, err := s.lookupRadioName(ctx, radioID)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				updates["radio_id"] = radioID
+				updates["my_rig"] = name
+			}
+		}
+	}
+	if loc.DefaultAntennaID != nil {
+		if antennaID := strings.TrimSpace(*loc.DefaultAntennaID); antennaID != "" {
+			name, ok, err := s.lookupAntennaName(ctx, antennaID)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				updates["antenna_id"] = antennaID
+				updates["my_antenna"] = name
+			}
+		}
+	}
+	if loc.PowerWatts > 0 {
+		updates["tx_pwr"] = float64(loc.PowerWatts)
 	}
 
 	res := s.db.WithContext(ctx).
@@ -385,6 +426,27 @@ func normalizeAndValidate(q *model.QSO) error {
 	if q.Operator != "" {
 		q.Operator = radio.ParseCallsign(q.Operator).Normalized
 	}
+	q.MyRig = strings.TrimSpace(q.MyRig)
+	q.MyAntenna = strings.TrimSpace(q.MyAntenna)
+	if q.RadioID != nil {
+		trimmed := strings.TrimSpace(*q.RadioID)
+		if trimmed == "" {
+			q.RadioID = nil
+		} else {
+			q.RadioID = &trimmed
+		}
+	}
+	if q.AntennaID != nil {
+		trimmed := strings.TrimSpace(*q.AntennaID)
+		if trimmed == "" {
+			q.AntennaID = nil
+		} else {
+			q.AntennaID = &trimmed
+		}
+	}
+	if q.TXPwr < 0 {
+		return fmt.Errorf("%w: tx_pwr cannot be negative", ErrInvalidInput)
+	}
 
 	q.RSTSent = strings.TrimSpace(q.RSTSent)
 	if q.RSTSent == "" {
@@ -463,7 +525,53 @@ func normalizeQSLStatuses(q *model.QSO) error {
 	return nil
 }
 
-func snapshotStationLocation(q *model.QSO, loc model.StationLocation) {
+func (s *Service) resolveEquipmentSnapshots(ctx context.Context, q *model.QSO) error {
+	if q.RadioID != nil && *q.RadioID != "" && q.MyRig == "" {
+		name, ok, err := s.lookupRadioName(ctx, *q.RadioID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			q.MyRig = name
+		}
+	}
+	if q.AntennaID != nil && *q.AntennaID != "" && q.MyAntenna == "" {
+		name, ok, err := s.lookupAntennaName(ctx, *q.AntennaID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			q.MyAntenna = name
+		}
+	}
+	return nil
+}
+
+func (s *Service) lookupRadioName(ctx context.Context, radioID string) (string, bool, error) {
+	var r model.Radio
+	err := s.db.WithContext(ctx).Select("id", "name").Where("id = ?", radioID).First(&r).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("qso: lookup radio %s: %w", radioID, err)
+	}
+	return strings.TrimSpace(r.Name), true, nil
+}
+
+func (s *Service) lookupAntennaName(ctx context.Context, antennaID string) (string, bool, error) {
+	var a model.Antenna
+	err := s.db.WithContext(ctx).Select("id", "name").Where("id = ?", antennaID).First(&a).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("qso: lookup antenna %s: %w", antennaID, err)
+	}
+	return strings.TrimSpace(a.Name), true, nil
+}
+
+func snapshotStationLocation(q *model.QSO, loc model.StationLocation, applyEquipDefaults bool) {
 	if q.StationCallsign == "" {
 		q.StationCallsign = radio.ParseCallsign(loc.StationCallsign).Normalized
 	}
@@ -490,6 +598,21 @@ func snapshotStationLocation(q *model.QSO, loc model.StationLocation) {
 	}
 	if q.MyWWFFRef == "" {
 		q.MyWWFFRef = strings.TrimSpace(loc.WWFFRef)
+	}
+	if applyEquipDefaults {
+		if (q.RadioID == nil || *q.RadioID == "") && q.MyRig == "" && loc.DefaultRadioID != nil {
+			if idCopy := strings.TrimSpace(*loc.DefaultRadioID); idCopy != "" {
+				q.RadioID = &idCopy
+			}
+		}
+		if (q.AntennaID == nil || *q.AntennaID == "") && q.MyAntenna == "" && loc.DefaultAntennaID != nil {
+			if idCopy := strings.TrimSpace(*loc.DefaultAntennaID); idCopy != "" {
+				q.AntennaID = &idCopy
+			}
+		}
+		if q.TXPwr <= 0 && loc.PowerWatts > 0 {
+			q.TXPwr = float64(loc.PowerWatts)
+		}
 	}
 }
 
@@ -544,6 +667,19 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 			changed = true
 		}
 	}
+	mergeFloat64 := func(target *float64, val float64) {
+		if *target == 0 && val > 0 {
+			*target = val
+			changed = true
+		}
+	}
+	mergeStrPtr := func(target **string, val *string) {
+		if (*target == nil || **target == "") && val != nil && *val != "" {
+			v := *val
+			*target = &v
+			changed = true
+		}
+	}
 	mergeTimePtr := func(target **time.Time, val *time.Time) {
 		if *target == nil && val != nil {
 			t := val.UTC()
@@ -595,6 +731,15 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 	mergeStr(&dst.MySOTARef, incoming.MySOTARef)
 	mergeStr(&dst.MyPOTARef, incoming.MyPOTARef)
 	mergeStr(&dst.MyWWFFRef, incoming.MyWWFFRef)
+	if strings.TrimSpace(dst.MyRig) == "" {
+		mergeStrPtr(&dst.RadioID, incoming.RadioID)
+		mergeStr(&dst.MyRig, incoming.MyRig)
+	}
+	if strings.TrimSpace(dst.MyAntenna) == "" {
+		mergeStrPtr(&dst.AntennaID, incoming.AntennaID)
+		mergeStr(&dst.MyAntenna, incoming.MyAntenna)
+	}
+	mergeFloat64(&dst.TXPwr, incoming.TXPwr)
 
 	mergeQSL(&dst.QSLSent, incoming.QSLSent)
 	mergeStr(&dst.QSLSentVia, incoming.QSLSentVia)
@@ -749,6 +894,11 @@ func applyPatch(dst *model.QSO, patch *model.QSO) {
 	dst.MySOTARef = patch.MySOTARef
 	dst.MyPOTARef = patch.MyPOTARef
 	dst.MyWWFFRef = patch.MyWWFFRef
+	dst.RadioID = patch.RadioID
+	dst.AntennaID = patch.AntennaID
+	dst.MyRig = patch.MyRig
+	dst.MyAntenna = patch.MyAntenna
+	dst.TXPwr = patch.TXPwr
 
 	if patch.QSLSent != "" {
 		dst.QSLSent = patch.QSLSent
@@ -815,4 +965,33 @@ func applyPatch(dst *model.QSO, patch *model.QSO) {
 	if patch.ExtraADIF != "" {
 		dst.ExtraADIF = patch.ExtraADIF
 	}
+	dst.ExtraADIF = stripExtraADIFKeys(dst.ExtraADIF, "MY_RIG", "MY_ANTENNA", "TX_PWR")
+}
+
+func stripExtraADIFKeys(extraJSON string, keys ...string) string {
+	if extraJSON == "" || len(keys) == 0 {
+		return extraJSON
+	}
+	m := make(map[string]string)
+	if err := json.Unmarshal([]byte(extraJSON), &m); err != nil {
+		return extraJSON
+	}
+	removed := false
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			delete(m, k)
+			removed = true
+		}
+	}
+	if !removed {
+		return extraJSON
+	}
+	if len(m) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return extraJSON
+	}
+	return string(b)
 }

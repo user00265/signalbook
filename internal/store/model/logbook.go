@@ -129,10 +129,12 @@ type StationLocation struct {
 	SOTARef         string    `gorm:"type:varchar(32)" json:"sota_ref"`
 	POTARef         string    `gorm:"type:varchar(64)" json:"pota_ref"`
 	WWFFRef         string    `gorm:"type:varchar(32)" json:"wwff_ref"`
-	SIG             string    `gorm:"type:varchar(32)" json:"sig"`
-	SIGInfo         string    `gorm:"type:varchar(64)" json:"sig_info"`
-	PowerWatts      int       `gorm:"" json:"power_watts"`
-	IsDefault       bool      `gorm:"not null;default:false" json:"is_default"`
+	SIG              string    `gorm:"type:varchar(32)" json:"sig"`
+	SIGInfo          string    `gorm:"type:varchar(64)" json:"sig_info"`
+	PowerWatts       int       `gorm:"" json:"power_watts"`
+	DefaultRadioID   *string   `gorm:"column:default_radio_id;type:char(36);index" json:"default_radio_id"`
+	DefaultAntennaID *string   `gorm:"column:default_antenna_id;type:char(36);index" json:"default_antenna_id"`
+	IsDefault        bool      `gorm:"not null;default:false" json:"is_default"`
 	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
 	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
 }
@@ -190,6 +192,11 @@ type QSO struct {
 	MySOTARef           string     `gorm:"type:varchar(32)" json:"my_sota_ref"`
 	MyPOTARef           string     `gorm:"type:varchar(64)" json:"my_pota_ref"`
 	MyWWFFRef           string     `gorm:"type:varchar(32)" json:"my_wwff_ref"`
+	RadioID             *string    `gorm:"column:radio_id;type:char(36);index" json:"radio_id"`
+	AntennaID           *string    `gorm:"column:antenna_id;type:char(36);index" json:"antenna_id"`
+	MyRig               string     `gorm:"column:my_rig;type:varchar(128);not null;default:''" json:"my_rig"`
+	MyAntenna           string     `gorm:"column:my_antenna;type:varchar(128);not null;default:''" json:"my_antenna"`
+	TXPwr               float64    `gorm:"column:tx_pwr;not null;default:0" json:"tx_pwr"`
 	QSLSent             string     `gorm:"type:varchar(4);not null;default:'N'" json:"qsl_sent"`
 	QSLSentVia          string     `gorm:"column:qsl_sent_via;type:varchar(4);not null;default:''" json:"qsl_sent_via"`
 	QSLRcvd             string     `gorm:"type:varchar(4);not null;default:'N'" json:"qsl_rcvd"`

@@ -345,6 +345,15 @@
   let rstRcvd = $state(defaultRst('FT8', '', ''));
 
   let stationLocationId = $state('');
+  let radios = $state([]);
+  let antennas = $state([]);
+  let radioSelection = $state('');
+  let customMyRig = $state('');
+  let antennaSelection = $state('');
+  let customMyAntenna = $state('');
+  let txPwr = $state('');
+  let equipmentTouched = $state(false);
+  let lastDefaultLocationId = $state('');
   let operatorName = $state('');
   let qth = $state('');
   let grid = $state('');
@@ -468,6 +477,36 @@
   let selectedLocationWwff = $derived(
     selectedLocation?.wwff_ref || selectedLocation?.my_wwff_ref || ''
   );
+
+  let clubRadios = $derived(radios.filter((r) => r.owner_type === 'logbook'));
+  let personalRadios = $derived(radios.filter((r) => r.owner_type !== 'logbook'));
+  let clubAntennas = $derived(antennas.filter((a) => a.owner_type === 'logbook'));
+  let personalAntennas = $derived(antennas.filter((a) => a.owner_type !== 'logbook'));
+
+  let selectedRadio = $derived(
+    radioSelection && radioSelection !== '__custom__'
+      ? radios.find((r) => String(r.id) === String(radioSelection)) || null
+      : null
+  );
+
+  let selectedAntenna = $derived(
+    antennaSelection && antennaSelection !== '__custom__'
+      ? antennas.find((a) => String(a.id) === String(antennaSelection)) || null
+      : null
+  );
+
+  let effectiveMyRig = $derived(
+    radioSelection === '__custom__' ? customMyRig.trim() : selectedRadio?.name || ''
+  );
+
+  let effectiveMyAntenna = $derived(
+    antennaSelection === '__custom__' ? customMyAntenna.trim() : selectedAntenna?.name || ''
+  );
+
+  let effectiveTxPwr = $derived.by(() => {
+    const parsed = Number(txPwr);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  });
 
   let effectiveOperator = $derived(operatorCallsign || effectiveStationCallsign);
 
@@ -689,12 +728,13 @@
     }
   });
 
-  // Load recent QSOs and station map whenever the active logbook changes.
+  // Load recent QSOs, station map, and equipment catalogs whenever the active logbook changes.
   $effect(() => {
     const lbId = activeLogbook?.id || '';
     const controller = new AbortController();
     loadRecentQsos(lbId, controller.signal);
     loadMapContext(lbId, controller.signal);
+    loadEquipment(lbId, controller.signal);
     return () => controller.abort();
   });
 
@@ -820,6 +860,40 @@
     }
   });
 
+  function applyLocationEquipmentDefaults(loc) {
+    const defRadio = loc?.default_radio_id ? String(loc.default_radio_id) : '';
+    radioSelection =
+      defRadio && (radios.length === 0 || radios.some((r) => String(r.id) === defRadio))
+        ? defRadio
+        : '';
+    customMyRig = '';
+
+    const defAntenna = loc?.default_antenna_id ? String(loc.default_antenna_id) : '';
+    antennaSelection =
+      defAntenna && (antennas.length === 0 || antennas.some((a) => String(a.id) === defAntenna))
+        ? defAntenna
+        : '';
+    customMyAntenna = '';
+
+    txPwr = Number(loc?.power_watts) > 0 ? String(loc.power_watts) : '';
+  }
+
+  // Pre-populate radio, antenna, and power from the selected station location unless manually overridden.
+  $effect(() => {
+    const loc = selectedLocation;
+    const locId = loc?.id ? String(loc.id) : '';
+    // Track equipment arrays so defaults re-bind cleanly once catalogs finish loading.
+    const _rLen = radios.length;
+    const _aLen = antennas.length;
+    if (locId !== lastDefaultLocationId) {
+      lastDefaultLocationId = locId;
+      equipmentTouched = false;
+      applyLocationEquipmentDefaults(loc);
+    } else if (!equipmentTouched) {
+      applyLocationEquipmentDefaults(loc);
+    }
+  });
+
   // Optional auto-lookup against /api/callbook/{call}.
   $effect(() => {
     const clean = cleanTypedCall;
@@ -886,6 +960,24 @@
       if (!signal?.aborted) {
         mapLoading = false;
       }
+    }
+  }
+
+  async function loadEquipment(logbookId = activeLogbook?.id || '', signal = undefined) {
+    const query = logbookId ? { logbook_id: logbookId } : undefined;
+    try {
+      const [radiosRes, antennasRes] = await Promise.all([
+        api.get('/radios', { query, signal }),
+        api.get('/antennas', { query, signal })
+      ]);
+      if (!signal?.aborted) {
+        radios = Array.isArray(radiosRes?.items) ? radiosRes.items : [];
+        antennas = Array.isArray(antennasRes?.items) ? antennasRes.items : [];
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      radios = [];
+      antennas = [];
     }
   }
 
@@ -1133,8 +1225,18 @@
       : liveCallbook && liveCallbook.query === cleanTypedCall
         ? liveCallbook
         : null;
+    const resolvedRadioId =
+      radioSelection && radioSelection !== '__custom__' ? radioSelection : null;
+    const resolvedAntennaId =
+      antennaSelection && antennaSelection !== '__custom__' ? antennaSelection : null;
     const payload = {
       station_location_id: stationLocationId || selectedLocation?.id || '',
+      explicit_equipment: true,
+      radio_id: resolvedRadioId,
+      my_rig: effectiveMyRig,
+      antenna_id: resolvedAntennaId,
+      my_antenna: effectiveMyAntenna,
+      tx_pwr: effectiveTxPwr,
       call: call.trim().toUpperCase(),
       qso_start: buildUtcIso(),
       band,
@@ -1278,6 +1380,8 @@
     liveCallbook = null;
     callbookError = '';
     workedMatches = [];
+    equipmentTouched = false;
+    applyLocationEquipmentDefaults(selectedLocation);
     fieldErrors = {};
     submitError = '';
     submitSuccess = '';
@@ -1856,6 +1960,126 @@
               </span>
             </div>
 
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-radio">Radio</label>
+                <select
+                  id="qso-radio"
+                  name="radio_id"
+                  class="select"
+                  value={radioSelection}
+                  onchange={(event) => {
+                    radioSelection = event.currentTarget.value;
+                    equipmentTouched = true;
+                  }}
+                >
+                  <option value="">None</option>
+                  {#if clubRadios.length > 0}
+                    <optgroup label="Club gear">
+                      {#each clubRadios as r (r.id)}
+                        <option value={String(r.id)}>{r.name}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
+                  {#if personalRadios.length > 0}
+                    <optgroup label="Personal gear">
+                      {#each personalRadios as r (r.id)}
+                        <option value={String(r.id)}>{r.name}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
+                  <option value="__custom__">Custom...</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-antenna">Antenna</label>
+                <select
+                  id="qso-antenna"
+                  name="antenna_id"
+                  class="select"
+                  value={antennaSelection}
+                  onchange={(event) => {
+                    antennaSelection = event.currentTarget.value;
+                    equipmentTouched = true;
+                  }}
+                >
+                  <option value="">None</option>
+                  {#if clubAntennas.length > 0}
+                    <optgroup label="Club gear">
+                      {#each clubAntennas as a (a.id)}
+                        <option value={String(a.id)}>{a.name}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
+                  {#if personalAntennas.length > 0}
+                    <optgroup label="Personal gear">
+                      {#each personalAntennas as a (a.id)}
+                        <option value={String(a.id)}>{a.name}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
+                  <option value="__custom__">Custom...</option>
+                </select>
+              </div>
+            </div>
+
+            {#if radioSelection === '__custom__'}
+              <div class="field">
+                <label for="qso-custom-rig">Custom radio (MY_RIG)</label>
+                <input
+                  id="qso-custom-rig"
+                  name="my_rig"
+                  type="text"
+                  class="input"
+                  maxlength="128"
+                  placeholder="Icom IC-7300"
+                  value={customMyRig}
+                  oninput={(event) => {
+                    customMyRig = event.currentTarget.value;
+                    equipmentTouched = true;
+                  }}
+                />
+              </div>
+            {/if}
+
+            {#if antennaSelection === '__custom__'}
+              <div class="field">
+                <label for="qso-custom-antenna">Custom antenna (MY_ANTENNA)</label>
+                <input
+                  id="qso-custom-antenna"
+                  name="my_antenna"
+                  type="text"
+                  class="input"
+                  maxlength="128"
+                  placeholder="40-10m EFHW"
+                  value={customMyAntenna}
+                  oninput={(event) => {
+                    customMyAntenna = event.currentTarget.value;
+                    equipmentTouched = true;
+                  }}
+                />
+              </div>
+            {/if}
+
+            <div class="field sm:max-w-[180px]">
+              <label for="qso-tx-pwr">Power (W)</label>
+              <input
+                id="qso-tx-pwr"
+                name="tx_pwr"
+                type="number"
+                step="any"
+                min="0"
+                class="input mono"
+                placeholder="100"
+                value={txPwr}
+                oninput={(event) => {
+                  txPwr = event.currentTarget.value;
+                  equipmentTouched = true;
+                }}
+              />
+            </div>
+
             <div class="rounded-md border border-border-muted bg-subtle p-3">
               <div class="text-xs font-semibold text-muted mb-2">
                 Station snapshot preview (MY_* ADIF fields)
@@ -1895,6 +2119,24 @@
                   <div class="flex flex-col">
                     <dt class="text-xs text-muted">My WWFF</dt>
                     <dd class="m-0 mono text-ink">{selectedLocationWwff}</dd>
+                  </div>
+                {/if}
+                {#if effectiveMyRig}
+                  <div class="flex flex-col">
+                    <dt class="text-xs text-muted">Radio (MY_RIG)</dt>
+                    <dd class="m-0 text-ink">{effectiveMyRig}</dd>
+                  </div>
+                {/if}
+                {#if effectiveMyAntenna}
+                  <div class="flex flex-col">
+                    <dt class="text-xs text-muted">Antenna (MY_ANTENNA)</dt>
+                    <dd class="m-0 text-ink">{effectiveMyAntenna}</dd>
+                  </div>
+                {/if}
+                {#if effectiveTxPwr > 0}
+                  <div class="flex flex-col">
+                    <dt class="text-xs text-muted">Power (TX_PWR)</dt>
+                    <dd class="m-0 mono text-ink">{effectiveTxPwr} W</dd>
                   </div>
                 {/if}
               </dl>

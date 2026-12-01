@@ -192,7 +192,7 @@ func ImportSimpleFLE(
 			MyWWFFRef:         rec.MyWWFFRef,
 		}
 
-		_, action, err := qsos.Upsert(ctx, &q)
+		_, action, err := qsos.Upsert(ctx, &q, qso.UpsertOptions{})
 		if err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("line %d (%s): %v", rec.Line, rec.Call, err))
 			continue

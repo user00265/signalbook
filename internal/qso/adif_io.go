@@ -23,7 +23,8 @@ const (
 
 // ImportOptions configures optional behavior for ADIF imports.
 type ImportOptions struct {
-	MarkUploaded []string
+	MarkUploaded   []string
+	ImporterUserID string
 }
 
 // ImportReport summarizes the outcome of an ADIF import run.
@@ -44,6 +45,11 @@ func (s *Service) ImportADIF(
 	opts ImportOptions,
 ) (ImportReport, error) {
 	var report ImportReport
+	catalog, err := LoadEquipmentCatalog(ctx, s.db, opts.ImporterUserID, logbookID)
+	if err != nil {
+		return report, fmt.Errorf("qso: load equipment catalog: %w", err)
+	}
+
 	reader := adif.NewReader(r)
 
 	recordNum := 0
@@ -67,8 +73,14 @@ func (s *Service) ImportADIF(
 			continue
 		}
 		applyMarkUploaded(&q, opts.MarkUploaded)
+		if q.RadioID == nil && q.MyRig != "" {
+			q.RadioID = catalog.MatchRadio(q.MyRig)
+		}
+		if q.AntennaID == nil && q.MyAntenna != "" {
+			q.AntennaID = catalog.MatchAntenna(q.MyAntenna)
+		}
 
-		_, action, err := s.Upsert(ctx, &q)
+		_, action, err := s.Upsert(ctx, &q, UpsertOptions{SkipLocationEquipmentDefaults: true})
 		if err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("record %d (%s): %v", recordNum, q.Call, err))
 			continue
@@ -345,6 +357,16 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.MyPOTARef = val
 		case "MY_WWFF_REF":
 			q.MyWWFFRef = val
+		case "MY_RIG":
+			q.MyRig = val
+		case "MY_ANTENNA":
+			q.MyAntenna = val
+		case "TX_PWR":
+			if val != "" {
+				if pwr, err := strconv.ParseFloat(val, 64); err == nil && pwr > 0 && !math.IsNaN(pwr) && !math.IsInf(pwr, 0) {
+					q.TXPwr = pwr
+				}
+			}
 		case "QSL_SENT":
 			q.QSLSent = val
 		case "QSL_SENT_VIA":
@@ -548,6 +570,11 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 	setStr("MY_SOTA_REF", q.MySOTARef)
 	setStr("MY_POTA_REF", q.MyPOTARef)
 	setStr("MY_WWFF_REF", q.MyWWFFRef)
+	setStr("MY_RIG", q.MyRig)
+	setStr("MY_ANTENNA", q.MyAntenna)
+	if q.TXPwr > 0 {
+		fields["TX_PWR"] = strconv.FormatFloat(q.TXPwr, 'f', -1, 64)
+	}
 
 	setStr("QSL_SENT", q.QSLSent)
 	setStr("QSL_SENT_VIA", q.QSLSentVia)

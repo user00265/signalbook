@@ -17,6 +17,7 @@
     { id: 'preferences', label: 'Preferences' },
     { id: 'logbooks', label: 'Logbooks' },
     { id: 'locations', label: 'Station Locations' },
+    { id: 'equipment', label: 'Radios & Antennas' },
     { id: 'providers', label: 'Sync & Schedules' },
     { id: 'lotw-certs', label: 'LoTW Certificates' },
     { id: 'api-keys', label: 'API Keys' }
@@ -50,14 +51,28 @@
     viewer: { variant: 'unworked', label: 'Viewer' }
   };
 
+  const ANTENNA_TYPE_SUGGESTIONS = [
+    'Dipole',
+    'EFHW',
+    'Yagi',
+    'Vertical',
+    'Loop',
+    'Hexbeam',
+    'Beam',
+    'Wire',
+    'Whip',
+    'Magnetic Loop'
+  ];
+
   function mapInitialTab(tab) {
     if (tab === 'logbooks') return 'logbooks';
     if (tab === 'locations' || tab === 'station') return 'locations';
+    if (tab === 'equipment' || tab === 'radios' || tab === 'antennas') return 'equipment';
     if (tab === 'profile' || tab === 'preferences' || tab === 'api-keys' || tab === 'providers' || tab === 'lotw-certs') return tab;
     return 'profile';
   }
 
-  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'providers' | 'lotw-certs' | 'api-keys'
+  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'equipment' | 'providers' | 'lotw-certs' | 'api-keys'
 
   // User preferences state
   let prefPalette = $state('');
@@ -320,10 +335,35 @@
   let locPota = $state('');
   let locWwff = $state('');
   let locPowerWatts = $state('');
+  let locDefaultRadioId = $state('');
+  let locDefaultAntennaId = $state('');
   let locIsDefault = $state(false);
   let locatingGrid = $state(false);
   let showReapplyConfirm = $state(false);
   let reapplyConfirmed = $state(false);
+
+  // Radios & Antennas state
+  let radiosList = $state([]);
+  let antennasList = $state([]);
+  let equipmentLoading = $state(false);
+  let equipmentLoaded = $state(false);
+
+  let editingRadioId = $state('');
+  let radioName = $state('');
+  let radioManufacturer = $state('');
+  let radioModel = $state('');
+  let radioMaxPower = $state('');
+  let radioNotes = $state('');
+  let radioOwner = $state('user'); // 'user' | 'logbook:<id>'
+  let deletingRadioId = $state('');
+
+  let editingAntennaId = $state('');
+  let antennaName = $state('');
+  let antennaType = $state('');
+  let antennaBands = $state('');
+  let antennaNotes = $state('');
+  let antennaOwner = $state('user'); // 'user' | 'logbook:<id>'
+  let deletingAntennaId = $state('');
 
   const PROVIDER_OPTIONS = [
     { value: 'lotw', label: 'ARRL LoTW' },
@@ -522,6 +562,51 @@
     );
   });
 
+  let manageableClubLogbooks = $derived(
+    clubStationsEnabled
+      ? logbooksList.filter(
+          (lb) =>
+            (lb.is_club || lb.kind === 'club') &&
+            (String(lb.role || '').toLowerCase() === 'officer' ||
+              String(lb.role || '').toLowerCase() === 'editor')
+        )
+      : []
+  );
+
+  let visibleRadios = $derived(
+    clubStationsEnabled
+      ? radiosList
+      : radiosList.filter((item) => item.owner_type !== 'logbook')
+  );
+
+  let visibleAntennas = $derived(
+    clubStationsEnabled
+      ? antennasList
+      : antennasList.filter((item) => item.owner_type !== 'logbook')
+  );
+
+  let locationEligibleRadios = $derived.by(() => {
+    const lb = selectedLocationsLogbook;
+    if (lb && (lb.is_club || lb.kind === 'club')) {
+      if (!clubStationsEnabled) return [];
+      return radiosList.filter(
+        (r) => r.owner_type === 'logbook' && String(r.owner_id) === String(lb.id)
+      );
+    }
+    return radiosList.filter((r) => r.owner_type === 'user');
+  });
+
+  let locationEligibleAntennas = $derived.by(() => {
+    const lb = selectedLocationsLogbook;
+    if (lb && (lb.is_club || lb.kind === 'club')) {
+      if (!clubStationsEnabled) return [];
+      return antennasList.filter(
+        (a) => a.owner_type === 'logbook' && String(a.owner_id) === String(lb.id)
+      );
+    }
+    return antennasList.filter((a) => a.owner_type === 'user');
+  });
+
   // Sync local state from bootstrap prop
   $effect(() => {
     if (!bootstrap) return;
@@ -576,6 +661,8 @@
     if (creatingLocation) return;
     if (scopedLocations.length === 0) {
       selectedLocationId = '';
+      locDefaultRadioId = '';
+      locDefaultAntennaId = '';
       return;
     }
     if (!scopedLocations.some((loc) => String(loc.id) === String(selectedLocationId))) {
@@ -606,6 +693,12 @@
   $effect(() => {
     if (activeTab === 'api-keys' && !apiKeysLoaded && !apiKeysLoading) {
       loadApiKeys();
+    }
+  });
+
+  $effect(() => {
+    if ((activeTab === 'equipment' || activeTab === 'locations') && !equipmentLoaded && !equipmentLoading) {
+      loadEquipment();
     }
   });
 
@@ -666,6 +759,8 @@
     locPota = loc.pota_ref || loc.my_pota_ref || '';
     locWwff = loc.wwff_ref || loc.my_wwff_ref || '';
     locPowerWatts = loc.power_watts ? String(loc.power_watts) : '';
+    locDefaultRadioId = loc.default_radio_id || '';
+    locDefaultAntennaId = loc.default_antenna_id || '';
     locIsDefault = Boolean(loc.is_default);
     showReapplyConfirm = false;
     reapplyConfirmed = false;
@@ -692,6 +787,8 @@
     locPota = '';
     locWwff = '';
     locPowerWatts = '';
+    locDefaultRadioId = '';
+    locDefaultAntennaId = '';
     locIsDefault = scopedLocations.length === 0;
     showReapplyConfirm = false;
     reapplyConfirmed = false;
@@ -1116,6 +1213,8 @@
       pota_ref: locPota.trim().toUpperCase(),
       wwff_ref: locWwff.trim().toUpperCase(),
       power_watts: Number(locPowerWatts) || 0,
+      default_radio_id: locDefaultRadioId || null,
+      default_antenna_id: locDefaultAntennaId || null,
       is_default: locIsDefault
     };
 
@@ -1170,6 +1269,256 @@
         err instanceof ApiError ? err.message : 'Could not reapply station location. Try again.';
     } finally {
       savingSection = '';
+    }
+  }
+
+  function sortEquipmentItems(items) {
+    return [...items].sort((a, b) => {
+      const typeCmp = String(a.owner_type || '').localeCompare(String(b.owner_type || ''));
+      if (typeCmp !== 0) return typeCmp;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
+  function equipmentOwnerMeta(item) {
+    if (item?.owner_type === 'logbook') {
+      const lb = logbooksList.find((entry) => String(entry.id) === String(item.owner_id));
+      const label = lb
+        ? `${lb.name} (${lb.callsign || lb.station_callsign})`
+        : 'Club station';
+      return { variant: 'queued', label };
+    }
+    return { variant: 'confirmed', label: 'Personal' };
+  }
+
+  function parseOwnerSelection(value) {
+    if (
+      clubStationsEnabled &&
+      manageableClubLogbooks.length > 0 &&
+      typeof value === 'string' &&
+      value.startsWith('logbook:')
+    ) {
+      return { owner_type: 'logbook', owner_id: value.slice('logbook:'.length) };
+    }
+    return { owner_type: 'user', owner_id: '' };
+  }
+
+  function radioNameById(radioId) {
+    if (!radioId) return '';
+    const found = radiosList.find((r) => String(r.id) === String(radioId));
+    return found ? found.name : '';
+  }
+
+  function antennaNameById(antennaId) {
+    if (!antennaId) return '';
+    const found = antennasList.find((a) => String(a.id) === String(antennaId));
+    return found ? found.name : '';
+  }
+
+  async function loadEquipment() {
+    equipmentLoading = true;
+    try {
+      const [radiosRes, antennasRes] = await Promise.all([
+        api.get('/radios'),
+        api.get('/antennas')
+      ]);
+      radiosList = Array.isArray(radiosRes?.items) ? radiosRes.items : [];
+      antennasList = Array.isArray(antennasRes?.items) ? antennasRes.items : [];
+      equipmentLoaded = true;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not load radios and antennas. Try again.';
+    } finally {
+      equipmentLoading = false;
+    }
+  }
+
+  function resetRadioForm() {
+    editingRadioId = '';
+    radioName = '';
+    radioManufacturer = '';
+    radioModel = '';
+    radioMaxPower = '';
+    radioNotes = '';
+    radioOwner = 'user';
+  }
+
+  function startEditRadio(radio) {
+    clearFeedback();
+    editingRadioId = String(radio.id);
+    radioName = radio.name || '';
+    radioManufacturer = radio.manufacturer || '';
+    radioModel = radio.model || '';
+    radioMaxPower = radio.max_power_watts ? String(radio.max_power_watts) : '';
+    radioNotes = radio.notes || '';
+    radioOwner =
+      radio.owner_type === 'logbook' && radio.owner_id ? `logbook:${radio.owner_id}` : 'user';
+  }
+
+  async function handleSaveRadio(event) {
+    event.preventDefault();
+    clearFeedback();
+    const name = radioName.trim();
+    if (!name) {
+      sectionError = 'Radio name is required.';
+      return;
+    }
+    const maxPower = radioMaxPower === '' ? 0 : Number(radioMaxPower);
+    if (!Number.isFinite(maxPower) || maxPower < 0) {
+      sectionError = 'Max power must be zero or a positive number of watts.';
+      return;
+    }
+
+    const payload = {
+      name,
+      manufacturer: radioManufacturer.trim(),
+      model: radioModel.trim(),
+      max_power_watts: Math.round(maxPower),
+      notes: radioNotes.trim()
+    };
+
+    savingSection = 'radios';
+    try {
+      if (editingRadioId) {
+        const res = await api.put(`/radios/${encodeURIComponent(editingRadioId)}`, payload);
+        if (res?.radio) {
+          radiosList = sortEquipmentItems(
+            radiosList.map((item) => (String(item.id) === String(res.radio.id) ? res.radio : item))
+          );
+        } else {
+          await loadEquipment();
+        }
+        resetRadioForm();
+        sectionMessage = `Updated radio "${name}".`;
+      } else {
+        const owner = parseOwnerSelection(radioOwner);
+        const res = await api.post('/radios', { ...payload, ...owner });
+        if (res?.radio) {
+          radiosList = sortEquipmentItems([...radiosList, res.radio]);
+        } else {
+          await loadEquipment();
+        }
+        resetRadioForm();
+        sectionMessage = `Added radio "${name}".`;
+      }
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not save radio. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteRadio(radio) {
+    clearFeedback();
+    deletingRadioId = String(radio.id);
+    try {
+      await api.delete(`/radios/${encodeURIComponent(radio.id)}`);
+      radiosList = radiosList.filter((item) => String(item.id) !== String(radio.id));
+      if (String(editingRadioId) === String(radio.id)) {
+        resetRadioForm();
+      }
+      if (String(locDefaultRadioId) === String(radio.id)) {
+        locDefaultRadioId = '';
+      }
+      sectionMessage = `Deleted radio "${radio.name}". Historical QSO snapshots were preserved.`;
+      await refreshParent();
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not delete radio. Try again.';
+    } finally {
+      deletingRadioId = '';
+    }
+  }
+
+  function resetAntennaForm() {
+    editingAntennaId = '';
+    antennaName = '';
+    antennaType = '';
+    antennaBands = '';
+    antennaNotes = '';
+    antennaOwner = 'user';
+  }
+
+  function startEditAntenna(antenna) {
+    clearFeedback();
+    editingAntennaId = String(antenna.id);
+    antennaName = antenna.name || '';
+    antennaType = antenna.antenna_type || '';
+    antennaBands = antenna.bands || '';
+    antennaNotes = antenna.notes || '';
+    antennaOwner =
+      antenna.owner_type === 'logbook' && antenna.owner_id
+        ? `logbook:${antenna.owner_id}`
+        : 'user';
+  }
+
+  async function handleSaveAntenna(event) {
+    event.preventDefault();
+    clearFeedback();
+    const name = antennaName.trim();
+    if (!name) {
+      sectionError = 'Antenna name is required.';
+      return;
+    }
+
+    const payload = {
+      name,
+      antenna_type: antennaType.trim(),
+      bands: antennaBands.trim(),
+      notes: antennaNotes.trim()
+    };
+
+    savingSection = 'antennas';
+    try {
+      if (editingAntennaId) {
+        const res = await api.put(`/antennas/${encodeURIComponent(editingAntennaId)}`, payload);
+        if (res?.antenna) {
+          antennasList = sortEquipmentItems(
+            antennasList.map((item) =>
+              String(item.id) === String(res.antenna.id) ? res.antenna : item
+            )
+          );
+        } else {
+          await loadEquipment();
+        }
+        resetAntennaForm();
+        sectionMessage = `Updated antenna "${name}".`;
+      } else {
+        const owner = parseOwnerSelection(antennaOwner);
+        const res = await api.post('/antennas', { ...payload, ...owner });
+        if (res?.antenna) {
+          antennasList = sortEquipmentItems([...antennasList, res.antenna]);
+        } else {
+          await loadEquipment();
+        }
+        resetAntennaForm();
+        sectionMessage = `Added antenna "${name}".`;
+      }
+    } catch (err) {
+      sectionError = err instanceof ApiError ? err.message : 'Could not save antenna. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteAntenna(antenna) {
+    clearFeedback();
+    deletingAntennaId = String(antenna.id);
+    try {
+      await api.delete(`/antennas/${encodeURIComponent(antenna.id)}`);
+      antennasList = antennasList.filter((item) => String(item.id) !== String(antenna.id));
+      if (String(editingAntennaId) === String(antenna.id)) {
+        resetAntennaForm();
+      }
+      if (String(locDefaultAntennaId) === String(antenna.id)) {
+        locDefaultAntennaId = '';
+      }
+      sectionMessage = `Deleted antenna "${antenna.name}". Historical QSO snapshots were preserved.`;
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not delete antenna. Try again.';
+    } finally {
+      deletingAntennaId = '';
     }
   }
 
@@ -2876,6 +3225,8 @@
                   {@const cty = loc.county || loc.my_county}
                   {@const pota = loc.pota_ref || loc.my_pota_ref}
                   {@const iota = loc.iota || loc.my_iota}
+                  {@const defaultRadioName = radioNameById(loc.default_radio_id)}
+                  {@const defaultAntennaName = antennaNameById(loc.default_antenna_id)}
                   {@const isActiveLoc = Boolean(loc.is_default) || String(loc.id) === String(selectedLocationsLogbook?.default_location_id)}
                   {@const isSelected = !creatingLocation && String(loc.id) === String(selectedLocationId)}
                   <div
@@ -2916,6 +3267,19 @@
                           <span class="mono">IOTA {iota}</span>
                         {/if}
                       </div>
+                      {#if defaultRadioName || defaultAntennaName || loc.power_watts}
+                        <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
+                          {#if defaultRadioName}
+                            <span>Radio: <span class="text-ink">{defaultRadioName}</span></span>
+                          {/if}
+                          {#if defaultAntennaName}
+                            <span>Antenna: <span class="text-ink">{defaultAntennaName}</span></span>
+                          {/if}
+                          {#if loc.power_watts}
+                            <span class="mono">{loc.power_watts} W</span>
+                          {/if}
+                        </div>
+                      {/if}
                     </button>
                     <div class="flex justify-end pt-1 border-t border-border-muted/70">
                       <button
@@ -2964,7 +3328,7 @@
                   {/if}
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div class="field">
                     <label for="loc-name">Location name</label>
                     <input id="loc-name" type="text" class="input" bind:value={locName} required />
@@ -2972,6 +3336,27 @@
                   <div class="field">
                     <label for="loc-callsign">Station callsign</label>
                     <input id="loc-callsign" type="text" class="input mono" bind:value={locCallsign} required />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div class="field">
+                    <label for="loc-default-radio">Default radio</label>
+                    <select id="loc-default-radio" class="select" bind:value={locDefaultRadioId}>
+                      <option value="">None</option>
+                      {#each locationEligibleRadios as radio (radio.id)}
+                        <option value={String(radio.id)}>{radio.name}</option>
+                      {/each}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="loc-default-antenna">Default antenna</label>
+                    <select id="loc-default-antenna" class="select" bind:value={locDefaultAntennaId}>
+                      <option value="">None</option>
+                      {#each locationEligibleAntennas as antenna (antenna.id)}
+                        <option value={String(antenna.id)}>{antenna.name}</option>
+                      {/each}
+                    </select>
                   </div>
                   <div class="field">
                     <label for="loc-power">Power (watts)</label>
@@ -3294,6 +3679,398 @@
               </div>
             {/if}
           </div>
+        </div>
+      </section>
+    </div>
+  {:else if activeTab === 'equipment'}
+    <div
+      id="panel-equipment"
+      role="tabpanel"
+      aria-labelledby="tab-equipment"
+      class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start"
+    >
+      <!-- Radios Card -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Radios</h2>
+            <p class="card-subtitle">
+              Transceivers and rigs snapshotted as MY_RIG on logged QSOs and ADIF exports.
+            </p>
+          </div>
+          <StatusBadge
+            variant={visibleRadios.length > 0 ? 'confirmed' : 'unworked'}
+            label={`${visibleRadios.length} ${visibleRadios.length === 1 ? 'radio' : 'radios'}`}
+          />
+        </div>
+
+        <div class="card-body flex flex-col gap-5">
+          {#if equipmentLoading && !equipmentLoaded}
+            <p class="text-sm text-muted">Loading radios...</p>
+          {:else if visibleRadios.length === 0}
+            <p class="text-sm text-muted">
+              No radios added yet. Add a transceiver below to assign station defaults or select it while logging.
+            </p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Radio</th>
+                    <th>Owner</th>
+                    <th>Model</th>
+                    <th class="num">Max power</th>
+                    <th class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each visibleRadios as radio (radio.id)}
+                    {@const ownerMeta = equipmentOwnerMeta(radio)}
+                    {@const isEditing = String(editingRadioId) === String(radio.id)}
+                    {@const modelSummary = [radio.manufacturer, radio.model].filter(Boolean).join(' ')}
+                    <tr class={isEditing ? 'bg-confirmed-bg/35' : ''}>
+                      <td>
+                        <strong class="text-ink">{radio.name}</strong>
+                        {#if radio.notes}
+                          <div class="text-xs text-muted">{radio.notes}</div>
+                        {/if}
+                      </td>
+                      <td>
+                        <StatusBadge variant={ownerMeta.variant} label={ownerMeta.label} />
+                      </td>
+                      <td class="text-muted">{modelSummary || '-'}</td>
+                      <td class="num mono whitespace-nowrap">
+                        {radio.max_power_watts ? `${radio.max_power_watts} W` : '-'}
+                      </td>
+                      <td class="num">
+                        <div class="flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onclick={() => startEditRadio(radio)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-danger btn-sm"
+                            disabled={deletingRadioId === String(radio.id)}
+                            onclick={() => handleDeleteRadio(radio)}
+                          >
+                            {deletingRadioId === String(radio.id) ? 'Deleting...' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+
+          <form
+            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+            onsubmit={handleSaveRadio}
+            novalidate
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-ink">
+                {editingRadioId ? `Edit radio: ${radioName || 'selected'}` : 'Add radio'}
+              </h3>
+              {#if editingRadioId}
+                <button type="button" class="btn btn-sm" onclick={resetRadioForm}>
+                  Cancel
+                </button>
+              {/if}
+            </div>
+
+            <div class="grid grid-cols-1 {clubStationsEnabled && manageableClubLogbooks.length > 0 ? 'sm:grid-cols-2' : ''} gap-3">
+              <div class="field">
+                <label for="radio-name">Name</label>
+                <input
+                  id="radio-name"
+                  type="text"
+                  class="input"
+                  maxlength="128"
+                  bind:value={radioName}
+                  placeholder="Icom IC-7300"
+                  required
+                />
+              </div>
+
+              {#if clubStationsEnabled && manageableClubLogbooks.length > 0}
+                <div class="field">
+                  <label for="radio-owner">Owner</label>
+                  <select
+                    id="radio-owner"
+                    class="select"
+                    bind:value={radioOwner}
+                    disabled={Boolean(editingRadioId)}
+                  >
+                    <option value="user">Personal</option>
+                    {#each manageableClubLogbooks as lb (lb.id)}
+                      <option value={`logbook:${lb.id}`}>
+                        {lb.name} ({lb.callsign || lb.station_callsign})
+                      </option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="radio-manufacturer">Manufacturer</label>
+                <input
+                  id="radio-manufacturer"
+                  type="text"
+                  class="input"
+                  maxlength="64"
+                  bind:value={radioManufacturer}
+                  placeholder="Icom"
+                />
+              </div>
+              <div class="field">
+                <label for="radio-model">Model</label>
+                <input
+                  id="radio-model"
+                  type="text"
+                  class="input"
+                  maxlength="64"
+                  bind:value={radioModel}
+                  placeholder="IC-7300"
+                />
+              </div>
+              <div class="field">
+                <label for="radio-max-power">Max power (W)</label>
+                <input
+                  id="radio-max-power"
+                  type="number"
+                  min="0"
+                  step="1"
+                  class="input mono"
+                  bind:value={radioMaxPower}
+                  placeholder="100"
+                />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="radio-notes">Notes (optional)</label>
+              <textarea
+                id="radio-notes"
+                rows="2"
+                class="textarea"
+                bind:value={radioNotes}
+                placeholder="Primary HF and 6m base transceiver"
+              ></textarea>
+            </div>
+
+            <div class="flex justify-end gap-2">
+              {#if editingRadioId}
+                <button type="button" class="btn" onclick={resetRadioForm}>
+                  Cancel
+                </button>
+              {/if}
+              <button type="submit" class="btn btn-primary" disabled={savingSection === 'radios'}>
+                {#if savingSection === 'radios'}
+                  Saving...
+                {:else if editingRadioId}
+                  Save radio
+                {:else}
+                  Add radio
+                {/if}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Antennas Card -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Antennas</h2>
+            <p class="card-subtitle">
+              Antennas snapshotted as MY_ANTENNA on logged QSOs and ADIF exports.
+            </p>
+          </div>
+          <StatusBadge
+            variant={visibleAntennas.length > 0 ? 'confirmed' : 'unworked'}
+            label={`${visibleAntennas.length} ${visibleAntennas.length === 1 ? 'antenna' : 'antennas'}`}
+          />
+        </div>
+
+        <div class="card-body flex flex-col gap-5">
+          {#if equipmentLoading && !equipmentLoaded}
+            <p class="text-sm text-muted">Loading antennas...</p>
+          {:else if visibleAntennas.length === 0}
+            <p class="text-sm text-muted">
+              No antennas added yet. Add an antenna below to assign station defaults or select it while logging.
+            </p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Antenna</th>
+                    <th>Owner</th>
+                    <th>Type</th>
+                    <th>Bands</th>
+                    <th class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each visibleAntennas as antenna (antenna.id)}
+                    {@const ownerMeta = equipmentOwnerMeta(antenna)}
+                    {@const isEditing = String(editingAntennaId) === String(antenna.id)}
+                    <tr class={isEditing ? 'bg-confirmed-bg/35' : ''}>
+                      <td>
+                        <strong class="text-ink">{antenna.name}</strong>
+                        {#if antenna.notes}
+                          <div class="text-xs text-muted">{antenna.notes}</div>
+                        {/if}
+                      </td>
+                      <td>
+                        <StatusBadge variant={ownerMeta.variant} label={ownerMeta.label} />
+                      </td>
+                      <td class="text-muted">{antenna.antenna_type || '-'}</td>
+                      <td class="mono whitespace-nowrap text-muted">{antenna.bands || '-'}</td>
+                      <td class="num">
+                        <div class="flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onclick={() => startEditAntenna(antenna)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-danger btn-sm"
+                            disabled={deletingAntennaId === String(antenna.id)}
+                            onclick={() => handleDeleteAntenna(antenna)}
+                          >
+                            {deletingAntennaId === String(antenna.id) ? 'Deleting...' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+
+          <form
+            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+            onsubmit={handleSaveAntenna}
+            novalidate
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-ink">
+                {editingAntennaId ? `Edit antenna: ${antennaName || 'selected'}` : 'Add antenna'}
+              </h3>
+              {#if editingAntennaId}
+                <button type="button" class="btn btn-sm" onclick={resetAntennaForm}>
+                  Cancel
+                </button>
+              {/if}
+            </div>
+
+            <div class="grid grid-cols-1 {clubStationsEnabled && manageableClubLogbooks.length > 0 ? 'sm:grid-cols-2' : ''} gap-3">
+              <div class="field">
+                <label for="antenna-name">Name</label>
+                <input
+                  id="antenna-name"
+                  type="text"
+                  class="input"
+                  maxlength="128"
+                  bind:value={antennaName}
+                  placeholder="40-10m EFHW @ 10m"
+                  required
+                />
+              </div>
+
+              {#if clubStationsEnabled && manageableClubLogbooks.length > 0}
+                <div class="field">
+                  <label for="antenna-owner">Owner</label>
+                  <select
+                    id="antenna-owner"
+                    class="select"
+                    bind:value={antennaOwner}
+                    disabled={Boolean(editingAntennaId)}
+                  >
+                    <option value="user">Personal</option>
+                    {#each manageableClubLogbooks as lb (lb.id)}
+                      <option value={`logbook:${lb.id}`}>
+                        {lb.name} ({lb.callsign || lb.station_callsign})
+                      </option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="field">
+                <label for="antenna-type">Antenna type</label>
+                <input
+                  id="antenna-type"
+                  type="text"
+                  class="input"
+                  maxlength="64"
+                  list="antenna-type-suggestions"
+                  bind:value={antennaType}
+                  placeholder="EFHW"
+                />
+                <datalist id="antenna-type-suggestions">
+                  {#each ANTENNA_TYPE_SUGGESTIONS as suggestion}
+                    <option value={suggestion}></option>
+                  {/each}
+                </datalist>
+              </div>
+              <div class="field">
+                <label for="antenna-bands">Bands</label>
+                <input
+                  id="antenna-bands"
+                  type="text"
+                  class="input mono"
+                  maxlength="128"
+                  bind:value={antennaBands}
+                  placeholder="40m-10m"
+                />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="antenna-notes">Notes (optional)</label>
+              <textarea
+                id="antenna-notes"
+                rows="2"
+                class="textarea"
+                bind:value={antennaNotes}
+                placeholder="Sloper at 10m feedpoint"
+              ></textarea>
+            </div>
+
+            <div class="flex justify-end gap-2">
+              {#if editingAntennaId}
+                <button type="button" class="btn" onclick={resetAntennaForm}>
+                  Cancel
+                </button>
+              {/if}
+              <button type="submit" class="btn btn-primary" disabled={savingSection === 'antennas'}>
+                {#if savingSection === 'antennas'}
+                  Saving...
+                {:else if editingAntennaId}
+                  Save antenna
+                {:else}
+                  Add antenna
+                {/if}
+              </button>
+            </div>
+          </form>
         </div>
       </section>
     </div>

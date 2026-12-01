@@ -181,8 +181,17 @@
   let editTime = $state('');
   let editFreqMHz = $state('');
   let editRxFreqMHz = $state('');
+  let editRadioSelection = $state('');
+  let editCustomMyRig = $state('');
+  let editAntennaSelection = $state('');
+  let editCustomMyAntenna = $state('');
+  let editTxPwr = $state('');
   let editSaving = $state(false);
   let editModalError = $state('');
+
+  // Equipment catalogs for active logbook
+  let radios = $state([]);
+  let antennas = $state([]);
 
   // Half-open UTC range [startMs, endMs) for client-side date preset filtering.
   function datePresetRange(preset) {
@@ -360,6 +369,54 @@
     if (!editDraft?.mode) return [];
     return MODE_SUBMODES[editDraft.mode] || [];
   });
+
+  let clubRadios = $derived(radios.filter((r) => r.owner_type === 'logbook'));
+  let personalRadios = $derived(radios.filter((r) => r.owner_type !== 'logbook'));
+  let clubAntennas = $derived(antennas.filter((a) => a.owner_type === 'logbook'));
+  let personalAntennas = $derived(antennas.filter((a) => a.owner_type !== 'logbook'));
+
+  let editPreservedRadio = $derived.by(() => {
+    const id = editTarget?.radio_id ? String(editTarget.radio_id) : '';
+    if (!id || radios.some((r) => String(r.id) === id)) return null;
+    return {
+      id,
+      label: `${editTarget.my_rig || 'Original operator radio'} (original)`
+    };
+  });
+
+  let editPreservedAntenna = $derived.by(() => {
+    const id = editTarget?.antenna_id ? String(editTarget.antenna_id) : '';
+    if (!id || antennas.some((a) => String(a.id) === id)) return null;
+    return {
+      id,
+      label: `${editTarget.my_antenna || 'Original operator antenna'} (original)`
+    };
+  });
+
+  $effect(() => {
+    const lbId = activeLogbook?.id || '';
+    const controller = new AbortController();
+    loadEquipment(lbId, controller.signal);
+    return () => controller.abort();
+  });
+
+  async function loadEquipment(logbookId = activeLogbook?.id || '', signal = undefined) {
+    const query = logbookId ? { logbook_id: logbookId } : undefined;
+    try {
+      const [radiosRes, antennasRes] = await Promise.all([
+        api.get('/radios', { query, signal }),
+        api.get('/antennas', { query, signal })
+      ]);
+      if (!signal?.aborted) {
+        radios = Array.isArray(radiosRes?.items) ? radiosRes.items : [];
+        antennas = Array.isArray(antennasRes?.items) ? antennasRes.items : [];
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      radios = [];
+      antennas = [];
+    }
+  }
 
   $effect(() => {
     const lbId = activeLogbook?.id || '';
@@ -1011,6 +1068,27 @@
     editTime = toTimeInput(qso.qso_start);
     editFreqMHz = qso.freq_hz ? formatHzToMHz(qso.freq_hz) : '';
     editRxFreqMHz = qso.rx_freq_hz ? formatHzToMHz(qso.rx_freq_hz) : '';
+    if (qso.radio_id) {
+      editRadioSelection = String(qso.radio_id);
+      editCustomMyRig = '';
+    } else if (qso.my_rig) {
+      editRadioSelection = '__custom__';
+      editCustomMyRig = qso.my_rig;
+    } else {
+      editRadioSelection = '';
+      editCustomMyRig = '';
+    }
+    if (qso.antenna_id) {
+      editAntennaSelection = String(qso.antenna_id);
+      editCustomMyAntenna = '';
+    } else if (qso.my_antenna) {
+      editAntennaSelection = '__custom__';
+      editCustomMyAntenna = qso.my_antenna;
+    } else {
+      editAntennaSelection = '';
+      editCustomMyAntenna = '';
+    }
+    editTxPwr = Number(qso.tx_pwr) > 0 ? String(qso.tx_pwr) : '';
     editModalError = '';
     if (editDialogEl && !editDialogEl.open) {
       editDialogEl.showModal();
@@ -1094,6 +1172,37 @@
     actionNotice = '';
     actionError = '';
 
+    let resolvedRadioId = null;
+    let resolvedMyRig = '';
+    if (editRadioSelection === '__custom__') {
+      resolvedMyRig = editCustomMyRig.trim();
+    } else if (editRadioSelection) {
+      resolvedRadioId = editRadioSelection;
+      const matchedRadio = radios.find((r) => String(r.id) === editRadioSelection);
+      if (matchedRadio) {
+        resolvedMyRig = matchedRadio.name;
+      } else if (editTarget.radio_id && String(editTarget.radio_id) === editRadioSelection) {
+        resolvedMyRig = editTarget.my_rig || '';
+      }
+    }
+
+    let resolvedAntennaId = null;
+    let resolvedMyAntenna = '';
+    if (editAntennaSelection === '__custom__') {
+      resolvedMyAntenna = editCustomMyAntenna.trim();
+    } else if (editAntennaSelection) {
+      resolvedAntennaId = editAntennaSelection;
+      const matchedAntenna = antennas.find((a) => String(a.id) === editAntennaSelection);
+      if (matchedAntenna) {
+        resolvedMyAntenna = matchedAntenna.name;
+      } else if (editTarget.antenna_id && String(editTarget.antenna_id) === editAntennaSelection) {
+        resolvedMyAntenna = editTarget.my_antenna || '';
+      }
+    }
+
+    const parsedTxPwr = Number(editTxPwr);
+    const resolvedTxPwr = Number.isFinite(parsedTxPwr) && parsedTxPwr > 0 ? parsedTxPwr : 0;
+
     const payload = {
       ...editDraft,
       call: cleanCall,
@@ -1101,6 +1210,11 @@
       freq_hz: parsedHz,
       rx_band: editDraft.rx_band || '',
       rx_freq_hz: parsedRxHz,
+      radio_id: resolvedRadioId,
+      my_rig: resolvedMyRig,
+      antenna_id: resolvedAntennaId,
+      my_antenna: resolvedMyAntenna,
+      tx_pwr: resolvedTxPwr,
       name: editDraft.name.trim(),
       qth: editDraft.qth.trim(),
       grid: editDraft.grid.trim().toUpperCase(),
@@ -2057,6 +2171,104 @@
                 <input id="edit-rst-rcvd" type="text" class="input mono" bind:value={editDraft.rst_rcvd} />
               </div>
             </div>
+
+            <div class="pt-3 border-t border-border-muted flex flex-col gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="field">
+                  <label for="edit-radio">Radio</label>
+                  <select id="edit-radio" class="select" bind:value={editRadioSelection}>
+                    <option value="">None</option>
+                    {#if editPreservedRadio}
+                      <option value={editPreservedRadio.id}>{editPreservedRadio.label}</option>
+                    {/if}
+                    {#if clubRadios.length > 0}
+                      <optgroup label="Club gear">
+                        {#each clubRadios as r (r.id)}
+                          <option value={String(r.id)}>{r.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    {#if personalRadios.length > 0}
+                      <optgroup label="Personal gear">
+                        {#each personalRadios as r (r.id)}
+                          <option value={String(r.id)}>{r.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    <option value="__custom__">Custom...</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="edit-antenna">Antenna</label>
+                  <select id="edit-antenna" class="select" bind:value={editAntennaSelection}>
+                    <option value="">None</option>
+                    {#if editPreservedAntenna}
+                      <option value={editPreservedAntenna.id}>{editPreservedAntenna.label}</option>
+                    {/if}
+                    {#if clubAntennas.length > 0}
+                      <optgroup label="Club gear">
+                        {#each clubAntennas as a (a.id)}
+                          <option value={String(a.id)}>{a.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    {#if personalAntennas.length > 0}
+                      <optgroup label="Personal gear">
+                        {#each personalAntennas as a (a.id)}
+                          <option value={String(a.id)}>{a.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    <option value="__custom__">Custom...</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="edit-tx-pwr">TX Power (W)</label>
+                  <input
+                    id="edit-tx-pwr"
+                    type="number"
+                    step="any"
+                    min="0"
+                    class="input mono"
+                    placeholder="100"
+                    bind:value={editTxPwr}
+                  />
+                </div>
+              </div>
+
+              {#if editRadioSelection === '__custom__' || editAntennaSelection === '__custom__'}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {#if editRadioSelection === '__custom__'}
+                    <div class="field">
+                      <label for="edit-custom-rig">Custom radio (MY_RIG)</label>
+                      <input
+                        id="edit-custom-rig"
+                        type="text"
+                        class="input"
+                        maxlength="128"
+                        placeholder="Icom IC-7300"
+                        bind:value={editCustomMyRig}
+                      />
+                    </div>
+                  {/if}
+                  {#if editAntennaSelection === '__custom__'}
+                    <div class="field">
+                      <label for="edit-custom-antenna">Custom antenna (MY_ANTENNA)</label>
+                      <input
+                        id="edit-custom-antenna"
+                        type="text"
+                        class="input"
+                        maxlength="128"
+                        placeholder="40-10m EFHW"
+                        bind:value={editCustomMyAntenna}
+                      />
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
           </div>
         {:else if editActiveTab === 'edit-awards'}
           <div id="panel-edit-awards" role="tabpanel" aria-labelledby="tab-edit-awards" class="form-grid">
@@ -2457,6 +2669,24 @@
                       {[detailTarget.my_state, detailTarget.my_county].filter(Boolean).join(', ') || '--'}
                     </dd>
                   </div>
+                  {#if detailTarget.my_rig}
+                    <div>
+                      <dt class="text-xs text-muted">Radio (MY_RIG)</dt>
+                      <dd class="m-0 text-ink">{detailTarget.my_rig}</dd>
+                    </div>
+                  {/if}
+                  {#if detailTarget.my_antenna}
+                    <div>
+                      <dt class="text-xs text-muted">Antenna (MY_ANTENNA)</dt>
+                      <dd class="m-0 text-ink">{detailTarget.my_antenna}</dd>
+                    </div>
+                  {/if}
+                  {#if Number(detailTarget.tx_pwr) > 0}
+                    <div>
+                      <dt class="text-xs text-muted">Power (TX_PWR)</dt>
+                      <dd class="m-0 mono text-ink">{detailTarget.tx_pwr} W</dd>
+                    </div>
+                  {/if}
                   {#if detailTarget.my_iota || detailTarget.my_sota_ref || detailTarget.my_pota_ref || detailTarget.my_wwff_ref}
                     <div class="col-span-2 sm:col-span-4">
                       <dt class="text-xs text-muted">My activation references</dt>

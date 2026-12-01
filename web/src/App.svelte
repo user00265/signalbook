@@ -53,6 +53,7 @@
     { tab: 'preferences', label: 'Preferences' },
     { tab: 'logbooks', label: 'Logbooks' },
     { tab: 'locations', label: 'Station Locations' },
+    { tab: 'equipment', label: 'Radios & Antennas' },
     { tab: 'providers', label: 'Sync & Schedules' },
     { tab: 'lotw-certs', label: 'LoTW Certificates' },
     { tab: 'api-keys', label: 'API Keys' }
