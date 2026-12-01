@@ -207,9 +207,10 @@ func New(ctx context.Context, opts Options) (*App, error) {
 			"lotw.arrl.org":    {RequestsPerSecond: 1, Burst: 3},
 			"callook.info":     {RequestsPerSecond: 2, Burst: 5},
 			"dxqso.org":        {RequestsPerSecond: 1, Burst: 3},
-			"api.potacat.com":  {RequestsPerSecond: 1, Burst: 3},
-			"dcl.darc.de":      {RequestsPerSecond: 1, Burst: 3},
-			"qo100dx.club":     {RequestsPerSecond: 1, Burst: 3},
+			"api.potacat.com":             {RequestsPerSecond: 1, Burst: 3},
+			"dcl.darc.de":                 {RequestsPerSecond: 1, Burst: 3},
+			"qo100dx.club":                {RequestsPerSecond: 1, Burst: 3},
+			"nominatim.openstreetmap.org": {RequestsPerSecond: 1, Burst: 1},
 		},
 	}, logger)
 

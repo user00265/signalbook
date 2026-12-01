@@ -30,6 +30,9 @@ const (
 	TaskRefDataContestCalendar = "refdata.contest_calendar"
 	TaskRefDataDXpeditions     = "refdata.dxpeditions"
 	TaskRefDataAMSATStatus     = "refdata.amsat_status"
+	TaskRefDataCQZones         = "refdata.cq_zones"
+	TaskRefDataITUZones        = "refdata.itu_zones"
+	TaskRefDataAdmin1          = "refdata.admin1_boundaries"
 )
 
 const (
@@ -184,6 +187,27 @@ var refTaskDefs = []RefTaskDef{
 		Cadence:  "every 15m",
 		Interval: cadence15m,
 		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncAMSATStatus(ctx) },
+	},
+	{
+		Name:     TaskRefDataCQZones,
+		Label:    "CQ zone boundaries (GeoJSON)",
+		Cadence:  "monthly",
+		Interval: cadenceMonthly,
+		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncCQZones(ctx) },
+	},
+	{
+		Name:     TaskRefDataITUZones,
+		Label:    "ITU zone boundaries (GeoJSON)",
+		Cadence:  "monthly",
+		Interval: cadenceMonthly,
+		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncITUZones(ctx) },
+	},
+	{
+		Name:     TaskRefDataAdmin1,
+		Label:    "Administrative boundaries (Natural Earth Admin-1 GeoJSON)",
+		Cadence:  "monthly",
+		Interval: cadenceMonthly,
+		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncAdmin1Boundaries(ctx) },
 	},
 }
 

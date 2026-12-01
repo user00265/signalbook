@@ -3,7 +3,10 @@
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
+  import { lookupGrid } from '../lib/refdata.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
+  import AwardRefInput from '../lib/components/AwardRefInput.svelte';
+  import DxccSelect from '../lib/components/DxccSelect.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
@@ -1052,6 +1055,8 @@
       grid: qso.grid || '',
       country: qso.country || '',
       dxcc: qso.dxcc ? String(qso.dxcc) : '',
+      cq_zone: qso.cq_zone ? String(qso.cq_zone) : '',
+      itu_zone: qso.itu_zone ? String(qso.itu_zone) : '',
       state: qso.state || '',
       county: qso.county || '',
       iota: qso.iota || '',
@@ -1107,6 +1112,26 @@
   function handleEditBackdropClick(event) {
     if (event.target === editDialogEl) {
       closeEditModal();
+    }
+  }
+
+  async function handleEditGridBlur() {
+    if (!editDraft) return;
+    const trimmed = String(editDraft.grid || '').trim();
+    if (trimmed.length < 4) return;
+    const info = await lookupGrid(trimmed);
+    if (!info || !editDraft) return;
+    if (info.cq_zone && !String(editDraft.cq_zone || '').trim()) {
+      editDraft.cq_zone = String(info.cq_zone);
+    }
+    if (info.itu_zone && !String(editDraft.itu_zone || '').trim()) {
+      editDraft.itu_zone = String(info.itu_zone);
+    }
+    if (info.state && !String(editDraft.state || '').trim()) {
+      editDraft.state = info.state;
+    }
+    if (info.county && !String(editDraft.county || '').trim()) {
+      editDraft.county = info.county;
     }
   }
 
@@ -1220,6 +1245,8 @@
       grid: editDraft.grid.trim().toUpperCase(),
       country: editDraft.country.trim(),
       dxcc: Number(editDraft.dxcc) || 0,
+      cq_zone: Number(editDraft.cq_zone) || 0,
+      itu_zone: Number(editDraft.itu_zone) || 0,
       state: editDraft.state.trim().toUpperCase(),
       county: editDraft.county.trim(),
       iota: editDraft.iota.trim().toUpperCase(),
@@ -2285,19 +2312,42 @@
 
               <div class="field">
                 <label for="edit-grid">Grid square</label>
-                <input id="edit-grid" type="text" class="input mono uppercase" bind:value={editDraft.grid} />
+                <input
+                  id="edit-grid"
+                  type="text"
+                  class="input mono uppercase"
+                  bind:value={editDraft.grid}
+                  onblur={handleEditGridBlur}
+                />
               </div>
             </div>
 
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div class="field">
-                <label for="edit-country">Country</label>
-                <input id="edit-country" type="text" class="input" bind:value={editDraft.country} />
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div class="field sm:col-span-2">
+                <label for="edit-dxcc">DXCC</label>
+                <DxccSelect
+                  id="edit-dxcc"
+                  bind:value={editDraft.dxcc}
+                  allowEmpty={true}
+                  emptyLabel="Select DXCC entity"
+                />
               </div>
 
               <div class="field">
-                <label for="edit-dxcc">DXCC</label>
-                <input id="edit-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={editDraft.dxcc} />
+                <label for="edit-cq">CQ zone</label>
+                <input id="edit-cq" type="text" inputmode="numeric" class="input mono" bind:value={editDraft.cq_zone} />
+              </div>
+
+              <div class="field">
+                <label for="edit-itu">ITU zone</label>
+                <input id="edit-itu" type="text" inputmode="numeric" class="input mono" bind:value={editDraft.itu_zone} />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="edit-country">Country</label>
+                <input id="edit-country" type="text" class="input" bind:value={editDraft.country} />
               </div>
 
               <div class="field">
@@ -2314,22 +2364,22 @@
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div class="field">
                 <label for="edit-iota">IOTA</label>
-                <input id="edit-iota" type="text" class="input mono uppercase" bind:value={editDraft.iota} />
+                <AwardRefInput id="edit-iota" program="iota" bind:value={editDraft.iota} placeholder="NA-099" />
               </div>
 
               <div class="field">
                 <label for="edit-sota">SOTA</label>
-                <input id="edit-sota" type="text" class="input mono uppercase" bind:value={editDraft.sota_ref} />
+                <AwardRefInput id="edit-sota" program="sota" bind:value={editDraft.sota_ref} placeholder="W0C/FR-004" />
               </div>
 
               <div class="field">
                 <label for="edit-pota">POTA</label>
-                <input id="edit-pota" type="text" class="input mono uppercase" bind:value={editDraft.pota_ref} />
+                <AwardRefInput id="edit-pota" program="pota" bind:value={editDraft.pota_ref} placeholder="US-2485" />
               </div>
 
               <div class="field">
                 <label for="edit-wwff">WWFF</label>
-                <input id="edit-wwff" type="text" class="input mono uppercase" bind:value={editDraft.wwff_ref} />
+                <AwardRefInput id="edit-wwff" program="wwff" bind:value={editDraft.wwff_ref} placeholder="KFF-2485" />
               </div>
             </div>
           </div>

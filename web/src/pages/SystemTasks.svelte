@@ -47,13 +47,17 @@
     'refdata.contest_calendar': 'Contest Calendar',
     'refdata.contests': 'Contest Calendar',
     'refdata.dxpeditions': 'DXpeditions Calendar',
-    'refdata.amsat_status': 'AMSAT Satellite Status'
+    'refdata.amsat_status': 'AMSAT Satellite Status',
+    'refdata.cq_zones': 'CQ Zones GeoJSON Boundaries',
+    'refdata.itu_zones': 'ITU Zones GeoJSON Boundaries',
+    'refdata.admin1_boundaries': 'Admin-1 State & Province Boundaries'
   };
 
   const STYLIZED_WORDS = {
     adif: 'ADIF',
     amsat: 'AMSAT',
     clublog: 'ClubLog',
+    cq: 'CQ',
     darc: 'DARC',
     dcl: 'DCL',
     dok: 'DOK',
@@ -61,10 +65,12 @@
     dxpeditions: 'DXpeditions',
     dxqso: 'DxQSO',
     eqsl: 'eQSL',
+    geojson: 'GeoJSON',
     hamqsl: 'HamQSL',
     hamqth: 'HamQTH',
     hrdlog: 'HRDlog',
     iota: 'IOTA',
+    itu: 'ITU',
     lotw: 'LoTW',
     norad: 'NORAD',
     oqrs: 'OQRS',

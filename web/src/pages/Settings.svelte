@@ -1,6 +1,9 @@
 <script>
   import { api, ApiError } from '../lib/api.js';
+  import { lookupGrid } from '../lib/refdata.js';
+  import AwardRefInput from '../lib/components/AwardRefInput.svelte';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
+  import DxccSelect from '../lib/components/DxccSelect.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
 
@@ -339,6 +342,7 @@
   let locDefaultAntennaId = $state('');
   let locIsDefault = $state(false);
   let locatingGrid = $state(false);
+  let lookingUpLocGrid = $state(false);
   let showReapplyConfirm = $state(false);
   let reapplyConfirmed = $state(false);
 
@@ -487,9 +491,6 @@
   let pendingCertRequests = $state([]);
   let newReqCallsign = $state('');
   let newReqDXCC = $state('291');
-  let dxccEntities = $state([]);
-  let dxccLoaded = $state(false);
-  let dxccLoading = $state(false);
   let newReqName = $state('');
   let newReqEmail = $state('');
   let newReqAddress1 = $state('');
@@ -706,9 +707,6 @@
     if ((activeTab === 'providers' || activeTab === 'lotw-certs') && !providersLoaded && !providersLoading) {
       loadProvidersAndCerts();
     }
-    if (activeTab === 'lotw-certs' && !dxccLoaded && !dxccLoading) {
-      loadDxccEntities();
-    }
   });
 
   $effect(() => {
@@ -843,6 +841,7 @@
         const grid = latLonToMaidenhead(pos.coords.latitude, pos.coords.longitude);
         locGrid = grid;
         sectionMessage = `Set Maidenhead grid to ${grid} from browser location.`;
+        handleLocationGridLookup(false);
       },
       (err) => {
         locatingGrid = false;
@@ -853,6 +852,30 @@
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     );
+  }
+
+  async function handleLocationGridLookup(force = false) {
+    const trimmed = locGrid.trim();
+    if (trimmed.length < 4) return;
+    lookingUpLocGrid = true;
+    try {
+      const info = await lookupGrid(trimmed);
+      if (!info) return;
+      if (info.cq_zone && (force || !String(locCqZone).trim())) {
+        locCqZone = String(info.cq_zone);
+      }
+      if (info.itu_zone && (force || !String(locItuZone).trim())) {
+        locItuZone = String(info.itu_zone);
+      }
+      if (info.state && (force || !locState.trim())) {
+        locState = info.state;
+      }
+      if (info.county && (force || !locCounty.trim())) {
+        locCounty = info.county;
+      }
+    } finally {
+      lookingUpLocGrid = false;
+    }
   }
 
   function roleMeta(role) {
@@ -1825,19 +1848,6 @@
       return { variant: 'alert', label: text };
     }
     return { variant: 'worked', label: text };
-  }
-
-  async function loadDxccEntities() {
-    dxccLoading = true;
-    try {
-      const res = await api.get('/refdata/dxcc');
-      dxccEntities = Array.isArray(res?.items) ? res.items : [];
-      dxccLoaded = true;
-    } catch {
-      dxccEntities = [];
-    } finally {
-      dxccLoading = false;
-    }
   }
 
   async function loadProvidersAndCerts() {
@@ -3389,14 +3399,36 @@
                   </button>
                 </div>
 
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div class="field">
-                    <label for="loc-grid">Maidenhead grid</label>
-                    <input id="loc-grid" type="text" class="input mono" bind:value={locGrid} placeholder="EN34ab" />
+                    <div class="flex items-center justify-between gap-2">
+                      <label for="loc-grid">Maidenhead grid</label>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-ghost text-xs px-1.5 py-0.5 h-auto"
+                        disabled={lookingUpLocGrid || locGrid.trim().length < 4}
+                        onclick={() => handleLocationGridLookup(true)}
+                      >
+                        {lookingUpLocGrid ? 'Looking up...' : 'Fill from grid'}
+                      </button>
+                    </div>
+                    <input
+                      id="loc-grid"
+                      type="text"
+                      class="input mono"
+                      bind:value={locGrid}
+                      onblur={() => handleLocationGridLookup(false)}
+                      placeholder="EN34ab"
+                    />
                   </div>
                   <div class="field">
                     <label for="loc-dxcc">DXCC entity</label>
-                    <input id="loc-dxcc" type="text" inputmode="numeric" class="input mono" bind:value={locDxcc} placeholder="291" />
+                    <DxccSelect
+                      id="loc-dxcc"
+                      bind:value={locDxcc}
+                      allowEmpty={true}
+                      emptyLabel="Select DXCC entity"
+                    />
                   </div>
                   <div class="field">
                     <label for="loc-cq">CQ zone</label>
@@ -3432,19 +3464,19 @@
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div class="field">
                     <label for="loc-pota">POTA reference</label>
-                    <input id="loc-pota" type="text" class="input mono" bind:value={locPota} placeholder="US-2485" />
+                    <AwardRefInput id="loc-pota" program="pota" bind:value={locPota} placeholder="US-2485" />
                   </div>
                   <div class="field">
                     <label for="loc-sota">SOTA reference</label>
-                    <input id="loc-sota" type="text" class="input mono" bind:value={locSota} placeholder="W0M/..." />
+                    <AwardRefInput id="loc-sota" program="sota" bind:value={locSota} placeholder="W0M/..." />
                   </div>
                   <div class="field">
                     <label for="loc-iota">IOTA reference</label>
-                    <input id="loc-iota" type="text" class="input mono" bind:value={locIota} placeholder="NA-099" />
+                    <AwardRefInput id="loc-iota" program="iota" bind:value={locIota} placeholder="NA-099" />
                   </div>
                   <div class="field">
                     <label for="loc-wwff">WWFF reference</label>
-                    <input id="loc-wwff" type="text" class="input mono" bind:value={locWwff} placeholder="KFF-2485" />
+                    <AwardRefInput id="loc-wwff" program="wwff" bind:value={locWwff} placeholder="KFF-2485" />
                   </div>
                 </div>
               </div>
@@ -4835,15 +4867,7 @@
                   </div>
                   <div class="field">
                     <label for="lotw-req-dxcc">DXCC entity</label>
-                    <select id="lotw-req-dxcc" class="select" bind:value={newReqDXCC} required>
-                      {#if dxccEntities.length === 0}
-                        <option value="291">United States of America (291)</option>
-                      {:else}
-                        {#each dxccEntities as ent (ent.adif)}
-                          <option value={String(ent.adif)}>{ent.name} ({ent.adif})</option>
-                        {/each}
-                      {/if}
-                    </select>
+                    <DxccSelect id="lotw-req-dxcc" bind:value={newReqDXCC} allowEmpty={false} required />
                   </div>
                 </div>
                 <div class="field">

@@ -11,12 +11,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -28,6 +30,16 @@ type Config struct {
 	Settings      *settings.Service
 }
 
+type geoCacheEntry struct {
+	fetchedAt time.Time
+	features  []radio.GeoFeature
+}
+
+type gridCacheEntry struct {
+	result    GridLookupResult
+	expiresAt time.Time
+}
+
 // Service coordinates reference data downloads, parsing, and persistence.
 type Service struct {
 	db         *gorm.DB
@@ -35,6 +47,12 @@ type Service struct {
 	leases     lease.Store
 	cfg        Config
 	logger     *slog.Logger
+
+	geoMu    sync.RWMutex
+	geoCache map[string]geoCacheEntry
+
+	gridMu    sync.RWMutex
+	gridCache map[string]gridCacheEntry
 }
 
 // NewService constructs a reference data Service using injected dependencies.

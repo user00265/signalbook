@@ -4,7 +4,10 @@
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo } from '../lib/geo.js';
   import { defaultRst, formatHzToMHz, parseMHzToHz } from '../lib/rst.js';
+  import { lookupGrid } from '../lib/refdata.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
+  import AwardRefInput from '../lib/components/AwardRefInput.svelte';
+  import DxccSelect from '../lib/components/DxccSelect.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
@@ -359,6 +362,8 @@
   let grid = $state('');
   let country = $state('');
   let dxcc = $state('');
+  let cqZone = $state('');
+  let ituZone = $state('');
   let stateCode = $state('');
   let county = $state('');
   let iota = $state('');
@@ -1001,7 +1006,20 @@
     if (info.county && !county.trim()) county = info.county;
     if (info.country && !country.trim()) country = info.country;
     if (info.dxcc && !String(dxcc).trim()) dxcc = String(info.dxcc);
+    if (info.cq_zone && !String(cqZone).trim()) cqZone = String(info.cq_zone);
+    if (info.itu_zone && !String(ituZone).trim()) ituZone = String(info.itu_zone);
     if (info.iota && !iota.trim()) iota = info.iota;
+  }
+
+  async function handleGridBlur() {
+    const trimmed = grid.trim();
+    if (trimmed.length < 4) return;
+    const info = await lookupGrid(trimmed);
+    if (!info) return;
+    if (info.cq_zone && !String(cqZone).trim()) cqZone = String(info.cq_zone);
+    if (info.itu_zone && !String(ituZone).trim()) ituZone = String(info.itu_zone);
+    if (info.state && !stateCode.trim()) stateCode = info.state;
+    if (info.county && !county.trim()) county = info.county;
   }
 
   async function lookupCallbook(rawCall = call, { populate = true, signal = undefined } = {}) {
@@ -1253,8 +1271,8 @@
       country: country.trim() || preview?.country || '',
       country_code: preview?.country_code || '',
       dxcc: Number(dxcc) || preview?.dxcc || 0,
-      cq_zone: preview?.cq_zone || 0,
-      itu_zone: preview?.itu_zone || 0,
+      cq_zone: Number(cqZone) || preview?.cq_zone || 0,
+      itu_zone: Number(ituZone) || preview?.itu_zone || 0,
       state: stateCode.trim().toUpperCase(),
       county: county.trim(),
       iota: iota.trim().toUpperCase(),
@@ -1294,6 +1312,8 @@
       grid = '';
       country = '';
       dxcc = '';
+      cqZone = '';
+      ituZone = '';
       stateCode = '';
       county = '';
       iota = '';
@@ -1329,6 +1349,8 @@
     grid = '';
     country = '';
     dxcc = '';
+    cqZone = '';
+    ituZone = '';
     stateCode = '';
     county = '';
     iota = '';
@@ -1365,6 +1387,8 @@
     grid = '';
     country = '';
     dxcc = '';
+    cqZone = '';
+    ituZone = '';
     stateCode = '';
     county = '';
     iota = '';
@@ -1838,6 +1862,7 @@
                   placeholder="EN34"
                   aria-describedby="locator_info"
                   bind:value={grid}
+                  onblur={handleGridBlur}
                 />
               </div>
             </div>
@@ -1884,10 +1909,9 @@
                   {#if pinnedFields.pota}
                     <div class="field">
                       <label for="qso-pin-pota">POTA reference</label>
-                      <input
+                      <AwardRefInput
                         id="qso-pin-pota"
-                        type="text"
-                        class="input mono uppercase"
+                        program="pota"
                         placeholder="US-2485"
                         bind:value={potaRef}
                       />
@@ -1896,10 +1920,9 @@
                   {#if pinnedFields.sota}
                     <div class="field">
                       <label for="qso-pin-sota">SOTA reference</label>
-                      <input
+                      <AwardRefInput
                         id="qso-pin-sota"
-                        type="text"
-                        class="input mono uppercase"
+                        program="sota"
                         placeholder="W0C/FR-004"
                         bind:value={sotaRef}
                       />
@@ -1908,10 +1931,9 @@
                   {#if pinnedFields.iota}
                     <div class="field">
                       <label for="qso-pin-iota">IOTA reference</label>
-                      <input
+                      <AwardRefInput
                         id="qso-pin-iota"
-                        type="text"
-                        class="input mono uppercase"
+                        program="iota"
                         placeholder="NA-099"
                         bind:value={iota}
                       />
@@ -1920,10 +1942,9 @@
                   {#if pinnedFields.wwff}
                     <div class="field">
                       <label for="qso-pin-wwff">WWFF reference</label>
-                      <input
+                      <AwardRefInput
                         id="qso-pin-wwff"
-                        type="text"
-                        class="input mono uppercase"
+                        program="wwff"
                         placeholder="KFF-2485"
                         bind:value={wwffRef}
                       />
@@ -2170,7 +2191,7 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-3 gap-2.5">
+            <div class="grid grid-cols-2 gap-2.5">
               <div class="field">
                 <label for="qso-state">State</label>
                 <input
@@ -2194,17 +2215,43 @@
                   bind:value={county}
                 />
               </div>
+            </div>
 
-              <div class="field">
+            <div class="grid grid-cols-4 gap-2.5">
+              <div class="field col-span-2">
                 <label for="qso-dxcc">DXCC</label>
-                <input
+                <DxccSelect
                   id="qso-dxcc"
                   name="dxcc"
+                  bind:value={dxcc}
+                  allowEmpty={true}
+                  emptyLabel="Select DXCC entity"
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-cq">CQ zone</label>
+                <input
+                  id="qso-cq"
+                  name="cq_zone"
                   type="text"
                   inputmode="numeric"
                   class="input mono"
-                  placeholder="150"
-                  bind:value={dxcc}
+                  placeholder="4"
+                  bind:value={cqZone}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-itu">ITU zone</label>
+                <input
+                  id="qso-itu"
+                  name="itu_zone"
+                  type="text"
+                  inputmode="numeric"
+                  class="input mono"
+                  placeholder="7"
+                  bind:value={ituZone}
                 />
               </div>
             </div>
@@ -2212,11 +2259,10 @@
             <div class="grid grid-cols-2 gap-2.5">
               <div class="field">
                 <label for="qso-iota">IOTA</label>
-                <input
+                <AwardRefInput
                   id="qso-iota"
                   name="iota"
-                  type="text"
-                  class="input mono uppercase"
+                  program="iota"
                   placeholder="NA-099"
                   bind:value={iota}
                 />
@@ -2224,11 +2270,10 @@
 
               <div class="field">
                 <label for="qso-sota">SOTA</label>
-                <input
+                <AwardRefInput
                   id="qso-sota"
                   name="sota_ref"
-                  type="text"
-                  class="input mono uppercase"
+                  program="sota"
                   placeholder="W0C/FR-004"
                   bind:value={sotaRef}
                 />
@@ -2236,11 +2281,10 @@
 
               <div class="field">
                 <label for="qso-pota">POTA</label>
-                <input
+                <AwardRefInput
                   id="qso-pota"
                   name="pota_ref"
-                  type="text"
-                  class="input mono uppercase"
+                  program="pota"
                   placeholder="US-2485"
                   bind:value={potaRef}
                 />
@@ -2248,11 +2292,10 @@
 
               <div class="field">
                 <label for="qso-wwff">WWFF</label>
-                <input
+                <AwardRefInput
                   id="qso-wwff"
                   name="wwff_ref"
-                  type="text"
-                  class="input mono uppercase"
+                  program="wwff"
                   placeholder="KFF-2485"
                   bind:value={wwffRef}
                 />

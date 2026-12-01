@@ -935,3 +935,59 @@ func (s *server) handleRefdataDXCC(w http.ResponseWriter, r *http.Request) {
 		"items": items,
 	})
 }
+
+func (s *server) handleRefdataGridLookup(w http.ResponseWriter, r *http.Request) {
+	rawGrid := strings.TrimSpace(r.URL.Query().Get("grid"))
+	grid := strings.ToUpper(rawGrid)
+	lat, lon, ok := radio.GridToLatLon(grid)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "grid must be a valid 4- or 6-character Maidenhead locator")
+		return
+	}
+
+	if s.deps.DB == nil || s.deps.RefData == nil {
+		res := demoGridLookup(grid, lat, lon)
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	res, err := s.deps.RefData.LookupGrid(r.Context(), grid)
+	if err != nil {
+		if errors.Is(err, refdata.ErrInvalidGrid) {
+			writeError(w, http.StatusBadRequest, "grid must be a valid 4- or 6-character Maidenhead locator")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to look up grid metadata", "grid", grid, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to look up grid metadata")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
+func demoGridLookup(grid string, lat, lon float64) refdata.GridLookupResult {
+	res := refdata.GridLookupResult{
+		Grid:        grid,
+		Lat:         lat,
+		Lon:         lon,
+		CQZone:      4,
+		ITUZone:     7,
+		State:       "MN",
+		County:      "Hennepin",
+		CountryCode: "US",
+		Source:      "demo",
+	}
+	if len(grid) >= 4 {
+		switch grid[:4] {
+		case "FN31":
+			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 5, 8, "CT", "Hartford", "US"
+		case "IO91":
+			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 14, 27, "ENG", "", "GB"
+		case "JO62":
+			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 14, 28, "BE", "", "DE"
+		case "PM95":
+			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 25, 45, "13", "", "JP"
+		}
+	}
+	return res
+}
