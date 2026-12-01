@@ -13,6 +13,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/user00265/signalbook/internal/logx"
 )
 
 // OpenOptions configures a database connection pool.
@@ -43,12 +45,12 @@ func Open(ctx context.Context, opts OpenOptions, log *slog.Logger) (*gorm.DB, er
 
 	glog := gormlogger.Discard
 	if log != nil {
-		glog = gormlogger.NewSlogLogger(log, gormlogger.Config{
-			SlowThreshold:             200 * time.Millisecond,
-			IgnoreRecordNotFoundError: true,
-			ParameterizedQueries:      true,
-			LogLevel:                  gormlogger.Warn,
-		})
+		glog = &gormSlogLogger{
+			logger:               log.With("component", "db"),
+			slowThreshold:        200 * time.Millisecond,
+			ignoreRecordNotFound: true,
+			level:                gormlogger.Info,
+		}
 	}
 
 	gormDB, err := gorm.Open(dialector, &gorm.Config{
@@ -82,4 +84,62 @@ func Open(ctx context.Context, opts OpenOptions, log *slog.Logger) (*gorm.DB, er
 	}
 
 	return gormDB, nil
+}
+
+type gormSlogLogger struct {
+	logger               *slog.Logger
+	slowThreshold        time.Duration
+	ignoreRecordNotFound bool
+	level                gormlogger.LogLevel
+}
+
+func (l *gormSlogLogger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {
+	cp := *l
+	cp.level = level
+	return &cp
+}
+
+func (l *gormSlogLogger) Info(ctx context.Context, msg string, data ...any) {
+	if l.level >= gormlogger.Info && l.logger.Enabled(ctx, slog.LevelDebug) {
+		l.logger.DebugContext(ctx, "gorm info", "detail", fmt.Sprintf(msg, data...))
+	}
+}
+
+func (l *gormSlogLogger) Warn(ctx context.Context, msg string, data ...any) {
+	if l.level >= gormlogger.Warn && l.logger.Enabled(ctx, slog.LevelWarn) {
+		l.logger.WarnContext(ctx, "gorm warn", "detail", fmt.Sprintf(msg, data...))
+	}
+}
+
+func (l *gormSlogLogger) Error(ctx context.Context, msg string, data ...any) {
+	if l.level >= gormlogger.Error && l.logger.Enabled(ctx, slog.LevelError) {
+		l.logger.ErrorContext(ctx, "gorm error", "detail", fmt.Sprintf(msg, data...))
+	}
+}
+
+func (l *gormSlogLogger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
+	if l.level <= gormlogger.Silent {
+		return
+	}
+
+	elapsed := time.Since(begin)
+	switch {
+	case err != nil && (!l.ignoreRecordNotFound || !errors.Is(err, gorm.ErrRecordNotFound)):
+		if l.level >= gormlogger.Error && l.logger.Enabled(ctx, slog.LevelError) {
+			sql, rows := fc()
+			l.logger.ErrorContext(ctx, "sql query failed", "err", err, "elapsed", elapsed, "rows", rows, "sql", sql)
+		}
+	case l.slowThreshold > 0 && elapsed > l.slowThreshold:
+		if l.level >= gormlogger.Warn && l.logger.Enabled(ctx, slog.LevelWarn) {
+			sql, rows := fc()
+			l.logger.WarnContext(ctx, "slow sql query", "elapsed", elapsed, "threshold", l.slowThreshold, "rows", rows, "sql", sql)
+		}
+	case l.level >= gormlogger.Info && l.logger.Enabled(ctx, logx.LevelTrace):
+		sql, rows := fc()
+		l.logger.Log(ctx, logx.LevelTrace, "sql query", "elapsed", elapsed, "rows", rows, "sql", sql)
+	}
+}
+
+func (l *gormSlogLogger) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+	return sql, nil
 }

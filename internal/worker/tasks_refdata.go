@@ -217,7 +217,7 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 					"err", checkErr,
 				)
 			} else if !enabled {
-				logger.InfoContext(
+				logger.DebugContext(
 					ctx,
 					"skipping disabled reference data task",
 					"task", taskDef.Name,
@@ -226,6 +226,7 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 				return nil
 			}
 
+			start := time.Now()
 			result, runErr := taskDef.syncFn(ctx, svc)
 			if recErr := svc.RecordTaskRun(ctx, taskDef.Name, taskDef.Cadence, result, runErr); recErr != nil {
 				logger.WarnContext(
@@ -242,6 +243,7 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 					"reference data task failed",
 					"task", taskDef.Name,
 					"job_id", job.ID,
+					"duration", time.Since(start),
 					"err", runErr,
 				)
 				return runErr
@@ -253,6 +255,7 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 				"task", taskDef.Name,
 				"job_id", job.ID,
 				"result", result,
+				"duration", time.Since(start),
 			)
 			return nil
 		})

@@ -76,6 +76,7 @@ type retryTransport struct {
 	maxRetries  int
 	baseBackoff time.Duration
 	maxBackoff  time.Duration
+	logger      *slog.Logger
 }
 
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -84,6 +85,11 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	ctx := req.Context()
+	var host string
+	if req.URL != nil {
+		host = req.URL.Host
+	}
+
 	for attempt := 0; ; attempt++ {
 		attemptReq := req
 		if attempt > 0 {
@@ -107,6 +113,18 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				return nil, err
 			}
 			delay := t.backoffDelay(attempt)
+			if t.logger != nil {
+				t.logger.WarnContext(
+					ctx,
+					"retrying http request after error",
+					"method", req.Method,
+					"host", host,
+					"attempt", attempt+1,
+					"max_retries", t.maxRetries,
+					"backoff", delay,
+					"error", err,
+				)
+			}
 			if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
 				return nil, sleepErr
 			}
@@ -118,7 +136,21 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		delay := t.retryDelay(resp, attempt)
+		status := resp.StatusCode
 		drainAndClose(resp.Body)
+
+		if t.logger != nil {
+			t.logger.WarnContext(
+				ctx,
+				"retrying http request after status",
+				"method", req.Method,
+				"host", host,
+				"status", status,
+				"attempt", attempt+1,
+				"max_retries", t.maxRetries,
+				"backoff", delay,
+			)
+		}
 
 		if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
 			return nil, sleepErr

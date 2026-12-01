@@ -323,6 +323,13 @@ func (kr *Keyring) Status(ctx context.Context) ([]model.KeyringEntry, error) {
 	return entries, nil
 }
 
+// Summary returns the in-memory active DEK version and total loaded key count.
+func (kr *Keyring) Summary() (activeVersion int, keyCount int) {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return kr.activeVersion, len(kr.deks)
+}
+
 // Encrypt encrypts plaintext using the active DEK and binds table, column, rowID,
 // and key version into AES-256-GCM AAD.
 // Wire format: 4-byte big-endian key_version || 12-byte GCM nonce || GCM ciphertext+tag.

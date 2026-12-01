@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -64,6 +65,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 			return fmt.Errorf("worker: decode sync upload payload: %w", err)
 		}
 
+		start := time.Now()
 		report, err := svc.Upload(ctx, payload.LogbookID, payload.Provider)
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
@@ -79,6 +81,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 			"uploaded", report.Uploaded,
 			"skipped", report.Skipped,
 			"errors", report.Errors,
+			"duration", time.Since(start),
 		)
 		return nil
 	})
@@ -89,6 +92,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 			return fmt.Errorf("worker: decode sync download payload: %w", err)
 		}
 
+		start := time.Now()
 		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider)
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
@@ -104,6 +108,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 			"confirmed", report.Confirmed,
 			"skipped", report.Skipped,
 			"errors", report.Errors,
+			"duration", time.Since(start),
 		)
 		return nil
 	})

@@ -43,6 +43,7 @@ func (s *Service) UploadQSOs(
 	ctx context.Context,
 	logbookID, ownerType, ownerID string,
 ) (UploadReport, error) {
+	start := time.Now()
 	logbookID = strings.TrimSpace(logbookID)
 	ownerType = strings.TrimSpace(ownerType)
 	ownerID = strings.TrimSpace(ownerID)
@@ -148,6 +149,7 @@ func (s *Service) UploadQSOs(
 		"signed", totalReport.Signed,
 		"duplicates", totalReport.Duplicates,
 		"errors", totalReport.Errors,
+		"duration", time.Since(start),
 	)
 	return totalReport, nil
 }
@@ -286,6 +288,7 @@ func (s *Service) signAndUploadGroup(
 // on (call, band, main_mode, station_callsign), and updates lotw_qsl_rcvd without
 // overwriting user-entered fields.
 func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (DownloadReport, error) {
+	start := time.Now()
 	logbookID = strings.TrimSpace(logbookID)
 	if logbookID == "" {
 		return DownloadReport{}, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
@@ -387,6 +390,7 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (
 		"total", report.Total,
 		"confirmed", report.Confirmed,
 		"unmatched", report.Unmatched,
+		"duration", time.Since(start),
 	)
 	return report, nil
 }

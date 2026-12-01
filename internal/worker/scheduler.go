@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/user00265/signalbook/internal/logx"
 	"github.com/user00265/signalbook/internal/queue"
 )
 
@@ -78,6 +79,13 @@ func (r *Runtime) runScheduledTask(ctx context.Context, task ScheduledTask) {
 				continue
 			}
 			if !acquired {
+				r.logger.Log(
+					ctx,
+					logx.LevelTrace,
+					"schedule lease skipped",
+					"schedule", task.Name,
+					"task_type", task.TaskType,
+				)
 				continue
 			}
 
@@ -96,9 +104,9 @@ func (r *Runtime) runScheduledTask(ctx context.Context, task ScheduledTask) {
 				continue
 			}
 
-			r.logger.InfoContext(
+			r.logger.DebugContext(
 				ctx,
-				"enqueued scheduled task",
+				"schedule lease acquired and task enqueued",
 				"schedule", task.Name,
 				"task_type", task.TaskType,
 				"job_id", jobID,

@@ -10,6 +10,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/user00265/signalbook/internal/id"
+	"github.com/user00265/signalbook/internal/logx"
 )
 
 const (
@@ -78,6 +79,7 @@ func (q *RedisQueue) Enqueue(ctx context.Context, taskType string, payload []byt
 		return "", fmt.Errorf("queue: enqueue asynq task: %w", err)
 	}
 
+	q.logger.DebugContext(ctx, "enqueued job", "job_id", info.ID, "task_type", taskType)
 	return info.ID, nil
 }
 
@@ -90,6 +92,8 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 
 	srv := asynq.NewServer(q.redisOpt, asynq.Config{
 		Concurrency: q.concurrency,
+		Logger:      &asynqLogger{logger: q.logger.With("component", "asynq")},
+		LogLevel:    asynq.DebugLevel,
 	})
 
 	h := asynq.HandlerFunc(func(taskCtx context.Context, task *asynq.Task) error {
@@ -105,7 +109,27 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 			Attempts:    retried + 1,
 			MaxAttempts: maxRetry,
 		}
-		return handler(taskCtx, job)
+		err := handler(taskCtx, job)
+		if err != nil {
+			if retried < maxRetry {
+				q.logger.WarnContext(taskCtx, "job failed and will retry",
+					"job_id", job.ID,
+					"task_type", job.TaskType,
+					"attempt", job.Attempts,
+					"max_attempts", job.MaxAttempts,
+					"error", err,
+				)
+			} else {
+				q.logger.ErrorContext(taskCtx, "job exhausted retries",
+					"job_id", job.ID,
+					"task_type", job.TaskType,
+					"attempt", job.Attempts,
+					"max_attempts", job.MaxAttempts,
+					"error", err,
+				)
+			}
+		}
+		return err
 	})
 
 	if err := srv.Start(h); err != nil {
@@ -219,4 +243,28 @@ func mapTaskState(state asynq.TaskState) string {
 	default:
 		return StatusPending
 	}
+}
+
+type asynqLogger struct {
+	logger *slog.Logger
+}
+
+func (l *asynqLogger) Debug(args ...any) {
+	l.logger.Log(context.Background(), logx.LevelTrace, "asynq", "detail", fmt.Sprint(args...))
+}
+
+func (l *asynqLogger) Info(args ...any) {
+	l.logger.Log(context.Background(), slog.LevelDebug, "asynq", "detail", fmt.Sprint(args...))
+}
+
+func (l *asynqLogger) Warn(args ...any) {
+	l.logger.WarnContext(context.Background(), "asynq", "detail", fmt.Sprint(args...))
+}
+
+func (l *asynqLogger) Error(args ...any) {
+	l.logger.ErrorContext(context.Background(), "asynq", "detail", fmt.Sprint(args...))
+}
+
+func (l *asynqLogger) Fatal(args ...any) {
+	l.logger.ErrorContext(context.Background(), "asynq", "detail", fmt.Sprint(args...))
 }

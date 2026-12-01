@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/user00265/signalbook/internal/lotw"
 	"github.com/user00265/signalbook/internal/queue"
@@ -43,6 +44,7 @@ func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
 			return fmt.Errorf("worker: decode lotw upload payload: %w", err)
 		}
 
+		start := time.Now()
 		report, err := svc.UploadQSOs(ctx, payload.LogbookID, payload.OwnerType, payload.OwnerID)
 		if err != nil {
 			return fmt.Errorf("worker: lotw upload for logbook %s: %w", payload.LogbookID, err)
@@ -58,6 +60,7 @@ func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
 			"signed", report.Signed,
 			"duplicates", report.Duplicates,
 			"errors", report.Errors,
+			"duration", time.Since(start),
 		)
 		return nil
 	})
@@ -68,6 +71,7 @@ func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
 			return fmt.Errorf("worker: decode lotw download payload: %w", err)
 		}
 
+		start := time.Now()
 		report, err := svc.DownloadConfirmations(ctx, payload.LogbookID)
 		if err != nil {
 			return fmt.Errorf("worker: lotw download for logbook %s: %w", payload.LogbookID, err)
@@ -81,6 +85,7 @@ func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
 			"total", report.Total,
 			"confirmed", report.Confirmed,
 			"unmatched", report.Unmatched,
+			"duration", time.Since(start),
 		)
 		return nil
 	})

@@ -4,6 +4,7 @@ package migrate
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/pressly/goose/v3"
@@ -12,7 +13,7 @@ import (
 )
 
 // NewProvider constructs a Goose migration provider for the given GORM handle and SQL driver.
-func NewProvider(gormDB *gorm.DB, driver string) (*goose.Provider, error) {
+func NewProvider(gormDB *gorm.DB, driver string, logger *slog.Logger) (*goose.Provider, error) {
 	if gormDB == nil {
 		return nil, errors.New("migrate: gormDB is required")
 	}
@@ -56,7 +57,15 @@ func NewProvider(gormDB *gorm.DB, driver string) (*goose.Provider, error) {
 		v0008OQRSMigration(gormDB),
 	}
 
-	provider, err := goose.NewProvider(dialect, sqlDB, nil, goose.WithGoMigrations(migrations...), lockOpt)
+	opts := []goose.ProviderOption{
+		goose.WithGoMigrations(migrations...),
+		lockOpt,
+	}
+	if logger != nil {
+		opts = append(opts, goose.WithSlog(logger.With("component", "migrate")))
+	}
+
+	provider, err := goose.NewProvider(dialect, sqlDB, nil, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("migrate: create goose provider: %w", err)
 	}

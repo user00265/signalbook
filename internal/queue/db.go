@@ -95,6 +95,7 @@ func (q *DBQueue) Enqueue(ctx context.Context, taskType string, payload []byte, 
 		return "", fmt.Errorf("queue: insert job: %w", err)
 	}
 
+	q.logger.DebugContext(ctx, "enqueued job", "job_id", jobID, "task_type", taskType)
 	return jobID, nil
 }
 
@@ -240,10 +241,10 @@ func (q *DBQueue) finishJob(ctx context.Context, job Job, runErr error) {
 		q.logger.WarnContext(finishCtx, "job failed and rescheduled",
 			"job_id", job.ID,
 			"task_type", job.TaskType,
-			"attempts", job.Attempts,
+			"attempt", job.Attempts,
 			"max_attempts", job.MaxAttempts,
 			"next_run_at", nextRun,
-			"err", runErr,
+			"error", runErr,
 		)
 		return
 	}
@@ -258,15 +259,15 @@ func (q *DBQueue) finishJob(ctx context.Context, job Job, runErr error) {
 			"locked_at":  nil,
 			"updated_at": now,
 		}).Error; err != nil {
-		q.logger.ErrorContext(finishCtx, "mark job failed error", "job_id", job.ID, "task_type", job.TaskType, "err", err)
+		q.logger.ErrorContext(finishCtx, "mark job failed error", "job_id", job.ID, "task_type", job.TaskType, "error", err)
 		return
 	}
 	q.logger.ErrorContext(finishCtx, "job exhausted retries",
 		"job_id", job.ID,
 		"task_type", job.TaskType,
-		"attempts", job.Attempts,
+		"attempt", job.Attempts,
 		"max_attempts", job.MaxAttempts,
-		"err", runErr,
+		"error", runErr,
 	)
 }
 

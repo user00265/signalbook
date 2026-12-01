@@ -141,8 +141,10 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		entry, ok := s.cache[cacheKey]
 		s.mu.RUnlock()
 		if ok && time.Now().Before(entry.expiresAt) {
+			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", entry.result.Source)
 			return entry.result, nil
 		}
+		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", call)
 	}
 
 	accounts, err := s.loadUserAccounts(ctx, userID)

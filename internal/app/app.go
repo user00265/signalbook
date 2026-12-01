@@ -29,6 +29,7 @@ import (
 	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/logx"
 	"github.com/user00265/signalbook/internal/lotw"
 	"github.com/user00265/signalbook/internal/mailer"
 	"github.com/user00265/signalbook/internal/qso"
@@ -100,12 +101,30 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: load config: %w", err)
 	}
 
-	logger := newLogger(cfg.Log)
+	logger := logx.New(cfg.Log.Level, cfg.Log.Format)
 
 	instanceID, err := id.New()
 	if err != nil {
 		return nil, fmt.Errorf("app: generate instance id: %w", err)
 	}
+
+	logger.InfoContext(
+		ctx,
+		"starting signalbook",
+		"role", opts.Role,
+		"version", Version,
+		"instance_id", instanceID,
+		"log_level", cfg.Log.Level,
+		"log_format", cfg.Log.Format,
+		"db_driver", cfg.Database.Driver,
+		"redis_enabled", strings.TrimSpace(cfg.Redis.Addr) != "",
+		"encryption_enabled", cfg.Encryption.Enabled,
+		"storage_backend", cfg.Storage.Backend,
+		"oidc_enabled", cfg.OIDC.Enabled,
+		"trusted_proxies", len(cfg.Proxy.TrustedProxies),
+		"listen_addrs", cfg.Server.ListenAddrs,
+		"listen_port", cfg.Server.ListenPort,
+	)
 
 	gormDB, err := db.Open(ctx, db.OpenOptions{
 		Driver:          cfg.Database.Driver,
@@ -134,7 +153,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 
 	switch opts.Role {
 	case "frontend", "serve":
-		migProvider, err := migrate.NewProvider(gormDB, cfg.Database.Driver)
+		migProvider, err := migrate.NewProvider(gormDB, cfg.Database.Driver, logger)
 		if err != nil {
 			return nil, fmt.Errorf("app: create migration provider: %w", err)
 		}
@@ -164,6 +183,12 @@ func New(ctx context.Context, opts Options) (*App, error) {
 			return nil, fmt.Errorf("app: register encryption plugin: %w", err)
 		}
 		a.Keyring = kr
+		activeVer, keyCount := kr.Summary()
+		if keyCount == 0 {
+			logger.InfoContext(ctx, "keyring initialized", "active_version", activeVer, "key_count", keyCount)
+		} else {
+			logger.InfoContext(ctx, "keyring loaded", "active_version", activeVer, "key_count", keyCount)
+		}
 	}
 
 	a.HTTPClient = httpx.NewClient(httpx.Options{
@@ -350,7 +375,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 
 // NewDemo constructs a lightweight frontend-only App backed by in-memory
 // sessions and realistic demo data, requiring no database, Redis, or encryption key.
-func NewDemo(_ context.Context, configPath string, listenAddrs []string, listenPort int) (*App, error) {
+func NewDemo(ctx context.Context, configPath string, listenAddrs []string, listenPort int) (*App, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("app: load config: %w", err)
@@ -365,12 +390,30 @@ func NewDemo(_ context.Context, configPath string, listenAddrs []string, listenP
 		return nil, fmt.Errorf("app: validate demo config: %w", err)
 	}
 
-	logger := newLogger(cfg.Log)
+	logger := logx.New(cfg.Log.Level, cfg.Log.Format)
 
 	instanceID, err := id.New()
 	if err != nil {
 		return nil, fmt.Errorf("app: generate instance id: %w", err)
 	}
+
+	logger.InfoContext(
+		ctx,
+		"starting signalbook",
+		"role", "demo",
+		"version", Version,
+		"instance_id", instanceID,
+		"log_level", cfg.Log.Level,
+		"log_format", cfg.Log.Format,
+		"db_driver", "memory",
+		"redis_enabled", false,
+		"encryption_enabled", false,
+		"storage_backend", "memory",
+		"oidc_enabled", false,
+		"trusted_proxies", len(cfg.Proxy.TrustedProxies),
+		"listen_addrs", cfg.Server.ListenAddrs,
+		"listen_port", cfg.Server.ListenPort,
+	)
 
 	settingsSvc := settings.NewService(nil)
 	sessions := session.NewMemory()
@@ -429,6 +472,7 @@ func (a *App) RunServe(ctx context.Context) error {
 		ReadTimeout:  a.Config.Server.ReadTimeout,
 		WriteTimeout: a.Config.Server.WriteTimeout,
 		IdleTimeout:  a.Config.Server.IdleTimeout,
+		ErrorLog:     slog.NewLogLogger(a.Logger.Handler(), slog.LevelWarn),
 		BaseContext: func(_ net.Listener) context.Context {
 			return ctx
 		},
@@ -498,7 +542,7 @@ func waitForSchemaReady(ctx context.Context, gormDB *gorm.DB, driver string, log
 	logged := false
 	for {
 		if gormDB.Migrator().HasTable("keyring") {
-			migProvider, err := migrate.NewProvider(gormDB, driver)
+			migProvider, err := migrate.NewProvider(gormDB, driver, logger)
 			if err != nil {
 				return fmt.Errorf("app: create migration provider: %w", err)
 			}
@@ -524,7 +568,7 @@ func waitForSchemaReady(ctx context.Context, gormDB *gorm.DB, driver string, log
 
 // RunMigrate executes a schema migration command (up, down, clear, status).
 func (a *App) RunMigrate(ctx context.Context, action string) error {
-	provider, err := migrate.NewProvider(a.DB, a.Config.Database.Driver)
+	provider, err := migrate.NewProvider(a.DB, a.Config.Database.Driver, a.Logger)
 	if err != nil {
 		return fmt.Errorf("app: create migration provider: %w", err)
 	}
@@ -997,13 +1041,20 @@ func (a *App) recordHeartbeat(ctx context.Context, hb model.InstanceHeartbeat) {
 		if ctx.Err() != nil {
 			return
 		}
-		a.Logger.ErrorContext(
+		a.Logger.WarnContext(
 			ctx,
 			"failed to record frontend heartbeat",
 			"instance_id", hb.InstanceID,
-			"err", err,
+			"error", err,
 		)
+		return
 	}
+	a.Logger.DebugContext(
+		ctx,
+		"recorded frontend heartbeat",
+		"instance_id", hb.InstanceID,
+		"ttl", a.Config.Worker.HeartbeatTTL,
+	)
 }
 
 func newKEKProvider(cfg config.EncryptionConfig) (crypto.KEKProvider, error) {
@@ -1017,24 +1068,4 @@ func newKEKProvider(cfg config.EncryptionConfig) (crypto.KEKProvider, error) {
 		"%w: set SIGNALBOOK_ENCRYPTION_KEY_FILE or SIGNALBOOK_ENCRYPTION_KEY (or set SIGNALBOOK_ENCRYPTION_ENABLED=false)",
 		crypto.ErrMissingKEK,
 	)
-}
-
-func newLogger(cfg config.LogConfig) *slog.Logger {
-	var level slog.Level
-	switch cfg.Level {
-	case "debug":
-		level = slog.LevelDebug
-	case "warn":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
-	default:
-		level = slog.LevelInfo
-	}
-
-	opts := &slog.HandlerOptions{Level: level}
-	if cfg.Format == "text" {
-		return slog.New(slog.NewTextHandler(os.Stderr, opts))
-	}
-	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
 }

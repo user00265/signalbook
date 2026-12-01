@@ -231,11 +231,18 @@ func (r *Runtime) recordHeartbeat(ctx context.Context, hb model.InstanceHeartbea
 		if ctx.Err() != nil {
 			return
 		}
-		r.logger.ErrorContext(
+		r.logger.WarnContext(
 			ctx,
 			"failed to record worker heartbeat",
 			"instance_id", hb.InstanceID,
-			"err", err,
+			"error", err,
 		)
+		return
 	}
+	r.logger.DebugContext(
+		ctx,
+		"recorded worker heartbeat",
+		"instance_id", hb.InstanceID,
+		"ttl", r.opts.HeartbeatTTL,
+	)
 }

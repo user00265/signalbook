@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/anthdm/hollywood/actor"
 
@@ -87,6 +88,15 @@ func (r *jobRunnerActor) Receive(c *actor.Context) {
 }
 
 func (r *jobRunnerActor) execute(msg jobMsg) (err error) {
+	start := time.Now()
+	r.logger.DebugContext(
+		msg.ctx,
+		"dispatching job",
+		"job_id", msg.job.ID,
+		"task_type", msg.job.TaskType,
+		"attempt", msg.job.Attempts,
+	)
+
 	defer func() {
 		if rec := recover(); rec != nil {
 			r.logger.ErrorContext(
@@ -100,5 +110,16 @@ func (r *jobRunnerActor) execute(msg jobMsg) (err error) {
 		}
 	}()
 
-	return r.fn(msg.ctx, msg.job)
+	err = r.fn(msg.ctx, msg.job)
+	if err == nil {
+		r.logger.DebugContext(
+			msg.ctx,
+			"job completed",
+			"job_id", msg.job.ID,
+			"task_type", msg.job.TaskType,
+			"attempt", msg.job.Attempts,
+			"duration", time.Since(start),
+		)
+	}
+	return err
 }

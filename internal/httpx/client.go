@@ -87,6 +87,7 @@ func NewClient(opts Options, logger *slog.Logger) *http.Client {
 		maxRetries:  maxRetries,
 		baseBackoff: baseBackoff,
 		maxBackoff:  maxBackoff,
+		logger:      logger,
 	}
 	rt = &userAgentTransport{
 		next:      rt,

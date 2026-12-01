@@ -89,6 +89,7 @@ func (s *Service) Send(ctx context.Context, to, replyTo, subject, body string, f
 		return fmt.Errorf("mailer: load SMTP password: %w", err)
 	}
 
+	start := time.Now()
 	addr := net.JoinHostPort(appCfg.SMTPHost, strconv.Itoa(appCfg.SMTPPort))
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	tlsCfg := &tls.Config{
@@ -154,6 +155,14 @@ func (s *Service) Send(ctx context.Context, to, replyTo, subject, body string, f
 	if err := client.Quit(); err != nil {
 		return fmt.Errorf("mailer: quit: %w", err)
 	}
+	s.logger.DebugContext(
+		ctx,
+		"delivered email",
+		"to", to,
+		"subject", subject,
+		"smtp_host", appCfg.SMTPHost,
+		"duration", time.Since(start),
+	)
 	return nil
 }
 
