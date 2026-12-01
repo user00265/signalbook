@@ -299,7 +299,20 @@ func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTo
 			}
 		}
 
+		var adminCount int64
+		if err := tx.Model(&model.User{}).Where("is_admin = ?", true).Count(&adminCount).Error; err != nil {
+			return fmt.Errorf("count admin users: %w", err)
+		}
+		isFirstRunAdmin := adminCount == 0
+
 		if linkedExisting {
+			if isFirstRunAdmin && !existingUser.IsAdmin {
+				existingUser.IsAdmin = true
+				existingUser.UpdatedAt = now
+				if err := tx.Model(&existingUser).Update("is_admin", true).Error; err != nil {
+					return fmt.Errorf("promote first-run oidc admin: %w", err)
+				}
+			}
 			identID, err := id.New()
 			if err != nil {
 				return fmt.Errorf("generate oidc identity id: %w", err)
@@ -322,13 +335,16 @@ func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTo
 			return nil
 		}
 
-		if !s.deps.Config.OIDC.AutoProvision {
+		if !isFirstRunAdmin && !s.deps.Config.OIDC.AutoProvision {
 			return errOIDCProvisionDisabled
 		}
 
-		user, err := s.provisionOIDCUserTx(tx, tok, emailBlindIndex, expiresAt, now)
+		user, err := s.provisionOIDCUserTx(tx, tok, emailBlindIndex, expiresAt, now, isFirstRunAdmin)
 		if err != nil {
 			return err
+		}
+		if isFirstRunAdmin {
+			s.deps.Logger.InfoContext(ctx, "provisioned first-run OIDC administrator", "user_id", user.ID, "username", user.Username, "issuer", tok.Issuer)
 		}
 		resolved = user
 		return nil
@@ -345,6 +361,7 @@ func (s *server) provisionOIDCUserTx(
 	emailBlindIndex string,
 	expiresAt *time.Time,
 	now time.Time,
+	isAdmin bool,
 ) (model.User, error) {
 	baseUsername := deriveOIDCUsername(tok)
 	username := baseUsername
@@ -406,7 +423,7 @@ func (s *server) provisionOIDCUserTx(
 		PasswordHash:    "",
 		ActiveCallsign:  callsign,
 		Timezone:        "UTC",
-		IsAdmin:         false,
+		IsAdmin:         isAdmin,
 		Disabled:        false,
 		CreatedAt:       now,
 		UpdatedAt:       now,

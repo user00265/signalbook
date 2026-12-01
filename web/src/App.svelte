@@ -141,8 +141,9 @@
   let awardsPersonalScope = $state(false);
   let adminInitialTab = $state('general');
 
-  // Login, First-Run Setup, Registration, Forgot Password, and Invite/Reset Token form state
-  let authTab = $state('login'); // 'login' | 'register' | 'setup' | 'forgot' | 'token'
+  // Login, Registration, Forgot Password, and Invite/Reset Token form state
+  let authTab = $state('login'); // 'login' | 'register' | 'forgot' | 'token'
+  let setupShowLocalForm = $state(false);
   let authSubmitting = $state(false);
   let authError = $state('');
   let authNotice = $state('');
@@ -168,22 +169,13 @@
   let setupConfirmPassword = $state('');
 
   let authTabs = $derived.by(() => {
-    if (needsSetup) {
-      return [
-        { id: 'login', label: 'Sign in' },
-        { id: 'setup', label: 'First-run setup' }
-      ];
-    }
     if (openRegistration) {
       return [
         { id: 'login', label: 'Sign in' },
         { id: 'register', label: 'Create an account' }
       ];
     }
-    return [
-      { id: 'login', label: 'Sign in' },
-      { id: 'setup', label: 'First-run setup' }
-    ];
+    return [];
   });
 
   let activeLogbook = $derived(
@@ -322,7 +314,7 @@
 
   let sessionBooted = false;
   $effect(() => {
-    if (!publicOQRS && !sessionBooted) {
+    if (!sessionBooted) {
       sessionBooted = true;
       bootstrapSession();
     }
@@ -507,11 +499,9 @@
     }
 
     if (setupResult.status === 'fulfilled') {
-      if (setupResult.value?.needs_setup === true) {
-        needsSetup = true;
-        authTab = 'setup';
-      } else {
-        needsSetup = false;
+      needsSetup = setupResult.value?.needs_setup === true;
+      if (needsSetup) {
+        setupShowLocalForm = false;
       }
       if (typeof setupResult.value?.local_auth_enabled === 'boolean') {
         localAuthEnabled = setupResult.value.local_auth_enabled;
@@ -527,6 +517,11 @@
     } else {
       needsSetup = false;
       oidcEnabled = false;
+    }
+
+    if (needsSetup) {
+      authStatus = 'unauthenticated';
+      return;
     }
 
     if (typeof window !== 'undefined') {
@@ -658,6 +653,15 @@
       });
       currentUser = res?.user || { username, email, active_callsign: callsign };
       needsSetup = false;
+      setupShowLocalForm = false;
+      authTab = 'login';
+      if (publicOQRS) {
+        publicOQRS = null;
+        if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.history.replaceState({}, '', '/');
+        }
+        currentRoute = 'dashboard';
+      }
       setupPassword = '';
       setupConfirmPassword = '';
       await loadSessionContext();
@@ -734,9 +738,7 @@
 
   <ProxyWarningBanner visible={proxyWarning.detected} docsUrl={proxyWarning.docsUrl} />
 
-  {#if publicOQRS}
-    <PublicOQRS initialStation={publicOQRS.station} onSignIn={handlePublicOQRSSignIn} />
-  {:else if authStatus === 'checking'}
+  {#if authStatus === 'checking'}
     <main id="main-content" class="max-w-[560px] mx-auto w-full px-4 py-12 flex-1 flex flex-col justify-center">
       <StateBox
         state="loading"
@@ -744,347 +746,75 @@
         message="Checking your active session and station configuration."
       />
     </main>
-  {:else if authStatus === 'unauthenticated'}
-    <header class="sticky top-0 z-40 bg-surface border-b border-border">
-      <div class="max-w-[1040px] mx-auto px-4 lg:px-6 h-14 flex items-center justify-between gap-3">
-        <div class="inline-flex items-center gap-2.5 font-bold text-base text-ink">
-          <img src="/favicon.svg" alt="" class="w-7 h-7 rounded-md shrink-0" aria-hidden="true" />
+  {:else if publicOQRS && !needsSetup}
+    <PublicOQRS initialStation={publicOQRS.station} onSignIn={handlePublicOQRSSignIn} />
+  {:else if needsSetup || authStatus === 'unauthenticated'}
+    <main
+      id="main-content"
+      class="flex-1 flex flex-col items-center justify-center px-4 py-10 w-full"
+    >
+      <div class="w-full max-w-[420px] flex flex-col gap-5">
+        <div class="flex items-center justify-center gap-2.5 font-bold text-lg text-ink">
+          <img src="/favicon.svg" alt="" class="w-8 h-8 rounded-md shrink-0" aria-hidden="true" />
           <span>Signal Book</span>
         </div>
 
-        <div class="flex items-center gap-2.5">
-          <div
-            class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-border bg-subtle text-xs mono tabular-nums whitespace-nowrap"
-            aria-label="Current UTC time"
-          >
-            <span class="hidden sm:inline text-muted">{utcNow.date}</span>
-            <span class="font-medium text-ink">{utcNow.time}</span>
+      {#if needsSetup}
+        <section class="card" aria-label="First-time setup">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">First-time setup</h2>
+              <p class="card-subtitle">
+                Create at least one administrator account before using Signal Book.
+              </p>
+            </div>
           </div>
 
-          <button
-            type="button"
-            class="btn btn-sm"
-            onclick={toggleTheme}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          >
-            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
-          </button>
-        </div>
-      </div>
-    </header>
+          <div class="card-body">
+            {#if authNotice}
+              <div class="alert alert-info mb-4" role="status">
+                <p>{authNotice}</p>
+              </div>
+            {/if}
 
-    <main
-      id="main-content"
-      class="flex-1 max-w-[1040px] mx-auto w-full px-4 lg:px-6 py-10 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(320px,440px)] gap-8 lg:gap-12 items-center"
-    >
-      <section class="flex flex-col gap-4" aria-label="About Signal Book">
-        <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink">
-          Amateur radio logbook built for multi-station operation
-        </h1>
-        <p class="text-muted max-w-[48ch] leading-relaxed">
-          Log contacts in UTC, track paper and electronic QSL confirmations, monitor solar
-          conditions, and coordinate club or portable logbooks from one instance.
-        </p>
+            {#if authError}
+              <div class="alert alert-error mb-4" role="alert">
+                <p>{authError}</p>
+              </div>
+            {/if}
 
-        <ul class="list-none m-0 pt-4 border-t border-border grid gap-2 text-sm">
-          <li class="flex items-baseline justify-between gap-3">
-            <span class="text-muted">Station clock</span>
-            <span class="mono tabular-nums text-ink">{utcNow.date} {utcNow.time}</span>
-          </li>
-          <li class="flex items-baseline justify-between gap-3">
-            <span class="text-muted">ADIF target</span>
-            <span class="mono tabular-nums text-ink">3.1.8</span>
-          </li>
-          {#if appVersion}
-            <li class="flex items-baseline justify-between gap-3">
-              <span class="text-muted">Server version</span>
-              <span class="mono tabular-nums text-ink">{appVersion}</span>
-            </li>
-          {/if}
-        </ul>
-      </section>
-
-      <section class="card" aria-label="Account access">
-        <div class="px-5 pt-3">
-          <TabBar
-            tabs={authTabs}
-            active={authTab}
-            ariaLabel="Authentication mode"
-            onSelect={(id) => {
-              authTab = id;
-              authError = '';
-              authNotice = '';
-            }}
-          />
-        </div>
-
-        <div class="card-body">
-          {#if authNotice}
-            <div class="alert alert-info mb-4" role="status">
-              <p>{authNotice}</p>
-            </div>
-          {/if}
-
-          {#if authError}
-            <div class="alert alert-error mb-4" role="alert">
-              <p>{authError}</p>
-            </div>
-          {/if}
-
-          {#if authTab === 'login'}
-            <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
-              <form class="form-grid" onsubmit={handleLoginSubmit} novalidate>
-                <div class="field">
-                  <label for="login-username">Username or callsign</label>
-                  <input
-                    id="login-username"
-                    name="username"
-                    type="text"
-                    class="input mono"
-                    autocomplete="username"
-                    bind:value={loginUsername}
-                    required
-                  />
+            {#if oidcEnabled && !setupShowLocalForm}
+              <div class="form-grid">
+                <div>
+                  <a href="/api/auth/oidc/login" class="btn btn-primary w-full no-underline">
+                    Sign in with {oidcDisplayName}
+                  </a>
+                  <p class="field-hint mt-2">
+                    Signing in with {oidcDisplayName} will automatically create the first
+                    administrator account.
+                  </p>
                 </div>
 
-                <div class="field">
-                  <label for="login-password">Password</label>
-                  <input
-                    id="login-password"
-                    name="password"
-                    type="password"
-                    class="input"
-                    autocomplete="current-password"
-                    bind:value={loginPassword}
-                    required
-                  />
-                </div>
-
-                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
-                  {authSubmitting ? 'Signing in...' : 'Sign in'}
-                </button>
-              </form>
-
-              {#if localAuthEnabled || (openRegistration && !needsSetup)}
-                <div class="mt-3 flex flex-wrap items-center justify-center gap-4">
-                  {#if localAuthEnabled}
-                    <button
-                      type="button"
-                      class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
-                      onclick={() => {
-                        authTab = 'forgot';
-                        authError = '';
-                        authNotice = '';
-                      }}
-                    >
-                      Forgot password?
-                    </button>
-                  {/if}
-                  {#if openRegistration && !needsSetup}
-                    <button
-                      type="button"
-                      class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
-                      onclick={() => {
-                        authTab = 'register';
-                        authError = '';
-                        authNotice = '';
-                      }}
-                    >
-                      Create an account
-                    </button>
-                  {/if}
-                </div>
-              {/if}
-
-              {#if oidcEnabled}
-                <div class="flex items-center gap-3 my-4 text-xs text-muted" role="separator">
+                <div class="flex items-center gap-3 text-xs text-muted" role="separator">
                   <span class="h-px flex-1 bg-border-muted"></span>
                   <span>or</span>
                   <span class="h-px flex-1 bg-border-muted"></span>
                 </div>
-                <a href="/api/auth/oidc/login" class="btn w-full no-underline">
-                  Sign in with {oidcDisplayName}
-                </a>
-              {/if}
-            </div>
-          {:else if authTab === 'register'}
-            <div id="panel-register" role="tabpanel" aria-labelledby="tab-register">
-              <form class="form-grid" onsubmit={handleRegisterSubmit} novalidate>
-                <p class="field-hint">
-                  Create a Signal Book account with your active station callsign.
-                </p>
 
-                <div class="form-row">
-                  <div class="field">
-                    <label for="reg-username">Username</label>
-                    <input
-                      id="reg-username"
-                      name="username"
-                      type="text"
-                      class="input"
-                      autocomplete="username"
-                      bind:value={regUsername}
-                      required
-                    />
-                  </div>
-
-                  <div class="field">
-                    <label for="reg-callsign">Active callsign</label>
-                    <input
-                      id="reg-callsign"
-                      name="callsign"
-                      type="text"
-                      class="input mono"
-                      placeholder="W1AW"
-                      bind:value={regCallsign}
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div class="field">
-                  <label for="reg-email">Email address</label>
-                  <input
-                    id="reg-email"
-                    name="email"
-                    type="email"
-                    class="input"
-                    autocomplete="email"
-                    bind:value={regEmail}
-                    required
-                  />
-                </div>
-
-                <div class="form-row">
-                  <div class="field">
-                    <label for="reg-password">Password</label>
-                    <input
-                      id="reg-password"
-                      name="password"
-                      type="password"
-                      class="input"
-                      autocomplete="new-password"
-                      bind:value={regPassword}
-                      required
-                    />
-                    <span class="field-hint">At least 8 characters.</span>
-                  </div>
-
-                  <div class="field">
-                    <label for="reg-confirm">Confirm password</label>
-                    <input
-                      id="reg-confirm"
-                      name="confirmPassword"
-                      type="password"
-                      class="input"
-                      autocomplete="new-password"
-                      bind:value={regConfirmPassword}
-                      required
-                    />
-                  </div>
-                </div>
-
-                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
-                  {authSubmitting ? 'Creating account...' : 'Create account'}
+                <button
+                  type="button"
+                  class="btn btn-secondary w-full"
+                  onclick={() => {
+                    setupShowLocalForm = true;
+                    authError = '';
+                    authNotice = '';
+                  }}
+                >
+                  Create an account
                 </button>
-              </form>
-            </div>
-          {:else if authTab === 'forgot'}
-            <form
-              class="form-grid"
-              onsubmit={async (e) => {
-                e.preventDefault();
-                authError = '';
-                authNotice = '';
-                authSubmitting = true;
-                try {
-                  const res = await api.post('/auth/forgot-password', { identifier: forgotIdentifier.trim() });
-                  authNotice = res?.message || 'If an account matches, a password reset link has been sent.';
-                  forgotIdentifier = '';
-                } catch (err) {
-                  authError = err instanceof ApiError ? err.message : 'Could not send reset email.';
-                } finally {
-                  authSubmitting = false;
-                }
-              }}
-            >
-              <p class="field-hint">Enter your username or email address to receive a password reset link.</p>
-              <div class="field">
-                <label for="forgot-ident">Username or email</label>
-                <input id="forgot-ident" type="text" class="input" required bind:value={forgotIdentifier} />
               </div>
-              <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
-                {authSubmitting ? 'Sending...' : 'Send reset link'}
-              </button>
-              <button
-                type="button"
-                class="btn w-full"
-                onclick={() => {
-                  authTab = 'login';
-                  authError = '';
-                }}
-              >
-                Back to sign in
-              </button>
-            </form>
-          {:else if authTab === 'token'}
-            <form
-              class="form-grid"
-              onsubmit={async (e) => {
-                e.preventDefault();
-                authError = '';
-                authNotice = '';
-                if (tokenPassword.length < 8) {
-                  authError = 'Password must be at least 8 characters.';
-                  return;
-                }
-                if (tokenPassword !== tokenConfirmPassword) {
-                  authError = 'Passwords do not match.';
-                  return;
-                }
-                authSubmitting = true;
-                try {
-                  const path = tokenPurpose === 'invite' ? '/auth/accept-invite' : '/auth/reset-password';
-                  const res = await api.post(path, { token: tokenValue, password: tokenPassword });
-                  authNotice = res?.message || 'Password updated. Sign in now.';
-                  tokenPassword = '';
-                  tokenConfirmPassword = '';
-                  authTab = 'login';
-                  if (typeof window !== 'undefined') {
-                    window.history.replaceState({}, '', '/');
-                  }
-                } catch (err) {
-                  authError = err instanceof ApiError ? err.message : 'Could not update password.';
-                } finally {
-                  authSubmitting = false;
-                }
-              }}
-            >
-              <p class="field-hint">
-                {tokenPurpose === 'invite'
-                  ? 'Set a password to activate your invited Signal Book account.'
-                  : 'Enter a new password for your Signal Book account.'}
-              </p>
-              <div class="field">
-                <label for="tok-pass">New password</label>
-                <input id="tok-pass" type="password" class="input" required minlength="8" bind:value={tokenPassword} />
-              </div>
-              <div class="field">
-                <label for="tok-pass-confirm">Confirm password</label>
-                <input id="tok-pass-confirm" type="password" class="input" required minlength="8" bind:value={tokenConfirmPassword} />
-              </div>
-              <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
-                {authSubmitting ? 'Saving...' : 'Set password'}
-              </button>
-            </form>
-          {:else}
-            <div id="panel-setup" role="tabpanel" aria-labelledby="tab-setup">
+            {:else}
               <form class="form-grid" onsubmit={handleSetupSubmit} novalidate>
-                <p class="field-hint">
-                  Create the first administrator account. Once an administrator exists, this setup
-                  endpoint closes automatically.
-                </p>
-
                 <div class="form-row">
                   <div class="field">
                     <label for="setup-username">Admin username</label>
@@ -1158,11 +888,321 @@
                 <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
                   {authSubmitting ? 'Creating administrator...' : 'Create administrator account'}
                 </button>
+
+                {#if oidcEnabled}
+                  <button
+                    type="button"
+                    class="btn w-full"
+                    onclick={() => {
+                      setupShowLocalForm = false;
+                      authError = '';
+                      authNotice = '';
+                    }}
+                  >
+                    Back to setup options
+                  </button>
+                {/if}
               </form>
+            {/if}
+          </div>
+        </section>
+      {:else}
+        <section class="card" aria-label="Account access">
+          {#if openRegistration && (authTab === 'login' || authTab === 'register')}
+            <div class="px-5 pt-3">
+              <TabBar
+                tabs={authTabs}
+                active={authTab}
+                ariaLabel="Authentication mode"
+                onSelect={(id) => {
+                  authTab = id;
+                  authError = '';
+                  authNotice = '';
+                }}
+              />
+            </div>
+          {:else}
+            <div class="card-header">
+              <h2 class="card-title">
+                {#if authTab === 'forgot'}
+                  Reset password
+                {:else if authTab === 'token'}
+                  {tokenPurpose === 'invite' ? 'Activate account' : 'Set new password'}
+                {:else}
+                  Sign in
+                {/if}
+              </h2>
             </div>
           {/if}
-        </div>
-      </section>
+
+          <div class="card-body">
+            {#if authNotice}
+              <div class="alert alert-info mb-4" role="status">
+                <p>{authNotice}</p>
+              </div>
+            {/if}
+
+            {#if authError}
+              <div class="alert alert-error mb-4" role="alert">
+                <p>{authError}</p>
+              </div>
+            {/if}
+
+            {#if authTab === 'login'}
+              <div
+                id="panel-login"
+                role={openRegistration ? 'tabpanel' : undefined}
+                aria-labelledby={openRegistration ? 'tab-login' : undefined}
+              >
+                <form class="form-grid" onsubmit={handleLoginSubmit} novalidate>
+                  <div class="field">
+                    <label for="login-username">Username or callsign</label>
+                    <input
+                      id="login-username"
+                      name="username"
+                      type="text"
+                      class="input mono"
+                      autocomplete="username"
+                      bind:value={loginUsername}
+                      required
+                    />
+                  </div>
+
+                  <div class="field">
+                    <label for="login-password">Password</label>
+                    <input
+                      id="login-password"
+                      name="password"
+                      type="password"
+                      class="input"
+                      autocomplete="current-password"
+                      bind:value={loginPassword}
+                      required
+                    />
+                  </div>
+
+                  <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                    {authSubmitting ? 'Signing in...' : 'Sign in'}
+                  </button>
+                </form>
+
+                {#if localAuthEnabled || openRegistration}
+                  <div class="mt-3 flex flex-wrap items-center justify-center gap-4">
+                    {#if localAuthEnabled}
+                      <button
+                        type="button"
+                        class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
+                        onclick={() => {
+                          authTab = 'forgot';
+                          authError = '';
+                          authNotice = '';
+                        }}
+                      >
+                        Forgot password?
+                      </button>
+                    {/if}
+                    {#if openRegistration}
+                      <button
+                        type="button"
+                        class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 cursor-pointer"
+                        onclick={() => {
+                          authTab = 'register';
+                          authError = '';
+                          authNotice = '';
+                        }}
+                      >
+                        Create an account
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+
+                {#if oidcEnabled}
+                  <div class="flex items-center gap-3 my-4 text-xs text-muted" role="separator">
+                    <span class="h-px flex-1 bg-border-muted"></span>
+                    <span>or</span>
+                    <span class="h-px flex-1 bg-border-muted"></span>
+                  </div>
+                  <a href="/api/auth/oidc/login" class="btn w-full no-underline">
+                    Sign in with {oidcDisplayName}
+                  </a>
+                {/if}
+              </div>
+            {:else if authTab === 'register'}
+              <div id="panel-register" role="tabpanel" aria-labelledby="tab-register">
+                <form class="form-grid" onsubmit={handleRegisterSubmit} novalidate>
+                  <p class="field-hint">
+                    Create a Signal Book account with your active station callsign.
+                  </p>
+
+                  <div class="form-row">
+                    <div class="field">
+                      <label for="reg-username">Username</label>
+                      <input
+                        id="reg-username"
+                        name="username"
+                        type="text"
+                        class="input"
+                        autocomplete="username"
+                        bind:value={regUsername}
+                        required
+                      />
+                    </div>
+
+                    <div class="field">
+                      <label for="reg-callsign">Active callsign</label>
+                      <input
+                        id="reg-callsign"
+                        name="callsign"
+                        type="text"
+                        class="input mono"
+                        placeholder="W1AW"
+                        bind:value={regCallsign}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="reg-email">Email address</label>
+                    <input
+                      id="reg-email"
+                      name="email"
+                      type="email"
+                      class="input"
+                      autocomplete="email"
+                      bind:value={regEmail}
+                      required
+                    />
+                  </div>
+
+                  <div class="form-row">
+                    <div class="field">
+                      <label for="reg-password">Password</label>
+                      <input
+                        id="reg-password"
+                        name="password"
+                        type="password"
+                        class="input"
+                        autocomplete="new-password"
+                        bind:value={regPassword}
+                        required
+                      />
+                      <span class="field-hint">At least 8 characters.</span>
+                    </div>
+
+                    <div class="field">
+                      <label for="reg-confirm">Confirm password</label>
+                      <input
+                        id="reg-confirm"
+                        name="confirmPassword"
+                        type="password"
+                        class="input"
+                        autocomplete="new-password"
+                        bind:value={regConfirmPassword}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                    {authSubmitting ? 'Creating account...' : 'Create account'}
+                  </button>
+                </form>
+              </div>
+            {:else if authTab === 'forgot'}
+              <form
+                class="form-grid"
+                onsubmit={async (e) => {
+                  e.preventDefault();
+                  authError = '';
+                  authNotice = '';
+                  authSubmitting = true;
+                  try {
+                    const res = await api.post('/auth/forgot-password', { identifier: forgotIdentifier.trim() });
+                    authNotice = res?.message || 'If an account matches, a password reset link has been sent.';
+                    forgotIdentifier = '';
+                  } catch (err) {
+                    authError = err instanceof ApiError ? err.message : 'Could not send reset email.';
+                  } finally {
+                    authSubmitting = false;
+                  }
+                }}
+              >
+                <p class="field-hint">Enter your username or email address to receive a password reset link.</p>
+                <div class="field">
+                  <label for="forgot-ident">Username or email</label>
+                  <input id="forgot-ident" type="text" class="input" required bind:value={forgotIdentifier} />
+                </div>
+                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                  {authSubmitting ? 'Sending...' : 'Send reset link'}
+                </button>
+                <button
+                  type="button"
+                  class="btn w-full"
+                  onclick={() => {
+                    authTab = 'login';
+                    authError = '';
+                  }}
+                >
+                  Back to sign in
+                </button>
+              </form>
+            {:else if authTab === 'token'}
+              <form
+                class="form-grid"
+                onsubmit={async (e) => {
+                  e.preventDefault();
+                  authError = '';
+                  authNotice = '';
+                  if (tokenPassword.length < 8) {
+                    authError = 'Password must be at least 8 characters.';
+                    return;
+                  }
+                  if (tokenPassword !== tokenConfirmPassword) {
+                    authError = 'Passwords do not match.';
+                    return;
+                  }
+                  authSubmitting = true;
+                  try {
+                    const path = tokenPurpose === 'invite' ? '/auth/accept-invite' : '/auth/reset-password';
+                    const res = await api.post(path, { token: tokenValue, password: tokenPassword });
+                    authNotice = res?.message || 'Password updated. Sign in now.';
+                    tokenPassword = '';
+                    tokenConfirmPassword = '';
+                    authTab = 'login';
+                    if (typeof window !== 'undefined') {
+                      window.history.replaceState({}, '', '/');
+                    }
+                  } catch (err) {
+                    authError = err instanceof ApiError ? err.message : 'Could not update password.';
+                  } finally {
+                    authSubmitting = false;
+                  }
+                }}
+              >
+                <p class="field-hint">
+                  {tokenPurpose === 'invite'
+                    ? 'Set a password to activate your invited Signal Book account.'
+                    : 'Enter a new password for your Signal Book account.'}
+                </p>
+                <div class="field">
+                  <label for="tok-pass">New password</label>
+                  <input id="tok-pass" type="password" class="input" required minlength="8" bind:value={tokenPassword} />
+                </div>
+                <div class="field">
+                  <label for="tok-pass-confirm">Confirm password</label>
+                  <input id="tok-pass-confirm" type="password" class="input" required minlength="8" bind:value={tokenConfirmPassword} />
+                </div>
+                <button type="submit" class="btn btn-primary w-full" disabled={authSubmitting}>
+                  {authSubmitting ? 'Saving...' : 'Set password'}
+                </button>
+              </form>
+            {/if}
+          </div>
+        </section>
+      {/if}
+      </div>
     </main>
   {:else}
     <header
