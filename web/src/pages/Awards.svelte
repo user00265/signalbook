@@ -688,7 +688,7 @@
               <input
                 id="award-entity-search"
                 type="search"
-                class="input !w-full sm:!w-72 !min-h-8 !py-1 !px-2.5 text-[13px]"
+                class="input !w-full sm:!w-72 !h-8 !min-h-8 !py-0 !px-2.5 text-[13px]"
                 placeholder="Search entity, key, or DXCC number..."
                 bind:value={matrixQuery}
               />

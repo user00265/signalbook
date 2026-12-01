@@ -884,7 +884,7 @@
               <label for="stats-dist-band">Band</label>
               <select
                 id="stats-dist-band"
-                class="select !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
+                class="select !w-auto !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
                 bind:value={distanceBandFilter}
               >
                 <option value="all">All bands</option>
@@ -961,14 +961,14 @@
               <input
                 id="stats-timeline-search"
                 type="search"
-                class="input !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
+                class="input !w-auto !h-8 !min-h-8 !py-0 !px-2.5 text-[13px]"
                 placeholder="Filter year, call, band..."
                 bind:value={timelineSearch}
               />
               <label for="stats-timeline-status" class="sr-only">Filter milestone status</label>
               <select
                 id="stats-timeline-status"
-                class="select !w-auto !min-h-8 !py-1 !px-2.5 text-[13px]"
+                class="select !w-auto !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
                 bind:value={timelineFilter}
               >
                 <option value="all">All milestones</option>

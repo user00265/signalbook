@@ -437,7 +437,7 @@
                       id="sat-station-grid"
                       type="text"
                       maxlength="8"
-                      class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono uppercase"
+                      class="input !h-8 !min-h-8 !py-0 !px-2.5 text-[13px] mono uppercase"
                       placeholder="EN34"
                       bind:value={stationGrid}
                       onchange={applyStationGrid}
@@ -469,7 +469,7 @@
                         min="0"
                         max="90"
                         aria-label="Minimum elevation degrees"
-                        class="input !w-16 !min-h-8 !py-1 !px-2 text-xs mono text-right"
+                        class="input !w-16 !h-8 !min-h-8 !py-0 !px-2 text-xs mono text-right"
                         bind:value={minElevation}
                       />
                     </div>
@@ -482,7 +482,7 @@
                       type="number"
                       min="0"
                       max="360"
-                      class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono"
+                      class="input !h-8 !min-h-8 !py-0 !px-2.5 text-[13px] mono"
                       bind:value={minAzimuth}
                     />
                   </div>
@@ -494,7 +494,7 @@
                       type="number"
                       min="0"
                       max="360"
-                      class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono"
+                      class="input !h-8 !min-h-8 !py-0 !px-2.5 text-[13px] mono"
                       bind:value={maxAzimuth}
                     />
                   </div>
@@ -509,7 +509,7 @@
                       <label for="sat-name-filter" class="text-xs font-medium text-muted">Satellite</label>
                       <select
                         id="sat-name-filter"
-                        class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                        class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
                         bind:value={satFilter}
                       >
                         <option value="all">All satellites</option>
@@ -523,7 +523,7 @@
                       <label for="sat-time-window" class="text-xs font-medium text-muted">Time window</label>
                       <select
                         id="sat-time-window"
-                        class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                        class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
                         bind:value={timeWindow}
                       >
                         <option value="all">All upcoming passes</option>

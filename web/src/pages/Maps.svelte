@@ -595,7 +595,7 @@
                   <span>From</span>
                   <input
                     type="date"
-                    class="input !w-auto !min-h-8 !py-1 !px-2 text-xs mono"
+                    class="input !w-auto !h-8 !min-h-8 !py-0 !px-2 text-xs mono"
                     bind:value={dateFrom}
                     onchange={handleDateInputChange}
                   />
@@ -604,7 +604,7 @@
                   <span>To</span>
                   <input
                     type="date"
-                    class="input !w-auto !min-h-8 !py-1 !px-2 text-xs mono"
+                    class="input !w-auto !h-8 !min-h-8 !py-0 !px-2 text-xs mono"
                     bind:value={dateTo}
                     onchange={handleDateInputChange}
                   />
@@ -621,7 +621,7 @@
               <input
                 id="map-callsign-filter"
                 type="search"
-                class="input !min-h-8 !py-1 !px-2.5 text-[13px] mono"
+                class="input !h-8 !min-h-8 !py-0 !px-2.5 text-[13px] mono"
                 placeholder="e.g. DL1ABC or JO62"
                 bind:value={callsignFilter}
               />
@@ -631,7 +631,7 @@
               <label for="map-band-filter" class="text-xs font-medium text-muted">Band</label>
               <select
                 id="map-band-filter"
-                class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
                 bind:value={bandFilter}
               >
                 <option value="all">All bands</option>
@@ -645,7 +645,7 @@
               <label for="map-status-filter" class="text-xs font-medium text-muted">Status</label>
               <select
                 id="map-status-filter"
-                class="select !min-h-8 !py-1 !px-2.5 text-[13px]"
+                class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
                 bind:value={statusFilter}
               >
                 <option value="all">All statuses</option>
