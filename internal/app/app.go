@@ -286,6 +286,8 @@ func New(ctx context.Context, opts Options) (*App, error) {
 			ClientSecret: cfg.OIDC.ClientSecret,
 			RedirectURL:  cfg.OIDCRedirectURL(),
 			Scopes:       cfg.OIDC.Scopes,
+			AdminGroup:   cfg.OIDC.AdminGroup,
+			GroupsClaim:  cfg.OIDC.GroupsClaim,
 		}, a.HTTPClient)
 	}
 

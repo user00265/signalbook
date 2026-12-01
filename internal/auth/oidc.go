@@ -28,6 +28,8 @@ const (
 	oidcClockSkew        = 60 * time.Second
 )
 
+var errOIDCSubjectMismatch = errors.New("auth: oidc subject mismatch")
+
 // OIDCOptions configures an OpenID Connect relying party client.
 type OIDCOptions struct {
 	IssuerURL    string
@@ -35,6 +37,8 @@ type OIDCOptions struct {
 	ClientSecret string
 	RedirectURL  string
 	Scopes       []string
+	AdminGroup   string
+	GroupsClaim  string
 }
 
 // OIDCDiscovery holds the subset of OpenID Connect provider metadata used by Signal Book.
@@ -44,6 +48,7 @@ type OIDCDiscovery struct {
 	TokenEndpoint         string `json:"token_endpoint"`
 	JWKSURI               string `json:"jwks_uri"`
 	UserinfoEndpoint      string `json:"userinfo_endpoint"`
+	IntrospectionEndpoint string `json:"introspection_endpoint"`
 }
 
 // OIDCTokenResult holds verified identity claims and token metadata returned by Exchange.
@@ -54,6 +59,8 @@ type OIDCTokenResult struct {
 	PreferredUsername string
 	RefreshToken      string
 	ExpiresAt         time.Time
+	Groups            []string
+	GroupsResolved    bool
 }
 
 // OIDCClient performs OpenID Connect discovery, PKCE authorization URL generation,
@@ -75,6 +82,15 @@ func NewOIDCClient(opts OIDCOptions, httpClient *http.Client) *OIDCClient {
 		opts:       opts,
 		httpClient: httpClient,
 	}
+}
+
+// IsAdminGroupMember reports whether groups contains the configured OIDC admin group.
+func (c *OIDCClient) IsAdminGroupMember(groups []string) bool {
+	adminGroup := strings.TrimSpace(c.opts.AdminGroup)
+	if adminGroup == "" {
+		return false
+	}
+	return slices.Contains(groups, adminGroup)
 }
 
 // Discovery fetches and caches the provider's OpenID Connect discovery document.
@@ -226,14 +242,35 @@ func (c *OIDCClient) Exchange(ctx context.Context, code, codeVerifier, expectedN
 		expiresAt = time.Unix(claims.Exp, 0).UTC()
 	}
 
-	return OIDCTokenResult{
+	result := OIDCTokenResult{
 		Subject:           claims.Sub,
 		Issuer:            claims.Iss,
 		Email:             claims.Email,
 		PreferredUsername: claims.PreferredUsername,
 		RefreshToken:      tokResp.RefreshToken,
 		ExpiresAt:         expiresAt,
-	}, nil
+	}
+
+	adminGroupConfigured := strings.TrimSpace(c.opts.AdminGroup) != ""
+	if tokResp.AccessToken != "" && (adminGroupConfigured || disc.UserinfoEndpoint != "") {
+		groups, resolved, uiEmail, uiPreferredUsername, err := c.resolveGroupsFromBackend(ctx, disc, tokResp.AccessToken, claims.Sub)
+		if err != nil {
+			if errors.Is(err, errOIDCSubjectMismatch) || adminGroupConfigured {
+				return OIDCTokenResult{}, err
+			}
+		} else {
+			result.Groups = groups
+			result.GroupsResolved = resolved
+			if result.Email == "" && uiEmail != "" {
+				result.Email = uiEmail
+			}
+			if result.PreferredUsername == "" && uiPreferredUsername != "" {
+				result.PreferredUsername = uiPreferredUsername
+			}
+		}
+	}
+
+	return result, nil
 }
 
 // Refresh exchanges a stored OIDC refresh token at the provider's token endpoint
@@ -285,7 +322,218 @@ func (c *OIDCClient) Refresh(ctx context.Context, refreshToken string) (OIDCToke
 		}
 	}
 
+	adminGroupConfigured := strings.TrimSpace(c.opts.AdminGroup) != ""
+	if tokResp.AccessToken != "" && (adminGroupConfigured || disc.UserinfoEndpoint != "") {
+		groups, resolved, uiEmail, uiPreferredUsername, err := c.resolveGroupsFromBackend(ctx, disc, tokResp.AccessToken, result.Subject)
+		if err != nil {
+			if errors.Is(err, errOIDCSubjectMismatch) {
+				return OIDCTokenResult{}, err
+			}
+			result.GroupsResolved = false
+		} else {
+			result.Groups = groups
+			result.GroupsResolved = resolved
+			if result.Email == "" && uiEmail != "" {
+				result.Email = uiEmail
+			}
+			if result.PreferredUsername == "" && uiPreferredUsername != "" {
+				result.PreferredUsername = uiPreferredUsername
+			}
+		}
+	}
+
 	return result, nil
+}
+
+// resolveGroupsFromBackend queries the OIDC provider's UserInfo endpoint (and falls
+// back to the token introspection endpoint when available) using the injected HTTP
+// client so group membership is verified directly against the backend provider.
+func (c *OIDCClient) resolveGroupsFromBackend(
+	ctx context.Context,
+	disc OIDCDiscovery,
+	accessToken, expectedSub string,
+) (groups []string, resolved bool, email string, preferredUsername string, err error) {
+	if c.httpClient == nil {
+		return nil, false, "", "", errors.New("auth: oidc http client is required")
+	}
+
+	groupsClaim := strings.TrimSpace(c.opts.GroupsClaim)
+	if groupsClaim == "" {
+		groupsClaim = "groups"
+	}
+
+	var backendErr error
+
+	if disc.UserinfoEndpoint != "" && accessToken != "" {
+		payload, uiErr := c.fetchUserInfo(ctx, disc.UserinfoEndpoint, accessToken)
+		if uiErr != nil {
+			backendErr = uiErr
+		} else {
+			if err := verifyClaimSubject(payload, expectedSub); err != nil {
+				return nil, false, "", "", err
+			}
+			if v, ok := payload["email"].(string); ok {
+				email = strings.TrimSpace(v)
+			}
+			if v, ok := payload["preferred_username"].(string); ok {
+				preferredUsername = strings.TrimSpace(v)
+			}
+			if rawGroups, exists := payload[groupsClaim]; exists {
+				groups = parseOIDCGroupsClaim(rawGroups)
+				resolved = true
+			}
+		}
+	}
+
+	if !resolved && disc.IntrospectionEndpoint != "" && accessToken != "" && c.opts.ClientSecret != "" {
+		payload, introErr := c.introspectAccessToken(ctx, disc.IntrospectionEndpoint, accessToken)
+		if introErr != nil {
+			if backendErr == nil {
+				backendErr = introErr
+			}
+		} else {
+			active, _ := payload["active"].(bool)
+			if !active {
+				if backendErr == nil {
+					backendErr = errors.New("auth: oidc token introspection reported inactive token")
+				}
+			} else {
+				if err := verifyClaimSubject(payload, expectedSub); err != nil {
+					return nil, false, "", "", err
+				}
+				if email == "" {
+					if v, ok := payload["email"].(string); ok {
+						email = strings.TrimSpace(v)
+					}
+				}
+				if preferredUsername == "" {
+					if v, ok := payload["preferred_username"].(string); ok {
+						preferredUsername = strings.TrimSpace(v)
+					}
+				}
+				if rawGroups, exists := payload[groupsClaim]; exists {
+					groups = parseOIDCGroupsClaim(rawGroups)
+					resolved = true
+				}
+				backendErr = nil
+			}
+		}
+	}
+
+	return groups, resolved, email, preferredUsername, backendErr
+}
+
+func (c *OIDCClient) fetchUserInfo(ctx context.Context, endpoint, accessToken string) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("auth: build userinfo request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("auth: userinfo request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, oidcMaxResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("auth: read userinfo response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("auth: userinfo endpoint returned status %d", resp.StatusCode)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("auth: decode userinfo response: %w", err)
+	}
+	return payload, nil
+}
+
+func (c *OIDCClient) introspectAccessToken(ctx context.Context, endpoint, accessToken string) (map[string]any, error) {
+	form := url.Values{}
+	form.Set("token", accessToken)
+	form.Set("token_type_hint", "access_token")
+	form.Set("client_id", c.opts.ClientID)
+	form.Set("client_secret", c.opts.ClientSecret)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("auth: build introspection request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("auth: introspection request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, oidcMaxResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("auth: read introspection response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("auth: introspection endpoint returned status %d", resp.StatusCode)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("auth: decode introspection response: %w", err)
+	}
+	return payload, nil
+}
+
+func verifyClaimSubject(payload map[string]any, expectedSub string) error {
+	if expectedSub == "" {
+		return nil
+	}
+	rawSub, exists := payload["sub"]
+	if !exists {
+		return nil
+	}
+	sub, ok := rawSub.(string)
+	if !ok {
+		return fmt.Errorf("%w: non-string sub claim", errOIDCSubjectMismatch)
+	}
+	if sub != expectedSub {
+		return fmt.Errorf("%w: got %q, want %q", errOIDCSubjectMismatch, sub, expectedSub)
+	}
+	return nil
+}
+
+func parseOIDCGroupsClaim(raw any) []string {
+	switch v := raw.(type) {
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		return out
+	case string:
+		var parts []string
+		if strings.Contains(v, ",") {
+			parts = strings.Split(v, ",")
+		} else {
+			parts = strings.Fields(v)
+		}
+		out := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func (c *OIDCClient) postTokenForm(ctx context.Context, disc OIDCDiscovery, form url.Values) (oidcTokenResponse, error) {

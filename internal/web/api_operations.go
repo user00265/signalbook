@@ -217,7 +217,16 @@ func (s *server) handleOIDCRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	identity.UpdatedAt = now
 
-	if err := s.deps.DB.WithContext(ctx).Save(&identity).Error; err != nil {
+	if err := s.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&identity).Error; err != nil {
+			return fmt.Errorf("save refreshed oidc identity: %w", err)
+		}
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return fmt.Errorf("load user for oidc admin sync: %w", err)
+		}
+		return s.syncOIDCAdminTx(ctx, tx, &user, refreshed)
+	}); err != nil {
 		s.deps.Logger.ErrorContext(ctx, "failed to persist refreshed OIDC identity", "user_id", userID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to save refreshed OIDC token")
 		return
@@ -271,6 +280,9 @@ func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTo
 			identity.UpdatedAt = now
 			if err := tx.Save(&identity).Error; err != nil {
 				return fmt.Errorf("update oidc identity: %w", err)
+			}
+			if err := s.syncOIDCAdminTx(ctx, tx, &user, tok); err != nil {
+				return err
 			}
 			resolved = user
 			return nil
@@ -331,6 +343,9 @@ func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTo
 			if err := tx.Create(&newIdent).Error; err != nil {
 				return fmt.Errorf("create linked oidc identity: %w", err)
 			}
+			if err := s.syncOIDCAdminTx(ctx, tx, &existingUser, tok); err != nil {
+				return err
+			}
 			resolved = existingUser
 			return nil
 		}
@@ -339,12 +354,15 @@ func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTo
 			return errOIDCProvisionDisabled
 		}
 
-		user, err := s.provisionOIDCUserTx(tx, tok, emailBlindIndex, expiresAt, now, isFirstRunAdmin)
+		isAdmin := isFirstRunAdmin || (tok.GroupsResolved && s.deps.OIDC.IsAdminGroupMember(tok.Groups))
+		user, err := s.provisionOIDCUserTx(tx, tok, emailBlindIndex, expiresAt, now, isAdmin)
 		if err != nil {
 			return err
 		}
 		if isFirstRunAdmin {
 			s.deps.Logger.InfoContext(ctx, "provisioned first-run OIDC administrator", "user_id", user.ID, "username", user.Username, "issuer", tok.Issuer)
+		} else if isAdmin {
+			s.deps.Logger.InfoContext(ctx, "provisioned OIDC administrator from group", "user_id", user.ID, "username", user.Username, "issuer", tok.Issuer, "admin_group", s.deps.Config.OIDC.AdminGroup)
 		}
 		resolved = user
 		return nil
@@ -353,6 +371,40 @@ func (s *server) resolveOrProvisionOIDCUser(ctx context.Context, tok auth.OIDCTo
 		return model.User{}, err
 	}
 	return resolved, nil
+}
+
+func (s *server) syncOIDCAdminTx(ctx context.Context, tx *gorm.DB, user *model.User, tok auth.OIDCTokenResult) error {
+	if s.deps.OIDC == nil || s.deps.Config == nil || strings.TrimSpace(s.deps.Config.OIDC.AdminGroup) == "" || !tok.GroupsResolved {
+		return nil
+	}
+
+	wantAdmin := s.deps.OIDC.IsAdminGroupMember(tok.Groups)
+	if user.IsAdmin == wantAdmin {
+		return nil
+	}
+
+	if !wantAdmin {
+		var adminCount int64
+		if err := tx.Model(&model.User{}).Where("is_admin = ? AND disabled = ?", true, false).Count(&adminCount).Error; err != nil {
+			return fmt.Errorf("count active admins: %w", err)
+		}
+		if adminCount <= 1 {
+			s.deps.Logger.WarnContext(ctx, "skipping OIDC admin demotion for sole administrator", "user_id", user.ID, "username", user.Username)
+			return nil
+		}
+	}
+
+	now := time.Now().UTC()
+	if err := tx.Model(user).Updates(map[string]any{
+		"is_admin":   wantAdmin,
+		"updated_at": now,
+	}).Error; err != nil {
+		return fmt.Errorf("update user admin status from oidc group: %w", err)
+	}
+	user.IsAdmin = wantAdmin
+	user.UpdatedAt = now
+	s.deps.Logger.InfoContext(ctx, "updated user admin status from OIDC group", "user_id", user.ID, "username", user.Username, "is_admin", wantAdmin, "admin_group", s.deps.Config.OIDC.AdminGroup)
+	return nil
 }
 
 func (s *server) provisionOIDCUserTx(

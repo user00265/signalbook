@@ -116,6 +116,8 @@ type OIDCConfig struct {
 	Scopes        []string `yaml:"scopes"`
 	DisplayName   string   `yaml:"display_name"`
 	AutoProvision bool     `yaml:"auto_provision"`
+	AdminGroup    string   `yaml:"admin_group"`
+	GroupsClaim   string   `yaml:"groups_claim"`
 }
 
 // OIDCRedirectURL returns the fixed OIDC callback URL derived from server.base_url.
@@ -175,6 +177,7 @@ func defaults() *Config {
 		OIDC: OIDCConfig{
 			Scopes:      []string{"openid", "profile", "email"},
 			DisplayName: "Single sign-on",
+			GroupsClaim: "groups",
 		},
 		Worker: WorkerConfig{
 			Concurrency:       4,
@@ -307,6 +310,11 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(c.OIDC.DisplayName) == "" {
 			c.OIDC.DisplayName = "Single sign-on"
 		}
+		c.OIDC.AdminGroup = strings.TrimSpace(c.OIDC.AdminGroup)
+		c.OIDC.GroupsClaim = strings.TrimSpace(c.OIDC.GroupsClaim)
+		if c.OIDC.GroupsClaim == "" {
+			c.OIDC.GroupsClaim = "groups"
+		}
 	}
 
 	c.Encryption.KeyFile = strings.TrimSpace(c.Encryption.KeyFile)
@@ -414,6 +422,8 @@ func applyEnv(cfg *Config) error {
 	if err := envBool("SIGNALBOOK_OIDC_AUTO_PROVISION", &cfg.OIDC.AutoProvision); err != nil {
 		return err
 	}
+	envString("SIGNALBOOK_OIDC_ADMIN_GROUP", &cfg.OIDC.AdminGroup)
+	envString("SIGNALBOOK_OIDC_GROUPS_CLAIM", &cfg.OIDC.GroupsClaim)
 
 	envStringSlice("SIGNALBOOK_PROXY_TRUSTED_PROXIES", &cfg.Proxy.TrustedProxies)
 	envStringSlice("SIGNALBOOK_TRUSTED_PROXIES", &cfg.Proxy.TrustedProxies)

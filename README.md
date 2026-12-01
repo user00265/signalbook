@@ -260,6 +260,8 @@ Register `<SIGNALBOOK_SERVER_BASE_URL>/api/auth/callback` as the redirect URI at
 | `SIGNALBOOK_OIDC_SCOPES` | `openid,profile,email` | Comma-separated OIDC scopes. |
 | `SIGNALBOOK_OIDC_DISPLAY_NAME` | `Single sign-on` | Label shown on the OIDC login button. |
 | `SIGNALBOOK_OIDC_AUTO_PROVISION` | `false` | Create a local user automatically on first OIDC login. |
+| `SIGNALBOOK_OIDC_ADMIN_GROUP` | *(empty)* | Optional OIDC group name that grants administrator access. Signal Book checks group membership via the OIDC UserInfo or Introspection endpoint on login and token refresh; include `groups` in `SIGNALBOOK_OIDC_SCOPES` if your provider requires it. |
+| `SIGNALBOOK_OIDC_GROUPS_CLAIM` | `groups` | Claim name read from the OIDC UserInfo or Introspection response when checking `SIGNALBOOK_OIDC_ADMIN_GROUP`. |
 
 ### Reverse proxy, worker, logging, and API keys
 
