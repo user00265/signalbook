@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -201,6 +202,13 @@ func (q *RedisQueue) List(ctx context.Context, limit int) ([]Job, error) {
 		}
 	}
 
+	sort.Slice(jobs, func(i, j int) bool {
+		if !jobs[i].CreatedAt.Equal(jobs[j].CreatedAt) {
+			return jobs[i].CreatedAt.After(jobs[j].CreatedAt)
+		}
+		return jobs[i].ID > jobs[j].ID
+	})
+
 	return jobs, nil
 }
 
@@ -216,6 +224,33 @@ func jobFromTaskInfo(info *asynq.TaskInfo) Job {
 		completedAt = &t
 	}
 
+	createdAt, ok := id.Timestamp(info.ID)
+	if !ok {
+		switch {
+		case !info.CompletedAt.IsZero():
+			createdAt = info.CompletedAt.UTC()
+		case !info.LastFailedAt.IsZero():
+			createdAt = info.LastFailedAt.UTC()
+		case !info.NextProcessAt.IsZero():
+			createdAt = info.NextProcessAt.UTC()
+		}
+	}
+
+	updatedAt := createdAt
+	switch {
+	case !info.CompletedAt.IsZero():
+		updatedAt = info.CompletedAt.UTC()
+	case !info.LastFailedAt.IsZero():
+		updatedAt = info.LastFailedAt.UTC()
+	}
+
+	var runAt time.Time
+	if !info.NextProcessAt.IsZero() {
+		runAt = info.NextProcessAt.UTC()
+	} else {
+		runAt = createdAt
+	}
+
 	return Job{
 		ID:          info.ID,
 		TaskType:    info.Type,
@@ -224,8 +259,9 @@ func jobFromTaskInfo(info *asynq.TaskInfo) Job {
 		Attempts:    info.Retried,
 		MaxAttempts: info.MaxRetry,
 		LastError:   info.LastErr,
-		RunAt:       info.NextProcessAt.UTC(),
-		UpdatedAt:   info.LastFailedAt.UTC(),
+		RunAt:       runAt,
+		CreatedAt:   createdAt,
+		UpdatedAt:   updatedAt,
 		CompletedAt: completedAt,
 	}
 }

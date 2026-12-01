@@ -69,6 +69,24 @@ func Parse(s string) ([16]byte, error) {
 	return u, nil
 }
 
+// Timestamp extracts the embedded UTC creation timestamp from an RFC 9562 UUIDv7 string.
+func Timestamp(s string) (time.Time, bool) {
+	u, err := Parse(s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if u[6]>>4 != 7 {
+		return time.Time{}, false
+	}
+	ms := int64(u[0])<<40 |
+		int64(u[1])<<32 |
+		int64(u[2])<<24 |
+		int64(u[3])<<16 |
+		int64(u[4])<<8 |
+		int64(u[5])
+	return time.UnixMilli(ms).UTC(), true
+}
+
 // IsValid reports whether s is a valid hyphenated 36-character UUID string.
 func IsValid(s string) bool {
 	_, err := Parse(s)

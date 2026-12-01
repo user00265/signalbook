@@ -47,7 +47,7 @@ func (s *Service) SyncLoTWConfig(ctx context.Context) (string, error) {
 			curMajor, curMinor := prevCfg.Version()
 			if curMajor > remoteMajor || (curMajor == remoteMajor && curMinor >= remoteMinor) {
 				var lotwCount int64
-				if err := s.db.WithContext(ctx).Model(&model.Satellite{}).Where("lotw = ?", true).Count(&lotwCount).Error; err == nil && lotwCount > 0 {
+				if err := s.db.WithContext(ctx).Model(&model.Satellite{}).Where("lo_tw = ?", true).Count(&lotwCount).Error; err == nil && lotwCount > 0 {
 					if s.logger != nil {
 						s.logger.InfoContext(ctx, "LoTW config already current", "major", curMajor, "minor", curMinor)
 					}
@@ -86,7 +86,7 @@ func (s *Service) SyncLoTWConfig(ctx context.Context) (string, error) {
 				Columns: []clause.Column{{Name: "name"}},
 				DoUpdates: clause.AssignmentColumns([]string{
 					"display_name",
-					"lotw",
+					"lo_tw",
 					"updated_at",
 				}),
 			}).CreateInBatches(sats, directoryBatchSize).Error; err != nil {
