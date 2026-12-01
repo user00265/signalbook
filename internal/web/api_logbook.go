@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
@@ -20,6 +21,8 @@ import (
 
 type updateMeRequest struct {
 	Email           *string                `json:"email"`
+	OperatorName    *string                `json:"operator_name"`
+	Nickname        *string                `json:"nickname"`
 	Timezone        *string                `json:"timezone"`
 	ActiveCallsign  *string                `json:"active_callsign"`
 	CurrentPassword string                 `json:"current_password"`
@@ -35,9 +38,11 @@ type addCallsignRequest struct {
 }
 
 type onboardingRequest struct {
-	Callsign    string `json:"callsign"`
-	LogbookName string `json:"logbook_name"`
-	Gridsquare  string `json:"gridsquare"`
+	OperatorName string `json:"operator_name"`
+	Nickname     string `json:"nickname"`
+	Callsign     string `json:"callsign"`
+	LogbookName  string `json:"logbook_name"`
+	Gridsquare   string `json:"gridsquare"`
 }
 
 type createAPIKeyRequest struct {
@@ -370,8 +375,15 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		if req.Preferences != nil {
 			prefs = *req.Preferences
 		}
+		profile := demoOperatorProfile("demo", callsign, email, tz)
+		if req.OperatorName != nil {
+			profile.OperatorName = strings.TrimSpace(*req.OperatorName)
+		}
+		if req.Nickname != nil {
+			profile.Nickname = strings.TrimSpace(*req.Nickname)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"user":        demoOperatorProfile("demo", callsign, email, tz),
+			"user":        profile,
 			"preferences": prefs,
 		})
 		return
@@ -413,6 +425,24 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		}
 		user.Email = email
 		user.EmailBlindIndex = bidx
+	}
+
+	if req.OperatorName != nil {
+		name := strings.TrimSpace(*req.OperatorName)
+		if utf8.RuneCountInString(name) > 128 {
+			writeError(w, http.StatusBadRequest, "operator_name must be 128 characters or fewer")
+			return
+		}
+		user.OperatorName = name
+	}
+
+	if req.Nickname != nil {
+		nick := strings.TrimSpace(*req.Nickname)
+		if utf8.RuneCountInString(nick) > 64 {
+			writeError(w, http.StatusBadRequest, "nickname must be 64 characters or fewer")
+			return
+		}
+		user.Nickname = nick
 	}
 
 	if req.Preferences != nil {
@@ -612,6 +642,18 @@ func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	operatorName := strings.TrimSpace(req.OperatorName)
+	if utf8.RuneCountInString(operatorName) > 128 {
+		writeError(w, http.StatusBadRequest, "operator_name must be 128 characters or fewer")
+		return
+	}
+
+	nickname := strings.TrimSpace(req.Nickname)
+	if utf8.RuneCountInString(nickname) > 64 {
+		writeError(w, http.StatusBadRequest, "nickname must be 64 characters or fewer")
+		return
+	}
+
 	callsign := radio.ParseCallsign(req.Callsign).Normalized
 	if callsign == "" || !radio.IsValidCallsign(callsign) {
 		writeError(w, http.StatusBadRequest, "enter a valid amateur radio callsign")
@@ -639,6 +681,8 @@ func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request
 			return err
 		}
 
+		user.OperatorName = operatorName
+		user.Nickname = nickname
 		user.ActiveCallsign = callsign
 		user.UpdatedAt = now
 		if err := tx.Save(&user).Error; err != nil {
@@ -727,6 +771,8 @@ func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request
 
 	s.deps.Logger.InfoContext(r.Context(), "completed operator callsign onboarding", "user_id", userID, "callsign", callsign)
 	writeJSON(w, http.StatusOK, map[string]any{
+		"operator_name":   operatorName,
+		"nickname":        nickname,
 		"active_callsign": callsign,
 		"logbook_id":      logbookID,
 	})

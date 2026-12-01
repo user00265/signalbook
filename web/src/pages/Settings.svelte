@@ -247,6 +247,8 @@
 
   // Profile & Callsigns state
   let username = $state('');
+  let operatorName = $state('');
+  let nickname = $state('');
   let activeCallsign = $state('');
   let email = $state('');
   let timezone = $state('UTC');
@@ -520,6 +522,8 @@
     const user = bootstrap.user || bootstrap.operator;
     if (user) {
       username = user.username || '';
+      operatorName = user.operator_name || '';
+      nickname = user.nickname || '';
       activeCallsign = user.active_callsign || user.callsign || '';
       email = user.email || '';
       timezone = user.timezone || 'UTC';
@@ -778,6 +782,8 @@
     savingSection = 'profile';
     try {
       const payload = {
+        operator_name: operatorName.trim(),
+        nickname: nickname.trim(),
         email: cleanedEmail,
         timezone,
         active_callsign: cleanedCall
@@ -1906,6 +1912,37 @@
         </div>
 
         <form class="card-body form-grid" onsubmit={handleSaveProfile} novalidate>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="field">
+              <label for="profile-operator-name">Operator name</label>
+              <input
+                id="profile-operator-name"
+                type="text"
+                class="input"
+                placeholder="Jane Doe"
+                autocomplete="name"
+                maxlength="128"
+                bind:value={operatorName}
+              />
+            </div>
+
+            <div class="field">
+              <label for="profile-nickname">Nickname</label>
+              <input
+                id="profile-nickname"
+                type="text"
+                class="input"
+                placeholder="Jane"
+                autocomplete="nickname"
+                maxlength="64"
+                bind:value={nickname}
+              />
+              <span class="field-hint">
+                Displayed in the navigation bar and operator menu.
+              </span>
+            </div>
+          </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="field">
               <label for="profile-callsign">Active operator callsign</label>

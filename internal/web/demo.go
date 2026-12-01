@@ -24,6 +24,8 @@ type demoUser struct {
 	ID             string   `json:"id"`
 	Username       string   `json:"username"`
 	DisplayName    string   `json:"display_name"`
+	OperatorName   string   `json:"operator_name"`
+	Nickname       string   `json:"nickname"`
 	Callsign       string   `json:"callsign"`
 	ActiveCallsign string   `json:"active_callsign"`
 	PriorCallsigns []string `json:"prior_callsigns"`
@@ -883,6 +885,8 @@ func demoOperatorProfile(username, callsign, email, timezone string) demoUser {
 		ID:             demoUserID,
 		Username:       username,
 		DisplayName:    "Alex Morgan",
+		OperatorName:   "Alex Morgan",
+		Nickname:       "Alex",
 		Callsign:       callsign,
 		ActiveCallsign: callsign,
 		PriorCallsigns: []string{"N0QKG"},

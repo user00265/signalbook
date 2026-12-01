@@ -163,26 +163,27 @@
   let regConfirmPassword = $state('');
 
   let setupUsername = $state('');
-  let setupCallsign = $state('');
   let setupEmail = $state('');
   let setupPassword = $state('');
   let setupConfirmPassword = $state('');
 
-  // Callsign onboarding modal state (OIDC users provisioned without a callsign)
+  // New-user setup state (fresh admins and OIDC users provisioned without a callsign)
+  let onboardingOperatorName = $state('');
+  let onboardingNickname = $state('');
   let onboardingCallsign = $state('');
   let onboardingLogbookName = $state('General');
   let onboardingGrid = $state('');
   let onboardingSubmitting = $state(false);
   let onboardingError = $state('');
-  let onboardingCallsignInputEl = $state(null);
+  let onboardingFirstInputEl = $state(null);
 
   let needsCallsignOnboarding = $derived(
-    authStatus === 'authenticated' && !isDemoMode && Boolean(currentUser) && !currentUser.active_callsign
+    authStatus === 'authenticated' && !isDemoMode && !currentUser?.active_callsign
   );
 
   $effect(() => {
-    if (needsCallsignOnboarding && onboardingCallsignInputEl) {
-      onboardingCallsignInputEl.focus();
+    if (needsCallsignOnboarding && onboardingFirstInputEl) {
+      onboardingFirstInputEl.focus();
     }
   });
 
@@ -218,6 +219,14 @@
       currentUser?.callsign ||
       bootstrap?.user?.active_callsign ||
       bootstrap?.operator?.callsign ||
+      currentUser?.username ||
+      'Operator'
+  );
+
+  let operatorDisplayName = $derived(
+    currentUser?.nickname ||
+      currentUser?.operator_name ||
+      currentUser?.active_callsign ||
       currentUser?.username ||
       'Operator'
   );
@@ -645,11 +654,10 @@
     authNotice = '';
 
     const username = setupUsername.trim();
-    const callsign = setupCallsign.trim().toUpperCase();
     const email = setupEmail.trim();
 
-    if (!username || !email || !callsign || !setupPassword) {
-      authError = 'Enter a username, email, active callsign, and password to initialize this instance.';
+    if (!username || !email || !setupPassword) {
+      authError = 'Enter a username, email, and password to initialize this instance.';
       return;
     }
     if (setupPassword.length < 8) {
@@ -666,10 +674,9 @@
       const res = await api.post('/setup', {
         username,
         email,
-        password: setupPassword,
-        callsign
+        password: setupPassword
       });
-      currentUser = res?.user || { username, email, active_callsign: callsign };
+      currentUser = res?.user || { username, email, active_callsign: '' };
       needsSetup = false;
       setupShowLocalForm = false;
       authTab = 'login';
@@ -737,6 +744,8 @@
     event.preventDefault();
     onboardingError = '';
 
+    const operatorName = onboardingOperatorName.trim();
+    const nickname = onboardingNickname.trim();
     const callsign = onboardingCallsign.trim().toUpperCase();
     const logbookName = onboardingLogbookName.trim() || 'General';
     const gridsquare = onboardingGrid.trim().toUpperCase();
@@ -746,15 +755,21 @@
       return;
     }
 
+    onboardingOperatorName = operatorName;
+    onboardingNickname = nickname;
     onboardingCallsign = callsign;
     onboardingGrid = gridsquare;
     onboardingSubmitting = true;
     try {
       await api.post('/me/onboarding', {
+        operator_name: operatorName,
+        nickname,
         callsign,
         logbook_name: logbookName,
         gridsquare
       });
+      onboardingOperatorName = '';
+      onboardingNickname = '';
       onboardingCallsign = '';
       onboardingLogbookName = 'General';
       onboardingGrid = '';
@@ -763,7 +778,7 @@
       onboardingError =
         err instanceof Error
           ? err.message
-          : 'Could not save your callsign. Check the fields and try again.';
+          : 'Could not save your operator profile. Check the fields and try again.';
     } finally {
       onboardingSubmitting = false;
     }
@@ -772,6 +787,8 @@
   async function handleSignOut() {
     openMenu = '';
     mobileNavOpen = false;
+    onboardingOperatorName = '';
+    onboardingNickname = '';
     onboardingCallsign = '';
     onboardingLogbookName = 'General';
     onboardingGrid = '';
@@ -873,32 +890,17 @@
               </div>
             {:else}
               <form class="form-grid" onsubmit={handleSetupSubmit} novalidate>
-                <div class="form-row">
-                  <div class="field">
-                    <label for="setup-username">Admin username</label>
-                    <input
-                      id="setup-username"
-                      name="username"
-                      type="text"
-                      class="input"
-                      autocomplete="username"
-                      bind:value={setupUsername}
-                      required
-                    />
-                  </div>
-
-                  <div class="field">
-                    <label for="setup-callsign">Active callsign</label>
-                    <input
-                      id="setup-callsign"
-                      name="callsign"
-                      type="text"
-                      class="input mono"
-                      placeholder="W1AW"
-                      bind:value={setupCallsign}
-                      required
-                    />
-                  </div>
+                <div class="field">
+                  <label for="setup-username">Admin username</label>
+                  <input
+                    id="setup-username"
+                    name="username"
+                    type="text"
+                    class="input"
+                    autocomplete="username"
+                    bind:value={setupUsername}
+                    required
+                  />
                 </div>
 
                 <div class="field">
@@ -1260,6 +1262,130 @@
           </div>
         </section>
       {/if}
+      </div>
+    </main>
+  {:else if authStatus === 'authenticated' && !isDemoMode && !currentUser?.active_callsign}
+    <main
+      id="main-content"
+      class="flex-1 flex flex-col items-center justify-center px-4 py-10 w-full"
+    >
+      <div class="w-full max-w-[440px] flex flex-col gap-5">
+        <div class="flex items-center justify-center gap-2.5 font-bold text-lg text-ink">
+          <img src="/favicon.svg" alt="" class="w-8 h-8 rounded-md shrink-0" aria-hidden="true" />
+          <span>Signal Book</span>
+        </div>
+
+        <section class="card" aria-labelledby="onboarding-title" aria-describedby="onboarding-desc">
+          <div class="card-header">
+            <div>
+              <h1 id="onboarding-title" class="card-title">Complete your operator profile</h1>
+              <p id="onboarding-desc" class="card-subtitle">
+                Your account ({currentUser?.username}) is separate from your amateur radio callsign.
+                Add your operator details and active callsign to create your first logbook and Home QTH.
+              </p>
+            </div>
+          </div>
+
+          <div class="card-body">
+            {#if onboardingError}
+              <div class="alert alert-error mb-4" role="alert">
+                <p>{onboardingError}</p>
+              </div>
+            {/if}
+
+            <form class="form-grid" onsubmit={handleOnboardingSubmit} novalidate>
+              <div class="form-row">
+                <div class="field">
+                  <label for="onboarding-operator-name">Operator name</label>
+                  <input
+                    bind:this={onboardingFirstInputEl}
+                    id="onboarding-operator-name"
+                    name="operator_name"
+                    type="text"
+                    class="input"
+                    placeholder="Jane Doe"
+                    autocomplete="name"
+                    maxlength="128"
+                    bind:value={onboardingOperatorName}
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="onboarding-nickname">Nickname</label>
+                  <input
+                    id="onboarding-nickname"
+                    name="nickname"
+                    type="text"
+                    class="input"
+                    placeholder="Jane"
+                    autocomplete="nickname"
+                    maxlength="64"
+                    bind:value={onboardingNickname}
+                  />
+                  <span class="field-hint">Shown in the navigation bar.</span>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="onboarding-callsign">Active callsign</label>
+                <input
+                  id="onboarding-callsign"
+                  name="callsign"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="W1AW"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                  bind:value={onboardingCallsign}
+                  required
+                />
+              </div>
+
+              <div class="form-row">
+                <div class="field">
+                  <label for="onboarding-logbook">Default logbook name</label>
+                  <input
+                    id="onboarding-logbook"
+                    name="logbook_name"
+                    type="text"
+                    class="input"
+                    placeholder="General"
+                    bind:value={onboardingLogbookName}
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="onboarding-grid">Grid square (optional)</label>
+                  <input
+                    id="onboarding-grid"
+                    name="gridsquare"
+                    type="text"
+                    class="input mono uppercase"
+                    placeholder="EN34"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                    bind:value={onboardingGrid}
+                  />
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary w-full" disabled={onboardingSubmitting}>
+                {onboardingSubmitting ? 'Saving profile...' : 'Save profile and continue'}
+              </button>
+
+              <button
+                type="button"
+                class="btn w-full"
+                onclick={handleSignOut}
+                disabled={onboardingSubmitting}
+              >
+                Sign out
+              </button>
+            </form>
+          </div>
+        </section>
       </div>
     </main>
   {:else}
@@ -1657,7 +1783,12 @@
               aria-label="Operator account menu"
               onclick={() => toggleMenu('operator')}
             >
-              <span class="mono font-semibold">{operatorCallsign}</span>
+              {#if operatorDisplayName !== operatorCallsign}
+                <span class="font-medium truncate max-w-[120px]">{operatorDisplayName}</span>
+                <span class="mono font-semibold text-muted">{operatorCallsign}</span>
+              {:else}
+                <span class="mono font-semibold">{operatorCallsign}</span>
+              {/if}
               <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                 <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
               </svg>
@@ -1668,7 +1799,10 @@
                 class="absolute right-0 top-full mt-1.5 w-56 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
               >
                 <div class="px-2.5 py-1.5 border-b border-border-muted mb-1">
-                  <div class="mono font-semibold text-sm text-ink">{operatorCallsign}</div>
+                  <div class="font-semibold text-sm text-ink truncate">{operatorDisplayName}</div>
+                  {#if operatorDisplayName !== operatorCallsign}
+                    <div class="mono text-xs text-muted">{operatorCallsign}</div>
+                  {/if}
                   {#if appVersion}
                     <div class="text-xs text-muted mono">Version {appVersion}</div>
                   {/if}
@@ -1824,7 +1958,10 @@
 
           <div class="flex flex-col gap-1 pt-2 border-t border-border-muted">
             <div class="px-2 text-xs font-semibold text-muted">
-              Operator <span class="mono">{operatorCallsign}</span>
+              {operatorDisplayName}
+              {#if operatorDisplayName !== operatorCallsign}
+                <span class="mono ml-1">{operatorCallsign}</span>
+              {/if}
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
               {#each OPERATOR_MENU_ITEMS as item}
@@ -1951,107 +2088,5 @@
         />
       {/if}
     </main>
-
-    {#if needsCallsignOnboarding}
-      <div
-        class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay-backdrop)]"
-        role="presentation"
-      >
-        <div
-          class="card w-full max-w-md shadow-[var(--shadow-lg)]"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="onboarding-title"
-          aria-describedby="onboarding-desc"
-        >
-          <div class="card-header">
-            <div class="flex flex-col gap-1">
-              <div class="flex items-center gap-2">
-                <img src="/favicon.svg" alt="" class="w-6 h-6 rounded shrink-0" aria-hidden="true" />
-                <h2 id="onboarding-title" class="card-title">Set your callsign</h2>
-              </div>
-              <p id="onboarding-desc" class="card-subtitle">
-                Your username ({currentUser?.username}) is separate from your amateur radio callsign.
-                Enter your active callsign to create your first logbook and station location.
-              </p>
-            </div>
-          </div>
-
-          <form onsubmit={handleOnboardingSubmit} novalidate>
-            <div class="card-body form-grid">
-              {#if onboardingError}
-                <div class="alert alert-error" role="alert">
-                  <p>{onboardingError}</p>
-                </div>
-              {/if}
-
-              <div class="field">
-                <label for="onboarding-callsign">Active callsign</label>
-                <input
-                  bind:this={onboardingCallsignInputEl}
-                  id="onboarding-callsign"
-                  name="callsign"
-                  type="text"
-                  class="input mono uppercase"
-                  placeholder="W1AW"
-                  autocomplete="off"
-                  autocapitalize="characters"
-                  spellcheck="false"
-                  bind:value={onboardingCallsign}
-                  required
-                />
-              </div>
-
-              <div class="form-row">
-                <div class="field">
-                  <label for="onboarding-logbook">Default logbook name</label>
-                  <input
-                    id="onboarding-logbook"
-                    name="logbook_name"
-                    type="text"
-                    class="input"
-                    placeholder="General"
-                    bind:value={onboardingLogbookName}
-                  />
-                </div>
-
-                <div class="field">
-                  <label for="onboarding-grid">Grid square (optional)</label>
-                  <input
-                    id="onboarding-grid"
-                    name="gridsquare"
-                    type="text"
-                    class="input mono uppercase"
-                    placeholder="EN34"
-                    autocomplete="off"
-                    autocapitalize="characters"
-                    spellcheck="false"
-                    bind:value={onboardingGrid}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div class="card-footer flex items-center justify-between gap-3">
-              <button
-                type="button"
-                class="btn btn-sm"
-                onclick={handleSignOut}
-                disabled={onboardingSubmitting}
-              >
-                Sign out
-              </button>
-              <button
-                type="submit"
-                class="btn btn-primary"
-                disabled={onboardingSubmitting}
-              >
-                {onboardingSubmitting ? 'Saving...' : 'Save callsign and continue'}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    {/if}
   {/if}
 </div>

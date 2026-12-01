@@ -49,6 +49,8 @@ type userProfileResponse struct {
 	ID             string    `json:"id"`
 	Username       string    `json:"username"`
 	Email          string    `json:"email"`
+	OperatorName   string    `json:"operator_name"`
+	Nickname       string    `json:"nickname"`
 	ActiveCallsign string    `json:"active_callsign"`
 	Timezone       string    `json:"timezone"`
 	IsAdmin        bool      `json:"is_admin"`
@@ -62,6 +64,8 @@ func toUserProfile(u model.User) userProfileResponse {
 		ID:             u.ID,
 		Username:       u.Username,
 		Email:          u.Email,
+		OperatorName:   u.OperatorName,
+		Nickname:       u.Nickname,
 		ActiveCallsign: u.ActiveCallsign,
 		Timezone:       u.Timezone,
 		IsAdmin:        u.IsAdmin,
@@ -125,7 +129,7 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.createAccount(r.Context(), req, true, true)
+	user, err := s.createAccount(r.Context(), req, true, true, false)
 	if err != nil {
 		switch {
 		case errors.Is(err, errSetupCompleted):
@@ -308,7 +312,7 @@ func (s *server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.createAccount(r.Context(), req, false, false)
+	user, err := s.createAccount(r.Context(), req, false, false, true)
 	if err != nil {
 		switch {
 		case errors.Is(err, errUsernameTaken):
@@ -446,7 +450,7 @@ func (s *server) handleSetPasswordFromToken(w http.ResponseWriter, r *http.Reque
 
 var errValidation = errors.New("validation error")
 
-func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, requireEmptyUsers bool) (model.User, error) {
+func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, requireEmptyUsers, requireCallsign bool) (model.User, error) {
 	username := strings.TrimSpace(req.Username)
 	email := strings.TrimSpace(req.Email)
 	callsign := radio.ParseCallsign(req.Callsign).Normalized
@@ -461,7 +465,7 @@ func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, r
 	if email == "" {
 		return model.User{}, fmt.Errorf("%w: email is required", errValidation)
 	}
-	if callsign == "" {
+	if requireCallsign && callsign == "" {
 		return model.User{}, fmt.Errorf("%w: callsign is required", errValidation)
 	}
 	if _, err := time.LoadLocation(tz); err != nil {
@@ -482,21 +486,25 @@ func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, r
 	if err != nil {
 		return model.User{}, fmt.Errorf("generate user id: %w", err)
 	}
-	callsignID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate callsign id: %w", err)
-	}
-	logbookID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate logbook id: %w", err)
-	}
-	memberID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate member id: %w", err)
-	}
-	locationID, err := id.New()
-	if err != nil {
-		return model.User{}, fmt.Errorf("generate location id: %w", err)
+
+	var callsignID, logbookID, memberID, locationID string
+	if callsign != "" {
+		callsignID, err = id.New()
+		if err != nil {
+			return model.User{}, fmt.Errorf("generate callsign id: %w", err)
+		}
+		logbookID, err = id.New()
+		if err != nil {
+			return model.User{}, fmt.Errorf("generate logbook id: %w", err)
+		}
+		memberID, err = id.New()
+		if err != nil {
+			return model.User{}, fmt.Errorf("generate member id: %w", err)
+		}
+		locationID, err = id.New()
+		if err != nil {
+			return model.User{}, fmt.Errorf("generate location id: %w", err)
+		}
 	}
 
 	now := time.Now().UTC()
@@ -535,6 +543,10 @@ func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, r
 
 		if err := tx.Create(&user).Error; err != nil {
 			return err
+		}
+
+		if callsign == "" {
+			return nil
 		}
 
 		uc := model.UserCallsign{

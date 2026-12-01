@@ -21,6 +21,8 @@ type User struct {
 	Email            string     `gorm:"type:text;not null" encrypt:"true" json:"email"`
 	EmailBlindIndex  string     `gorm:"type:char(32);index" json:"-"`
 	PasswordHash     string     `gorm:"type:varchar(255);not null" json:"-"`
+	OperatorName     string     `gorm:"type:varchar(128);not null;default:''" json:"operator_name"`
+	Nickname         string     `gorm:"type:varchar(64);not null;default:''" json:"nickname"`
 	ActiveCallsign   string     `gorm:"type:varchar(32);not null;index" json:"active_callsign"`
 	Timezone         string     `gorm:"type:varchar(64);not null;default:'UTC'" json:"timezone"`
 	IsAdmin          bool       `gorm:"not null;default:false" json:"is_admin"`

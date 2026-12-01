@@ -167,6 +167,8 @@ type adminUserResponse struct {
 	ID               string     `json:"id"`
 	Username         string     `json:"username"`
 	Email            string     `json:"email"`
+	OperatorName     string     `json:"operator_name"`
+	Nickname         string     `json:"nickname"`
 	ActiveCallsign   string     `json:"active_callsign"`
 	Timezone         string     `json:"timezone"`
 	IsAdmin          bool       `json:"is_admin"`
@@ -182,6 +184,8 @@ func toAdminUserResponse(u model.User) adminUserResponse {
 		ID:               u.ID,
 		Username:         u.Username,
 		Email:            u.Email,
+		OperatorName:     u.OperatorName,
+		Nickname:         u.Nickname,
 		ActiveCallsign:   u.ActiveCallsign,
 		Timezone:         u.Timezone,
 		IsAdmin:          u.IsAdmin,
@@ -205,6 +209,8 @@ func (s *server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 					ID:             "demo-user",
 					Username:       "demo",
 					Email:          "kf0acn@example.org",
+					OperatorName:   "Alex Morgan",
+					Nickname:       "Alex",
 					ActiveCallsign: "KF0ACN",
 					Timezone:       "UTC",
 					IsAdmin:        true,
@@ -286,7 +292,7 @@ func (s *server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		Callsign: callsign,
 		Password: rawPassword,
 		Timezone: "UTC",
-	}, req.IsAdmin, false)
+	}, req.IsAdmin, false, true)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
