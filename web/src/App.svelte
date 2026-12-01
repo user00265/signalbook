@@ -51,7 +51,7 @@
   const OPERATOR_MENU_ITEMS = [
     { tab: 'profile', label: 'Profile & Callsigns' },
     { tab: 'preferences', label: 'Preferences' },
-    { tab: 'logbooks', label: 'Logbooks & Roles' },
+    { tab: 'logbooks', label: 'Logbooks' },
     { tab: 'locations', label: 'Station Locations' },
     { tab: 'providers', label: 'Sync & Schedules' },
     { tab: 'lotw-certs', label: 'LoTW Certificates' },

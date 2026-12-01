@@ -15,10 +15,11 @@
   const MAIN_TABS = [
     { id: 'profile', label: 'Profile & Callsigns' },
     { id: 'preferences', label: 'Preferences' },
-    { id: 'api-keys', label: 'API Keys' },
-    { id: 'station', label: 'Station Setup' },
+    { id: 'logbooks', label: 'Logbooks' },
+    { id: 'locations', label: 'Station Locations' },
     { id: 'providers', label: 'Sync & Schedules' },
-    { id: 'lotw-certs', label: 'LoTW Certificates' }
+    { id: 'lotw-certs', label: 'LoTW Certificates' },
+    { id: 'api-keys', label: 'API Keys' }
   ];
 
   const TIMEZONES = [
@@ -50,12 +51,13 @@
   };
 
   function mapInitialTab(tab) {
-    if (tab === 'logbooks' || tab === 'locations' || tab === 'station') return 'station';
+    if (tab === 'logbooks') return 'logbooks';
+    if (tab === 'locations' || tab === 'station') return 'locations';
     if (tab === 'profile' || tab === 'preferences' || tab === 'api-keys' || tab === 'providers' || tab === 'lotw-certs') return tab;
     return 'profile';
   }
 
-  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'api-keys' | 'station' | 'providers' | 'lotw-certs'
+  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'providers' | 'lotw-certs' | 'api-keys'
 
   // User preferences state
   let prefPalette = $state('');
@@ -582,7 +584,7 @@
   );
 
   $effect(() => {
-    if (activeTab === 'station' && selectedMembersLogbook?.id) {
+    if (activeTab === 'logbooks' && selectedMembersLogbook?.id) {
       loadLogbookMembers(selectedMembersLogbook.id);
     } else if (!selectedMembersLogbook?.id) {
       logbookMembers = [];
@@ -590,7 +592,7 @@
   });
 
   $effect(() => {
-    if (activeTab === 'station' && !creatingLocation && selectedLocationsLogbook?.id && selectedLocationId) {
+    if (activeTab === 'locations' && !creatingLocation && selectedLocationsLogbook?.id && selectedLocationId) {
       loadLocationCredentials(selectedLocationsLogbook.id, selectedLocationId);
     } else if (creatingLocation || !selectedLocationId) {
       locationCreds = [];
@@ -2316,20 +2318,19 @@
         </div>
       </section>
     </div>
-  {:else if activeTab === 'station'}
+  {:else if activeTab === 'logbooks'}
     <div
-      id="panel-station"
+      id="panel-logbooks"
       role="tabpanel"
-      aria-labelledby="tab-station"
+      aria-labelledby="tab-logbooks"
       class="flex flex-col gap-5"
     >
-      <!-- Top card: Logbooks & Club Roles -->
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Logbooks and club roles</h2>
+            <h2 class="card-title">Logbooks</h2>
             <p class="card-subtitle">
-              Each logbook is tied 1:1 to a station callsign and owns its QSOs, station locations, and member roles.
+              Each logbook is tied to a station callsign and owns its QSOs, station locations, OQRS settings, and club membership.
             </p>
           </div>
         </div>
@@ -2605,85 +2606,109 @@
                     </span>
                   </div>
 
-                  {#if oqrsCallsign}
-                    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-border bg-surface">
-                      <div class="min-w-0 flex flex-col gap-0.5">
-                        <span class="text-xs text-muted">Public OQRS link</span>
-                        <a
-                          href={oqrsPublicPath}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="mono text-xs truncate"
-                        >
-                          {oqrsPublicPath}
-                        </a>
-                      </div>
-                      <button
-                        type="button"
-                        class="btn btn-sm shrink-0"
-                        onclick={handleCopyOQRSLink}
-                      >
-                        {oqrsLinkCopied ? 'Copied' : 'Copy link'}
-                      </button>
-                    </div>
-                  {/if}
-
                   {#if canManageSelectedMembers}
-                    <div class="flex flex-col gap-2">
-                      <label class="flex items-center gap-2 text-sm">
-                        <input type="checkbox" bind:checked={oqrsEnabled} />
-                        <span>Enable OQRS requests for this logbook</span>
-                      </label>
+                    <label class="flex items-center gap-2 text-sm">
+                      <input type="checkbox" bind:checked={oqrsEnabled} />
+                      <span>Enable OQRS requests for this logbook</span>
+                    </label>
+
+                    {#if oqrsEnabled}
+                      {#if oqrsCallsign}
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-border bg-surface">
+                          <div class="min-w-0 flex flex-col gap-0.5">
+                            <span class="text-xs text-muted">Public OQRS link</span>
+                            <a
+                              href={oqrsPublicPath}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="mono text-xs truncate"
+                            >
+                              {oqrsPublicPath}
+                            </a>
+                          </div>
+                          <button
+                            type="button"
+                            class="btn btn-sm shrink-0"
+                            onclick={handleCopyOQRSLink}
+                          >
+                            {oqrsLinkCopied ? 'Copied' : 'Copy link'}
+                          </button>
+                        </div>
+                      {/if}
+
                       <label class="flex items-center gap-2 text-sm">
                         <input type="checkbox" bind:checked={oqrsNotifyEmail} />
                         <span>Email logbook officers on new OQRS requests</span>
                       </label>
-                    </div>
 
-                    <fieldset class="border-0 p-0 m-0 flex flex-col gap-2 pt-2 border-t border-border-muted">
-                      <legend class="text-xs font-semibold text-muted mb-1">Allowed delivery methods</legend>
-                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <fieldset class="border-0 p-0 m-0 flex flex-col gap-2 pt-2 border-t border-border-muted">
+                        <legend class="text-xs font-semibold text-muted mb-1">Allowed delivery methods</legend>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <label class="flex items-center gap-2 text-sm">
+                            <input type="checkbox" bind:checked={oqrsAllowBureau} />
+                            <span>Bureau (B)</span>
+                          </label>
+                          <label class="flex items-center gap-2 text-sm">
+                            <input type="checkbox" bind:checked={oqrsAllowDirect} />
+                            <span>Direct (D)</span>
+                          </label>
+                          <label class="flex items-center gap-2 text-sm">
+                            <input type="checkbox" bind:checked={oqrsAllowElectronic} />
+                            <span>Electronic (LoTW / eQSL)</span>
+                          </label>
+                        </div>
+                      </fieldset>
+
+                      <fieldset class="border-0 p-0 m-0 flex flex-col gap-2 pt-2 border-t border-border-muted">
+                        <legend class="text-xs font-semibold text-muted mb-1">Automatic matching</legend>
                         <label class="flex items-center gap-2 text-sm">
-                          <input type="checkbox" bind:checked={oqrsAllowBureau} />
-                          <span>Bureau (B)</span>
+                          <input type="checkbox" bind:checked={oqrsAutoMatch} />
+                          <span>Auto-match Bureau and Electronic requests (±50 min)</span>
                         </label>
-                        <label class="flex items-center gap-2 text-sm">
-                          <input type="checkbox" bind:checked={oqrsAllowDirect} />
-                          <span>Direct (D)</span>
+                        <label class="flex items-center gap-2 text-sm {oqrsAutoMatch ? '' : 'opacity-60'}">
+                          <input
+                            type="checkbox"
+                            bind:checked={oqrsAutoMatchDirect}
+                            disabled={!oqrsAutoMatch}
+                          />
+                          <span>Auto-match Direct requests (±50 min)</span>
                         </label>
-                        <label class="flex items-center gap-2 text-sm">
-                          <input type="checkbox" bind:checked={oqrsAllowElectronic} />
-                          <span>Electronic (LoTW / eQSL)</span>
-                        </label>
+                      </fieldset>
+
+                      <div class="field">
+                        <label for="oqrs-note">OQRS instructions / QSL manager note</label>
+                        <textarea id="oqrs-note" rows="2" class="textarea" bind:value={oqrsNote} placeholder="Direct QSL via bureau or SASE..."></textarea>
                       </div>
-                    </fieldset>
+                    {/if}
 
-                    <fieldset class="border-0 p-0 m-0 flex flex-col gap-2 pt-2 border-t border-border-muted">
-                      <legend class="text-xs font-semibold text-muted mb-1">Automatic matching</legend>
-                      <label class="flex items-center gap-2 text-sm">
-                        <input type="checkbox" bind:checked={oqrsAutoMatch} />
-                        <span>Auto-match Bureau and Electronic requests (±50 min)</span>
-                      </label>
-                      <label class="flex items-center gap-2 text-sm {oqrsAutoMatch ? '' : 'opacity-60'}">
-                        <input
-                          type="checkbox"
-                          bind:checked={oqrsAutoMatchDirect}
-                          disabled={!oqrsAutoMatch}
-                        />
-                        <span>Auto-match Direct requests (±50 min)</span>
-                      </label>
-                    </fieldset>
-
-                    <div class="field">
-                      <label for="oqrs-note">OQRS instructions / QSL manager note</label>
-                      <textarea id="oqrs-note" rows="2" class="textarea" bind:value={oqrsNote} placeholder="Direct QSL via bureau or SASE..."></textarea>
-                    </div>
                     <div class="flex justify-end">
                       <button type="submit" class="btn btn-primary btn-sm" disabled={savingSection === 'oqrs'}>
                         {savingSection === 'oqrs' ? 'Saving...' : 'Save OQRS settings'}
                       </button>
                     </div>
                   {:else}
+                    {#if oqrsEnabled && oqrsCallsign}
+                      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-border bg-surface">
+                        <div class="min-w-0 flex flex-col gap-0.5">
+                          <span class="text-xs text-muted">Public OQRS link</span>
+                          <a
+                            href={oqrsPublicPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="mono text-xs truncate"
+                          >
+                            {oqrsPublicPath}
+                          </a>
+                        </div>
+                        <button
+                          type="button"
+                          class="btn btn-sm shrink-0"
+                          onclick={handleCopyOQRSLink}
+                        >
+                          {oqrsLinkCopied ? 'Copied' : 'Copy link'}
+                        </button>
+                      </div>
+                    {/if}
                     <p class="text-xs text-muted">
                       Only logbook officers can change OQRS settings for this logbook.
                     </p>
@@ -2766,8 +2791,14 @@
           </div>
         </div>
       </section>
-
-      <!-- Bottom card: Station Locations Master-Detail -->
+    </div>
+  {:else if activeTab === 'locations'}
+    <div
+      id="panel-locations"
+      role="tabpanel"
+      aria-labelledby="tab-locations"
+      class="flex flex-col gap-5"
+    >
       <section class="card">
         <div class="card-header">
           <div>
