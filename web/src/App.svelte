@@ -236,6 +236,7 @@
   let mapSubdomains = $derived(bootstrap?.map_subdomains || '');
   let enabledModes = $derived(Array.isArray(bootstrap?.enabled_modes) ? bootstrap.enabled_modes : []);
   let enableDcl = $derived(bootstrap?.app_defaults?.enable_dcl !== false);
+  let enableOQRS = $derived(bootstrap?.app_defaults?.enable_oqrs !== false);
   let displayPrefs = $derived(
     resolveDisplayPrefs(currentUser || bootstrap?.user, bootstrap?.preferences, bootstrap?.app_defaults)
   );
@@ -245,7 +246,8 @@
 
   let canManageOQRS = $derived(
     Boolean(
-      activeLogbook &&
+      enableOQRS &&
+        activeLogbook &&
         (isDemoMode || activeLogbook.role === 'officer' || activeLogbook.role === 'editor')
     )
   );
@@ -2019,7 +2021,7 @@
           {enabledModes}
           {enableDcl}
         />
-      {:else if currentRoute === 'oqrs-manage'}
+      {:else if currentRoute === 'oqrs-manage' && canManageOQRS}
         <OQRS
           logbook={activeLogbook}
           onCountChange={(nextCount) => {

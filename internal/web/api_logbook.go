@@ -268,6 +268,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"show_dashboard_map":       appCfg.ShowDashboardMap,
 		"enable_dcl":               appCfg.EnableDCL,
 		"enable_club_stations":     appCfg.EnableClubStations,
+		"enable_oqrs":              appCfg.EnableOQRS,
 		"enable_eqsl_massdownload": appCfg.EnableEQSLMassDownload,
 		"enable_public_maps":       appCfg.EnablePublicMaps,
 		"enable_version_check":     appCfg.EnableVersionCheck,

@@ -364,6 +364,7 @@
   ];
 
   let clubStationsEnabled = $derived(instanceDefaults.enable_club_stations !== false);
+  let oqrsFeatureEnabled = $derived(instanceDefaults.enable_oqrs !== false);
   let dclEnabled = $derived(instanceDefaults.enable_dcl !== false);
 
   let visibleProviderOptions = $derived(
@@ -2349,7 +2350,15 @@
           <div>
             <h2 class="card-title">Logbooks</h2>
             <p class="card-subtitle">
-              Each logbook is tied to a station callsign and owns its QSOs, station locations, OQRS settings, and club membership.
+              {#if clubStationsEnabled && oqrsFeatureEnabled}
+                Each logbook is tied to a station callsign and owns its QSOs, station locations, OQRS settings, and club membership.
+              {:else if oqrsFeatureEnabled}
+                Each logbook is tied to a station callsign and owns its QSOs, station locations, and OQRS settings.
+              {:else if clubStationsEnabled}
+                Each logbook is tied to a station callsign and owns its QSOs, station locations, and club membership.
+              {:else}
+                Each logbook is tied to a station callsign and owns its QSOs and station locations.
+              {/if}
             </p>
           </div>
         </div>
@@ -2364,10 +2373,12 @@
                   <tr>
                     <th>Logbook</th>
                     <th>Station callsign</th>
-                    <th>Type</th>
+                    {#if clubStationsEnabled}
+                      <th>Type</th>
+                    {/if}
                     <th>Your role</th>
                     <th class="num">Locations</th>
-                    <th class="num">Roles</th>
+                    <th class="num">Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2388,7 +2399,9 @@
                         {/if}
                       </td>
                       <td><span class="callsign">{lb.callsign || lb.station_callsign}</span></td>
-                      <td>{lb.is_club || lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
+                      {#if clubStationsEnabled}
+                        <td>{lb.is_club || lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
+                      {/if}
                       <td>
                         <StatusBadge variant={badge.variant} label={badge.label} />
                       </td>
@@ -2489,7 +2502,7 @@
                 </form>
               {/if}
 
-              {#if selectedMembersLogbook && (selectedMembersLogbook.kind === 'club' || selectedMembersLogbook.is_club)}
+              {#if clubStationsEnabled && selectedMembersLogbook && (selectedMembersLogbook.kind === 'club' || selectedMembersLogbook.is_club)}
                 <!-- Club Member / Role Manager (club logbooks only) -->
                 <div class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3">
                   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2606,7 +2619,7 @@
               {/if}
 
               <!-- Separate Per-Logbook OQRS Settings Card -->
-              {#if selectedMembersLogbook}
+              {#if oqrsFeatureEnabled && selectedMembersLogbook}
                 {@const oqrsCallsign = (selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign || '').trim().toUpperCase()}
                 {@const oqrsPublicPath = oqrsCallsign ? `/oqrs/${encodeURIComponent(oqrsCallsign)}` : '/oqrs'}
                 <form
@@ -2745,7 +2758,9 @@
               <div>
                 <h3 class="text-sm font-semibold text-ink">Create logbook</h3>
                 <p class="text-xs text-muted mt-0.5">
-                  Start a personal logbook under your callsign or a shared club station logbook.
+                  {clubStationsEnabled
+                    ? 'Start a personal logbook under your callsign or a shared club station logbook.'
+                    : 'Start a personal logbook under your callsign.'}
                 </p>
               </div>
 
@@ -2775,19 +2790,16 @@
                 </div>
               </div>
 
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div class="field">
-                  <label for="new-lb-kind">Ownership type</label>
-                  <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
-                    <option value="personal">Personal logbook</option>
-                    {#if clubStationsEnabled}
+              <div class="grid grid-cols-1 {clubStationsEnabled ? 'sm:grid-cols-2' : ''} gap-3">
+                {#if clubStationsEnabled}
+                  <div class="field">
+                    <label for="new-lb-kind">Ownership type</label>
+                    <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
+                      <option value="personal">Personal logbook</option>
                       <option value="club">Club station logbook</option>
-                    {/if}
-                  </select>
-                  {#if !clubStationsEnabled}
-                    <span class="field-hint">Club station logbooks are disabled by the instance administrator.</span>
-                  {/if}
-                </div>
+                    </select>
+                  </div>
+                {/if}
 
                 <div class="field">
                   <label for="new-lb-desc">Description (optional)</label>
