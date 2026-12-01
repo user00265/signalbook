@@ -127,6 +127,10 @@
     if (!task?.enabled) {
       return { key: 'disabled', variant: 'unworked', label: 'Disabled' };
     }
+    const errText = String(task.last_error || '').trim();
+    if (errText) {
+      return { key: 'failed', variant: 'alert', label: 'Failed' };
+    }
     const result = String(task.last_result || '').trim().toLowerCase();
     if (
       result.includes('fail') ||
@@ -459,7 +463,9 @@
                     </td>
                     <td>{task.cadence}</td>
                     <td class="mono whitespace-nowrap">{formatUtc(task.last_run)}</td>
-                    <td class="text-muted">{task.last_result || 'Pending'}</td>
+                    <td class={task.last_error ? 'text-alert' : 'text-muted'}>
+                      {task.last_error || task.last_result || 'Pending'}
+                    </td>
                     <td class="num">
                       <div class="inline-flex items-center justify-end gap-2">
                         <button

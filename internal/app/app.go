@@ -18,6 +18,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/user00265/signalbook/internal/analysis"
 	"github.com/user00265/signalbook/internal/auth"
@@ -192,6 +193,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}
 
 	a.HTTPClient = httpx.NewClient(httpx.Options{
+		Timeout:   2 * time.Minute,
 		UserAgent: "signalbook/" + Version,
 		HostLimits: map[string]httpx.HostLimit{
 			"clublog.org":      {RequestsPerSecond: 0.5, Burst: 2},
@@ -267,6 +269,11 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		}
 
 		a.Redis = rdb
+		if opts.Role == frontendRole || opts.Role == "serve" {
+			if err := reconcileRedisState(ctx, gormDB, rdb, cfg.Redis.KeyPrefix, logger); err != nil {
+				logger.WarnContext(ctx, "failed to reconcile Redis state against database", "error", err)
+			}
+		}
 		a.Leases = lease.NewRedis(rdb, cfg.Redis.KeyPrefix)
 		a.Sessions = session.NewRedis(rdb, cfg.Redis.KeyPrefix)
 		a.Queue = queue.NewRedis(asynqOpts, cfg.Worker.Concurrency, logger)
@@ -533,9 +540,118 @@ func (a *App) RunServe(ctx context.Context) error {
 }
 
 const (
-	schemaWaitTimeout  = 60 * time.Second
-	schemaPollInterval = time.Second
+	schemaWaitTimeout      = 60 * time.Second
+	schemaPollInterval     = time.Second
+	dbInstanceIDSettingKey = "db_instance_id"
 )
+
+// reconcileRedisState binds Redis keys to a persistent database epoch ID stored in
+// instance_settings. If the database was reset or replaced while Redis still holds
+// stale sessions, leases, or Asynq jobs, Signal Book clears only its own keyspace
+// and records a NOTICE log entry.
+func reconcileRedisState(
+	ctx context.Context,
+	gormDB *gorm.DB,
+	rdb *redis.Client,
+	keyPrefix string,
+	logger *slog.Logger,
+) error {
+	prefix := strings.TrimRight(strings.TrimSpace(keyPrefix), ":")
+	if prefix == "" {
+		prefix = "signalbook"
+	}
+
+	var setting model.InstanceSetting
+	err := gormDB.WithContext(ctx).Where(clause.Eq{Column: "key", Value: dbInstanceIDSettingKey}).First(&setting).Error
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("load db_instance_id: %w", err)
+		}
+		newID, idErr := id.New()
+		if idErr != nil {
+			return fmt.Errorf("generate db_instance_id: %w", idErr)
+		}
+		setting = model.InstanceSetting{
+			Key:       dbInstanceIDSettingKey,
+			Value:     newID,
+			UpdatedAt: time.Now().UTC(),
+		}
+		// Ignore conflict in case another frontend replica initialized it concurrently.
+		if createErr := gormDB.WithContext(ctx).
+			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).
+			Create(&setting).Error; createErr != nil {
+			return fmt.Errorf("persist db_instance_id: %w", createErr)
+		}
+		if reloadErr := gormDB.WithContext(ctx).
+			Where(clause.Eq{Column: "key", Value: dbInstanceIDSettingKey}).
+			First(&setting).Error; reloadErr != nil {
+			return fmt.Errorf("reload db_instance_id: %w", reloadErr)
+		}
+	}
+
+	dbEpochID := strings.TrimSpace(setting.Value)
+	redisEpochKey := prefix + ":db_instance_id"
+	redisEpochID, getErr := rdb.Get(ctx, redisEpochKey).Result()
+	if getErr != nil && !errors.Is(getErr, redis.Nil) {
+		return fmt.Errorf("read redis db_instance_id: %w", getErr)
+	}
+	if redisEpochID == dbEpochID {
+		return nil
+	}
+
+	patterns := []string{prefix + ":*", "asynq:*"}
+	var deleted int64
+	for _, pat := range patterns {
+		n, delErr := deleteRedisByPattern(ctx, rdb, pat)
+		if delErr != nil {
+			return fmt.Errorf("clear redis pattern %q: %w", pat, delErr)
+		}
+		deleted += n
+	}
+
+	if setErr := rdb.Set(ctx, redisEpochKey, dbEpochID, 0).Err(); setErr != nil {
+		return fmt.Errorf("store redis db_instance_id: %w", setErr)
+	}
+
+	if deleted > 0 {
+		logger.Log(
+			ctx,
+			logx.LevelNotice,
+			"cleared stale Redis state after database reset or mismatch",
+			"db_instance_id", dbEpochID,
+			"previous_redis_id", redisEpochID,
+			"deleted_keys", deleted,
+		)
+	} else {
+		logger.DebugContext(ctx, "bound Redis keyspace to database instance", "db_instance_id", dbEpochID)
+	}
+	return nil
+}
+
+func deleteRedisByPattern(ctx context.Context, rdb *redis.Client, pattern string) (int64, error) {
+	var (
+		cursor  uint64
+		deleted int64
+	)
+	for {
+		keys, next, err := rdb.Scan(ctx, cursor, pattern, 250).Result()
+		if err != nil {
+			return deleted, err
+		}
+		if len(keys) > 0 {
+			n, err := rdb.Unlink(ctx, keys...).Result()
+			if err != nil {
+				return deleted, err
+			}
+			deleted += n
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return deleted, nil
+}
 
 // waitForSchemaReady waits for the frontend/serve role to complete database
 // migrations on a fresh install without modifying the database from the worker.

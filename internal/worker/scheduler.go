@@ -9,7 +9,7 @@ import (
 	"github.com/user00265/signalbook/internal/queue"
 )
 
-const scheduleLeasePrefix = "sched:"
+const scheduleLeasePrefix = "sched:v2:"
 
 // ScheduledTask describes a periodic background task guarded by a distributed
 // lease so that only one worker replica enqueues it per interval.

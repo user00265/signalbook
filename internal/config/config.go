@@ -335,9 +335,9 @@ func (c *Config) Validate() error {
 
 	c.Log.Level = strings.ToLower(strings.TrimSpace(c.Log.Level))
 	switch c.Log.Level {
-	case "trace", "debug", "info", "warn", "error":
+	case "trace", "debug", "info", "notice", "warn", "error":
 	default:
-		return fmt.Errorf("invalid log.level %q: must be trace, debug, info, warn, or error", c.Log.Level)
+		return fmt.Errorf("invalid log.level %q: must be trace, debug, info, notice, warn, or error", c.Log.Level)
 	}
 
 	c.Log.Format = strings.ToLower(strings.TrimSpace(c.Log.Format))

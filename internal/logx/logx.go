@@ -7,9 +7,14 @@ import (
 	"strings"
 )
 
-// LevelTrace is a structured log level below slog.LevelDebug for verbose SQL and
-// wire-level traces.
-const LevelTrace = slog.LevelDebug - 4
+const (
+	// LevelTrace is a structured log level below slog.LevelDebug for verbose SQL and
+	// wire-level traces.
+	LevelTrace = slog.LevelDebug - 4
+	// LevelNotice is a structured log level between slog.LevelInfo and slog.LevelWarn
+	// for notable but non-error operational events.
+	LevelNotice = slog.LevelInfo + 2
+)
 
 // ParseLevel converts a level name into a slog.Level, defaulting to slog.LevelInfo.
 func ParseLevel(level string) slog.Level {
@@ -18,6 +23,8 @@ func ParseLevel(level string) slog.Level {
 		return LevelTrace
 	case "debug":
 		return slog.LevelDebug
+	case "notice":
+		return LevelNotice
 	case "warn":
 		return slog.LevelWarn
 	case "error":
@@ -34,8 +41,13 @@ func New(level, format string) *slog.Logger {
 		Level: ParseLevel(level),
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.LevelKey {
-				if lvl, ok := a.Value.Any().(slog.Level); ok && lvl < slog.LevelDebug {
-					return slog.String(slog.LevelKey, "TRACE")
+				if lvl, ok := a.Value.Any().(slog.Level); ok {
+					switch {
+					case lvl < slog.LevelDebug:
+						return slog.String(slog.LevelKey, "TRACE")
+					case lvl == LevelNotice:
+						return slog.String(slog.LevelKey, "NOTICE")
+					}
 				}
 			}
 			return a

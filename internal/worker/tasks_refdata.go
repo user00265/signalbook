@@ -67,13 +67,6 @@ var refTaskDefs = []RefTaskDef{
 		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncSolar(ctx) },
 	},
 	{
-		Name:     TaskRefDataTLE,
-		Label:    "Satellite TLEs (AMSAT / Celestrak)",
-		Cadence:  "daily",
-		Interval: cadenceDaily,
-		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncTLEs(ctx) },
-	},
-	{
 		Name:     TaskRefDataLoTWConfig,
 		Label:    "LoTW satellite and config list (config.tq6)",
 		Cadence:  "weekly",
@@ -86,6 +79,13 @@ var refTaskDefs = []RefTaskDef{
 		Cadence:  "weekly",
 		Interval: cadenceWeekly,
 		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncNORAD(ctx) },
+	},
+	{
+		Name:     TaskRefDataTLE,
+		Label:    "Satellite TLEs (AMSAT / Celestrak)",
+		Cadence:  "daily",
+		Interval: cadenceDaily,
+		syncFn:   func(ctx context.Context, svc *refdata.Service) (string, error) { return svc.SyncTLEs(ctx) },
 	},
 	{
 		Name:     TaskRefDataLoTWActivity,
