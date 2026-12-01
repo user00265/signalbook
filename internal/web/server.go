@@ -369,7 +369,6 @@ func (s *server) accessLogMiddleware(next http.Handler) http.Handler {
 				"bytes", ww.BytesWritten(),
 				"duration", duration,
 				"client_ip", ClientIP(r.Context()),
-				"peer_ip", PeerIP(r.Context()),
 			)
 			return
 		}
@@ -384,7 +383,6 @@ func (s *server) accessLogMiddleware(next http.Handler) http.Handler {
 				"bytes", ww.BytesWritten(),
 				"duration", duration,
 				"client_ip", ClientIP(r.Context()),
-				"peer_ip", PeerIP(r.Context()),
 			)
 		}
 	})
