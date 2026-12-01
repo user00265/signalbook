@@ -204,8 +204,9 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 		logger = slog.Default()
 	}
 
-	for _, def := range refTaskDefs {
+	for idx, def := range refTaskDefs {
 		taskDef := def
+		startupDelay := time.Duration(idx+1) * 2 * time.Second
 		rt.Register(taskDef.Name, func(ctx context.Context, job queue.Job) error {
 			enabled, checkErr := svc.IsTaskEnabled(ctx, taskDef.Name)
 			if checkErr != nil {
@@ -261,10 +262,20 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 		})
 
 		rt.RegisterSchedule(ScheduledTask{
-			Name:     taskDef.Name,
-			TaskType: taskDef.Name,
-			Interval: taskDef.Interval,
-			LeaseTTL: taskDef.Interval,
+			Name:         taskDef.Name,
+			TaskType:     taskDef.Name,
+			Interval:     taskDef.Interval,
+			LeaseTTL:     taskDef.Interval,
+			RunOnStartup: true,
+			StartupDelay: startupDelay,
+			ShouldEnqueue: func(ctx context.Context) bool {
+				due, err := svc.IsTaskDue(ctx, taskDef.Name, taskDef.Interval)
+				if err != nil {
+					logger.WarnContext(ctx, "failed to check reference data task due state", "task", taskDef.Name, "err", err)
+					return false
+				}
+				return due
+			},
 		})
 	}
 }

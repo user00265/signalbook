@@ -155,6 +155,30 @@ func (s *Service) IsTaskEnabled(ctx context.Context, taskName string) (bool, err
 	return state.Enabled, nil
 }
 
+// IsTaskDue reports whether the named reference data task is enabled and has
+// never succeeded or last succeeded at least interval ago.
+func (s *Service) IsTaskDue(ctx context.Context, taskName string, interval time.Duration) (bool, error) {
+	var state model.RefTaskState
+	err := s.db.WithContext(ctx).Where("task_name = ?", taskName).First(&state).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return true, nil
+		}
+		return false, fmt.Errorf("load ref task due state %s: %w", taskName, err)
+	}
+	if !state.Enabled {
+		return false, nil
+	}
+	if state.LastSuccessAt == nil {
+		return true, nil
+	}
+	threshold := interval
+	if threshold > 2*time.Minute {
+		threshold -= time.Minute
+	}
+	return time.Since(*state.LastSuccessAt) >= threshold, nil
+}
+
 // SetTaskEnabled upserts the enabled flag for a reference data task while
 // preserving its cadence and last-run metadata.
 func (s *Service) SetTaskEnabled(ctx context.Context, taskName, cadence string, enabled bool) (model.RefTaskState, error) {

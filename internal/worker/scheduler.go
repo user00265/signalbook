@@ -14,11 +14,14 @@ const scheduleLeasePrefix = "sched:"
 // ScheduledTask describes a periodic background task guarded by a distributed
 // lease so that only one worker replica enqueues it per interval.
 type ScheduledTask struct {
-	Name     string
-	TaskType string
-	Interval time.Duration
-	LeaseTTL time.Duration
-	Payload  []byte
+	Name          string
+	TaskType      string
+	Interval      time.Duration
+	LeaseTTL      time.Duration
+	Payload       []byte
+	RunOnStartup  bool
+	StartupDelay  time.Duration
+	ShouldEnqueue func(ctx context.Context) bool
 }
 
 func (r *Runtime) runScheduler(ctx context.Context, tasks []ScheduledTask) {
@@ -56,6 +59,20 @@ func (r *Runtime) runScheduledTask(ctx context.Context, task ScheduledTask) {
 	}
 
 	leaseName := scheduleLeasePrefix + task.Name
+
+	if task.RunOnStartup {
+		if task.StartupDelay > 0 {
+			timer := time.NewTimer(task.StartupDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		r.tryEnqueueScheduledTask(ctx, task, leaseName, leaseTTL)
+	}
+
 	ticker := time.NewTicker(task.Interval)
 	defer ticker.Stop()
 
@@ -64,53 +81,68 @@ func (r *Runtime) runScheduledTask(ctx context.Context, task ScheduledTask) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			acquired, err := r.leases.Acquire(ctx, leaseName, r.opts.InstanceID, leaseTTL)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				r.logger.ErrorContext(
-					ctx,
-					"failed to acquire schedule lease",
-					"schedule", task.Name,
-					"task_type", task.TaskType,
-					"err", err,
-				)
-				continue
-			}
-			if !acquired {
-				r.logger.Log(
-					ctx,
-					logx.LevelTrace,
-					"schedule lease skipped",
-					"schedule", task.Name,
-					"task_type", task.TaskType,
-				)
-				continue
-			}
-
-			jobID, err := r.queue.Enqueue(ctx, task.TaskType, task.Payload, queue.EnqueueOptions{})
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				r.logger.ErrorContext(
-					ctx,
-					"failed to enqueue scheduled task",
-					"schedule", task.Name,
-					"task_type", task.TaskType,
-					"err", err,
-				)
-				continue
-			}
-
-			r.logger.DebugContext(
-				ctx,
-				"schedule lease acquired and task enqueued",
-				"schedule", task.Name,
-				"task_type", task.TaskType,
-				"job_id", jobID,
-			)
+			r.tryEnqueueScheduledTask(ctx, task, leaseName, leaseTTL)
 		}
 	}
+}
+
+func (r *Runtime) tryEnqueueScheduledTask(ctx context.Context, task ScheduledTask, leaseName string, leaseTTL time.Duration) {
+	if task.ShouldEnqueue != nil && !task.ShouldEnqueue(ctx) {
+		r.logger.Log(
+			ctx,
+			logx.LevelTrace,
+			"scheduled task skipped by precondition",
+			"schedule", task.Name,
+			"task_type", task.TaskType,
+		)
+		return
+	}
+
+	acquired, err := r.leases.Acquire(ctx, leaseName, r.opts.InstanceID, leaseTTL)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		r.logger.ErrorContext(
+			ctx,
+			"failed to acquire schedule lease",
+			"schedule", task.Name,
+			"task_type", task.TaskType,
+			"err", err,
+		)
+		return
+	}
+	if !acquired {
+		r.logger.Log(
+			ctx,
+			logx.LevelTrace,
+			"schedule lease skipped",
+			"schedule", task.Name,
+			"task_type", task.TaskType,
+		)
+		return
+	}
+
+	jobID, err := r.queue.Enqueue(ctx, task.TaskType, task.Payload, queue.EnqueueOptions{})
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		r.logger.ErrorContext(
+			ctx,
+			"failed to enqueue scheduled task",
+			"schedule", task.Name,
+			"task_type", task.TaskType,
+			"err", err,
+		)
+		return
+	}
+
+	r.logger.DebugContext(
+		ctx,
+		"schedule lease acquired and task enqueued",
+		"schedule", task.Name,
+		"task_type", task.TaskType,
+		"job_id", jobID,
+	)
 }

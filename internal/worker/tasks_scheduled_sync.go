@@ -47,6 +47,17 @@ func RegisterScheduledSyncTask(rt *Runtime, db *gorm.DB, q queue.Queue, logger *
 		TaskType: TaskScheduledSyncDispatch,
 		Interval: scheduledSyncInterval,
 		LeaseTTL: scheduledSyncLeaseTTL,
+		ShouldEnqueue: func(ctx context.Context) bool {
+			var count int64
+			if err := db.WithContext(ctx).
+				Model(&model.SyncSchedule{}).
+				Where("enabled = ?", true).
+				Count(&count).Error; err != nil {
+				logger.WarnContext(ctx, "failed to check enabled sync schedules", "err", err)
+				return false
+			}
+			return count > 0
+		},
 	})
 }
 
