@@ -969,7 +969,9 @@
   }
 
   async function loadEquipment(logbookId = activeLogbook?.id || '', signal = undefined) {
-    const query = logbookId ? { logbook_id: logbookId } : undefined;
+    const query = logbookId
+      ? { logbook_id: logbookId, active_only: '1' }
+      : { active_only: '1' };
     try {
       const [radiosRes, antennasRes] = await Promise.all([
         api.get('/radios', { query, signal }),

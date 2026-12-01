@@ -18,22 +18,49 @@ import (
 )
 
 type radioRequest struct {
-	OwnerType     string `json:"owner_type"`
-	OwnerID       string `json:"owner_id"`
-	Name          string `json:"name"`
-	Manufacturer  string `json:"manufacturer"`
-	Model         string `json:"model"`
-	MaxPowerWatts int    `json:"max_power_watts"`
-	Notes         string `json:"notes"`
+	OwnerType     string   `json:"owner_type"`
+	OwnerID       string   `json:"owner_id"`
+	Name          string   `json:"name"`
+	Manufacturer  string   `json:"manufacturer"`
+	Model         string   `json:"model"`
+	MaxPowerWatts int      `json:"max_power_watts"`
+	Bands         []string `json:"bands"`
+	SerialNumber  string   `json:"serial_number"`
+	PurchaseDate  string   `json:"purchase_date"`
+	Enabled       *bool    `json:"enabled"`
+	Notes         string   `json:"notes"`
 }
 
 type antennaRequest struct {
-	OwnerType   string `json:"owner_type"`
-	OwnerID     string `json:"owner_id"`
-	Name        string `json:"name"`
-	AntennaType string `json:"antenna_type"`
-	Bands       string `json:"bands"`
-	Notes       string `json:"notes"`
+	OwnerType     string   `json:"owner_type"`
+	OwnerID       string   `json:"owner_id"`
+	Name          string   `json:"name"`
+	AntennaType   string   `json:"antenna_type"`
+	Bands         []string `json:"bands"`
+	MaxPowerWatts int      `json:"max_power_watts"`
+	PurchaseDate  string   `json:"purchase_date"`
+	Enabled       *bool    `json:"enabled"`
+	Notes         string   `json:"notes"`
+}
+
+type validatedRadioFields struct {
+	Name          string
+	Manufacturer  string
+	Model         string
+	MaxPowerWatts int
+	Bands         model.BandList
+	SerialNumber  string
+	PurchaseDate  string
+	Notes         string
+}
+
+type validatedAntennaFields struct {
+	Name          string
+	AntennaType   string
+	Bands         model.BandList
+	MaxPowerWatts int
+	PurchaseDate  string
+	Notes         string
 }
 
 func demoRadios() []model.Radio {
@@ -47,6 +74,10 @@ func demoRadios() []model.Radio {
 			Manufacturer:  "Icom",
 			Model:         "IC-7300",
 			MaxPowerWatts: 100,
+			Bands:         model.BandList{"160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"},
+			SerialNumber:  "IC7300-02104819",
+			PurchaseDate:  "2023-05-14",
+			Enabled:       true,
 			Notes:         "Primary HF/6m base transceiver",
 			CreatedAt:     now,
 			UpdatedAt:     now,
@@ -59,6 +90,10 @@ func demoRadios() []model.Radio {
 			Manufacturer:  "Icom",
 			Model:         "IC-705",
 			MaxPowerWatts: 10,
+			Bands:         model.BandList{"160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "2m", "70cm"},
+			SerialNumber:  "IC705-11009342",
+			PurchaseDate:  "2024-09-02",
+			Enabled:       true,
 			Notes:         "Portable QRP HF/VHF/UHF rig for POTA",
 			CreatedAt:     now,
 			UpdatedAt:     now,
@@ -70,26 +105,32 @@ func demoAntennas() []model.Antenna {
 	now := time.Now().UTC()
 	return []model.Antenna{
 		{
-			ID:          "demo-antenna-efhw",
-			OwnerType:   model.EquipmentOwnerUser,
-			OwnerID:     "demo-user",
-			Name:        "40-10m EFHW",
-			AntennaType: "EFHW",
-			Bands:       "40m-10m",
-			Notes:       "Sloper at 10m feedpoint",
-			CreatedAt:   now,
-			UpdatedAt:   now,
+			ID:            "demo-antenna-efhw",
+			OwnerType:     model.EquipmentOwnerUser,
+			OwnerID:       "demo-user",
+			Name:          "40-10m EFHW",
+			AntennaType:   "EFHW",
+			Bands:         model.BandList{"40m", "20m", "15m", "10m"},
+			MaxPowerWatts: 250,
+			PurchaseDate:  "2023-06-01",
+			Enabled:       true,
+			Notes:         "Sloper at 10m feedpoint",
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		},
 		{
-			ID:          "demo-antenna-hexbeam",
-			OwnerType:   model.EquipmentOwnerUser,
-			OwnerID:     "demo-user",
-			Name:        "Hexbeam 20-6m",
-			AntennaType: "Directional",
-			Bands:       "20m-6m",
-			Notes:       "Roof tower at 12m AGL",
-			CreatedAt:   now,
-			UpdatedAt:   now,
+			ID:            "demo-antenna-hexbeam",
+			OwnerType:     model.EquipmentOwnerUser,
+			OwnerID:       "demo-user",
+			Name:          "Hexbeam 20-6m",
+			AntennaType:   "Directional",
+			Bands:         model.BandList{"20m", "17m", "15m", "12m", "10m", "6m"},
+			MaxPowerWatts: 1500,
+			PurchaseDate:  "2024-04-20",
+			Enabled:       true,
+			Notes:         "Roof tower at 12m AGL",
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		},
 	}
 }
@@ -253,47 +294,141 @@ func (s *server) authorizeEquipmentMutation(
 	}
 }
 
-func validateRadioFields(req radioRequest) (name, manufacturer, modelName, notes string, msg string) {
-	name = strings.TrimSpace(req.Name)
-	if name == "" {
-		return "", "", "", "", "name is required"
-	}
-	if utf8.RuneCountInString(name) > 128 {
-		return "", "", "", "", "name must be 128 characters or fewer"
-	}
-	manufacturer = strings.TrimSpace(req.Manufacturer)
-	if utf8.RuneCountInString(manufacturer) > 64 {
-		return "", "", "", "", "manufacturer must be 64 characters or fewer"
-	}
-	modelName = strings.TrimSpace(req.Model)
-	if utf8.RuneCountInString(modelName) > 64 {
-		return "", "", "", "", "model must be 64 characters or fewer"
-	}
-	if req.MaxPowerWatts < 0 {
-		return "", "", "", "", "max_power_watts must be zero or greater"
-	}
-	notes = strings.TrimSpace(req.Notes)
-	return name, manufacturer, modelName, notes, ""
+func parseActiveOnlyQuery(r *http.Request) bool {
+	v := strings.TrimSpace(r.URL.Query().Get("active_only"))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
-func validateAntennaFields(req antennaRequest) (name, antennaType, bands, notes string, msg string) {
-	name = strings.TrimSpace(req.Name)
+func normalizeBandList(raw []string, maxJoinedLen int) (model.BandList, string) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make(model.BandList, 0, len(raw))
+	for _, entry := range raw {
+		norm := strings.ToLower(strings.TrimSpace(entry))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	if maxJoinedLen > 0 && utf8.RuneCountInString(strings.Join(out, ",")) > maxJoinedLen {
+		return nil, "bands must be 128 characters or fewer"
+	}
+	return out, ""
+}
+
+func validatePurchaseDate(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	if len(trimmed) != 10 {
+		return "", "purchase_date must be in YYYY-MM-DD format"
+	}
+	if _, err := time.Parse("2006-01-02", trimmed); err != nil {
+		return "", "purchase_date must be in YYYY-MM-DD format"
+	}
+	return trimmed, ""
+}
+
+func isRadioToggleOnly(req radioRequest) bool {
+	return req.Enabled != nil &&
+		strings.TrimSpace(req.Name) == "" &&
+		strings.TrimSpace(req.Manufacturer) == "" &&
+		strings.TrimSpace(req.Model) == "" &&
+		req.MaxPowerWatts == 0 &&
+		len(req.Bands) == 0 &&
+		strings.TrimSpace(req.SerialNumber) == "" &&
+		strings.TrimSpace(req.PurchaseDate) == "" &&
+		strings.TrimSpace(req.Notes) == ""
+}
+
+func isAntennaToggleOnly(req antennaRequest) bool {
+	return req.Enabled != nil &&
+		strings.TrimSpace(req.Name) == "" &&
+		strings.TrimSpace(req.AntennaType) == "" &&
+		len(req.Bands) == 0 &&
+		req.MaxPowerWatts == 0 &&
+		strings.TrimSpace(req.PurchaseDate) == "" &&
+		strings.TrimSpace(req.Notes) == ""
+}
+
+func validateRadioFields(req radioRequest) (validatedRadioFields, string) {
+	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return "", "", "", "", "name is required"
+		return validatedRadioFields{}, "name is required"
 	}
 	if utf8.RuneCountInString(name) > 128 {
-		return "", "", "", "", "name must be 128 characters or fewer"
+		return validatedRadioFields{}, "name must be 128 characters or fewer"
 	}
-	antennaType = strings.TrimSpace(req.AntennaType)
+	manufacturer := strings.TrimSpace(req.Manufacturer)
+	if utf8.RuneCountInString(manufacturer) > 64 {
+		return validatedRadioFields{}, "manufacturer must be 64 characters or fewer"
+	}
+	modelName := strings.TrimSpace(req.Model)
+	if utf8.RuneCountInString(modelName) > 64 {
+		return validatedRadioFields{}, "model must be 64 characters or fewer"
+	}
+	if req.MaxPowerWatts < 0 {
+		return validatedRadioFields{}, "max_power_watts must be zero or greater"
+	}
+	bands, bandErr := normalizeBandList(req.Bands, 0)
+	if bandErr != "" {
+		return validatedRadioFields{}, bandErr
+	}
+	serialNumber := strings.TrimSpace(req.SerialNumber)
+	if utf8.RuneCountInString(serialNumber) > 128 {
+		return validatedRadioFields{}, "serial_number must be 128 characters or fewer"
+	}
+	purchaseDate, dateErr := validatePurchaseDate(req.PurchaseDate)
+	if dateErr != "" {
+		return validatedRadioFields{}, dateErr
+	}
+	return validatedRadioFields{
+		Name:          name,
+		Manufacturer:  manufacturer,
+		Model:         modelName,
+		MaxPowerWatts: req.MaxPowerWatts,
+		Bands:         bands,
+		SerialNumber:  serialNumber,
+		PurchaseDate:  purchaseDate,
+		Notes:         strings.TrimSpace(req.Notes),
+	}, ""
+}
+
+func validateAntennaFields(req antennaRequest) (validatedAntennaFields, string) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return validatedAntennaFields{}, "name is required"
+	}
+	if utf8.RuneCountInString(name) > 128 {
+		return validatedAntennaFields{}, "name must be 128 characters or fewer"
+	}
+	antennaType := strings.TrimSpace(req.AntennaType)
 	if utf8.RuneCountInString(antennaType) > 64 {
-		return "", "", "", "", "antenna_type must be 64 characters or fewer"
+		return validatedAntennaFields{}, "antenna_type must be 64 characters or fewer"
 	}
-	bands = strings.TrimSpace(req.Bands)
-	if utf8.RuneCountInString(bands) > 128 {
-		return "", "", "", "", "bands must be 128 characters or fewer"
+	bands, bandErr := normalizeBandList(req.Bands, 128)
+	if bandErr != "" {
+		return validatedAntennaFields{}, bandErr
 	}
-	notes = strings.TrimSpace(req.Notes)
-	return name, antennaType, bands, notes, ""
+	if req.MaxPowerWatts < 0 {
+		return validatedAntennaFields{}, "max_power_watts must be zero or greater"
+	}
+	purchaseDate, dateErr := validatePurchaseDate(req.PurchaseDate)
+	if dateErr != "" {
+		return validatedAntennaFields{}, dateErr
+	}
+	return validatedAntennaFields{
+		Name:          name,
+		AntennaType:   antennaType,
+		Bands:         bands,
+		MaxPowerWatts: req.MaxPowerWatts,
+		PurchaseDate:  purchaseDate,
+		Notes:         strings.TrimSpace(req.Notes),
+	}, ""
 }
 
 // validateLocationEquipmentDefaults verifies that optional station-location
@@ -390,9 +525,20 @@ func (s *server) validateEquipmentVisibleForQSO(
 }
 
 func (s *server) handleListRadios(w http.ResponseWriter, r *http.Request) {
+	activeOnly := parseActiveOnlyQuery(r)
 	if s.deps.DB == nil {
+		items := demoRadios()
+		if activeOnly {
+			filtered := make([]model.Radio, 0, len(items))
+			for _, item := range items {
+				if item.Enabled {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"items": demoRadios(),
+			"items": items,
 		})
 		return
 	}
@@ -419,6 +565,9 @@ func (s *server) handleListRadios(w http.ResponseWriter, r *http.Request) {
 	} else {
 		query = query.Where("owner_type = ? AND owner_id = ?", model.EquipmentOwnerUser, userID)
 	}
+	if activeOnly {
+		query = query.Where("enabled = ?", true)
+	}
 
 	var items []model.Radio
 	if err := query.Order("owner_type ASC, name ASC").Find(&items).Error; err != nil {
@@ -442,10 +591,15 @@ func (s *server) handleCreateRadio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, manufacturer, modelName, notes, validationErr := validateRadioFields(req)
+	fields, validationErr := validateRadioFields(req)
 	if validationErr != "" {
 		writeError(w, http.StatusBadRequest, validationErr)
 		return
+	}
+
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
 	}
 
 	if s.deps.DB == nil {
@@ -467,11 +621,15 @@ func (s *server) handleCreateRadio(w http.ResponseWriter, r *http.Request) {
 				ID:            newID,
 				OwnerType:     ownerType,
 				OwnerID:       ownerID,
-				Name:          name,
-				Manufacturer:  manufacturer,
-				Model:         modelName,
-				MaxPowerWatts: req.MaxPowerWatts,
-				Notes:         notes,
+				Name:          fields.Name,
+				Manufacturer:  fields.Manufacturer,
+				Model:         fields.Model,
+				MaxPowerWatts: fields.MaxPowerWatts,
+				Bands:         fields.Bands,
+				SerialNumber:  fields.SerialNumber,
+				PurchaseDate:  fields.PurchaseDate,
+				Enabled:       enabled,
+				Notes:         fields.Notes,
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			},
@@ -502,15 +660,20 @@ func (s *server) handleCreateRadio(w http.ResponseWriter, r *http.Request) {
 		ID:            radioID,
 		OwnerType:     ownerType,
 		OwnerID:       ownerID,
-		Name:          name,
-		Manufacturer:  manufacturer,
-		Model:         modelName,
-		MaxPowerWatts: req.MaxPowerWatts,
-		Notes:         notes,
+		Name:          fields.Name,
+		Manufacturer:  fields.Manufacturer,
+		Model:         fields.Model,
+		MaxPowerWatts: fields.MaxPowerWatts,
+		Bands:         fields.Bands,
+		SerialNumber:  fields.SerialNumber,
+		PurchaseDate:  fields.PurchaseDate,
+		Enabled:       enabled,
+		Notes:         fields.Notes,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if err := s.deps.DB.WithContext(r.Context()).Create(&item).Error; err != nil {
+	// Select("*") ensures an explicit enabled=false is persisted instead of falling back to GORM's default:true.
+	if err := s.deps.DB.WithContext(r.Context()).Select("*").Create(&item).Error; err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to create radio", "user_id", userID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create radio")
 		return
@@ -534,24 +697,47 @@ func (s *server) handleUpdateRadio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, manufacturer, modelName, notes, validationErr := validateRadioFields(req)
-	if validationErr != "" {
-		writeError(w, http.StatusBadRequest, validationErr)
-		return
+	toggleOnly := isRadioToggleOnly(req)
+	var fields validatedRadioFields
+	if !toggleOnly {
+		var validationErr string
+		fields, validationErr = validateRadioFields(req)
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
 	}
 
 	if s.deps.DB == nil {
 		now := time.Now().UTC()
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		if toggleOnly {
+			for _, demo := range demoRadios() {
+				if demo.ID == radioID {
+					demo.Enabled = enabled
+					demo.UpdatedAt = now
+					writeJSON(w, http.StatusOK, map[string]any{"radio": demo})
+					return
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"radio": model.Radio{
 				ID:            radioID,
 				OwnerType:     model.EquipmentOwnerUser,
 				OwnerID:       "demo-user",
-				Name:          name,
-				Manufacturer:  manufacturer,
-				Model:         modelName,
-				MaxPowerWatts: req.MaxPowerWatts,
-				Notes:         notes,
+				Name:          fields.Name,
+				Manufacturer:  fields.Manufacturer,
+				Model:         fields.Model,
+				MaxPowerWatts: fields.MaxPowerWatts,
+				Bands:         fields.Bands,
+				SerialNumber:  fields.SerialNumber,
+				PurchaseDate:  fields.PurchaseDate,
+				Enabled:       enabled,
+				Notes:         fields.Notes,
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			},
@@ -580,11 +766,21 @@ func (s *server) handleUpdateRadio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item.Name = name
-	item.Manufacturer = manufacturer
-	item.Model = modelName
-	item.MaxPowerWatts = req.MaxPowerWatts
-	item.Notes = notes
+	if toggleOnly {
+		item.Enabled = *req.Enabled
+	} else {
+		item.Name = fields.Name
+		item.Manufacturer = fields.Manufacturer
+		item.Model = fields.Model
+		item.MaxPowerWatts = fields.MaxPowerWatts
+		item.Bands = fields.Bands
+		item.SerialNumber = fields.SerialNumber
+		item.PurchaseDate = fields.PurchaseDate
+		item.Notes = fields.Notes
+		if req.Enabled != nil {
+			item.Enabled = *req.Enabled
+		}
+	}
 	item.UpdatedAt = time.Now().UTC()
 
 	if err := s.deps.DB.WithContext(r.Context()).Save(&item).Error; err != nil {
@@ -660,9 +856,20 @@ func (s *server) handleDeleteRadio(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleListAntennas(w http.ResponseWriter, r *http.Request) {
+	activeOnly := parseActiveOnlyQuery(r)
 	if s.deps.DB == nil {
+		items := demoAntennas()
+		if activeOnly {
+			filtered := make([]model.Antenna, 0, len(items))
+			for _, item := range items {
+				if item.Enabled {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"items": demoAntennas(),
+			"items": items,
 		})
 		return
 	}
@@ -689,6 +896,9 @@ func (s *server) handleListAntennas(w http.ResponseWriter, r *http.Request) {
 	} else {
 		query = query.Where("owner_type = ? AND owner_id = ?", model.EquipmentOwnerUser, userID)
 	}
+	if activeOnly {
+		query = query.Where("enabled = ?", true)
+	}
 
 	var items []model.Antenna
 	if err := query.Order("owner_type ASC, name ASC").Find(&items).Error; err != nil {
@@ -712,10 +922,15 @@ func (s *server) handleCreateAntenna(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, antennaType, bands, notes, validationErr := validateAntennaFields(req)
+	fields, validationErr := validateAntennaFields(req)
 	if validationErr != "" {
 		writeError(w, http.StatusBadRequest, validationErr)
 		return
+	}
+
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
 	}
 
 	if s.deps.DB == nil {
@@ -734,15 +949,18 @@ func (s *server) handleCreateAntenna(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"antenna": model.Antenna{
-				ID:          newID,
-				OwnerType:   ownerType,
-				OwnerID:     ownerID,
-				Name:        name,
-				AntennaType: antennaType,
-				Bands:       bands,
-				Notes:       notes,
-				CreatedAt:   now,
-				UpdatedAt:   now,
+				ID:            newID,
+				OwnerType:     ownerType,
+				OwnerID:       ownerID,
+				Name:          fields.Name,
+				AntennaType:   fields.AntennaType,
+				Bands:         fields.Bands,
+				MaxPowerWatts: fields.MaxPowerWatts,
+				PurchaseDate:  fields.PurchaseDate,
+				Enabled:       enabled,
+				Notes:         fields.Notes,
+				CreatedAt:     now,
+				UpdatedAt:     now,
 			},
 		})
 		return
@@ -768,17 +986,21 @@ func (s *server) handleCreateAntenna(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	item := model.Antenna{
-		ID:          antennaID,
-		OwnerType:   ownerType,
-		OwnerID:     ownerID,
-		Name:        name,
-		AntennaType: antennaType,
-		Bands:       bands,
-		Notes:       notes,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:            antennaID,
+		OwnerType:     ownerType,
+		OwnerID:       ownerID,
+		Name:          fields.Name,
+		AntennaType:   fields.AntennaType,
+		Bands:         fields.Bands,
+		MaxPowerWatts: fields.MaxPowerWatts,
+		PurchaseDate:  fields.PurchaseDate,
+		Enabled:       enabled,
+		Notes:         fields.Notes,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
-	if err := s.deps.DB.WithContext(r.Context()).Create(&item).Error; err != nil {
+	// Select("*") ensures an explicit enabled=false is persisted instead of falling back to GORM's default:true.
+	if err := s.deps.DB.WithContext(r.Context()).Select("*").Create(&item).Error; err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to create antenna", "user_id", userID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create antenna")
 		return
@@ -802,25 +1024,47 @@ func (s *server) handleUpdateAntenna(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, antennaType, bands, notes, validationErr := validateAntennaFields(req)
-	if validationErr != "" {
-		writeError(w, http.StatusBadRequest, validationErr)
-		return
+	toggleOnly := isAntennaToggleOnly(req)
+	var fields validatedAntennaFields
+	if !toggleOnly {
+		var validationErr string
+		fields, validationErr = validateAntennaFields(req)
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
 	}
 
 	if s.deps.DB == nil {
 		now := time.Now().UTC()
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		if toggleOnly {
+			for _, demo := range demoAntennas() {
+				if demo.ID == antennaID {
+					demo.Enabled = enabled
+					demo.UpdatedAt = now
+					writeJSON(w, http.StatusOK, map[string]any{"antenna": demo})
+					return
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"antenna": model.Antenna{
-				ID:          antennaID,
-				OwnerType:   model.EquipmentOwnerUser,
-				OwnerID:     "demo-user",
-				Name:        name,
-				AntennaType: antennaType,
-				Bands:       bands,
-				Notes:       notes,
-				CreatedAt:   now,
-				UpdatedAt:   now,
+				ID:            antennaID,
+				OwnerType:     model.EquipmentOwnerUser,
+				OwnerID:       "demo-user",
+				Name:          fields.Name,
+				AntennaType:   fields.AntennaType,
+				Bands:         fields.Bands,
+				MaxPowerWatts: fields.MaxPowerWatts,
+				PurchaseDate:  fields.PurchaseDate,
+				Enabled:       enabled,
+				Notes:         fields.Notes,
+				CreatedAt:     now,
+				UpdatedAt:     now,
 			},
 		})
 		return
@@ -847,10 +1091,19 @@ func (s *server) handleUpdateAntenna(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item.Name = name
-	item.AntennaType = antennaType
-	item.Bands = bands
-	item.Notes = notes
+	if toggleOnly {
+		item.Enabled = *req.Enabled
+	} else {
+		item.Name = fields.Name
+		item.AntennaType = fields.AntennaType
+		item.Bands = fields.Bands
+		item.MaxPowerWatts = fields.MaxPowerWatts
+		item.PurchaseDate = fields.PurchaseDate
+		item.Notes = fields.Notes
+		if req.Enabled != nil {
+			item.Enabled = *req.Enabled
+		}
+	}
 	item.UpdatedAt = time.Now().UTC()
 
 	if err := s.deps.DB.WithContext(r.Context()).Save(&item).Error; err != nil {

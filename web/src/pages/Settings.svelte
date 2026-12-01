@@ -2,6 +2,7 @@
   import { api, ApiError } from '../lib/api.js';
   import { lookupGrid } from '../lib/refdata.js';
   import AwardRefInput from '../lib/components/AwardRefInput.svelte';
+  import BandCheckboxMatrix from '../lib/components/BandCheckboxMatrix.svelte';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
   import DxccSelect from '../lib/components/DxccSelect.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
@@ -20,7 +21,8 @@
     { id: 'preferences', label: 'Preferences' },
     { id: 'logbooks', label: 'Logbooks' },
     { id: 'locations', label: 'Station Locations' },
-    { id: 'equipment', label: 'Radios & Antennas' },
+    { id: 'radios', label: 'Radios' },
+    { id: 'antennas', label: 'Antennas' },
     { id: 'providers', label: 'Sync & Schedules' },
     { id: 'lotw-certs', label: 'LoTW Certificates' },
     { id: 'api-keys', label: 'API Keys' }
@@ -70,12 +72,13 @@
   function mapInitialTab(tab) {
     if (tab === 'logbooks') return 'logbooks';
     if (tab === 'locations' || tab === 'station') return 'locations';
-    if (tab === 'equipment' || tab === 'radios' || tab === 'antennas') return 'equipment';
+    if (tab === 'radios' || tab === 'equipment') return 'radios';
+    if (tab === 'antennas') return 'antennas';
     if (tab === 'profile' || tab === 'preferences' || tab === 'api-keys' || tab === 'providers' || tab === 'lotw-certs') return tab;
     return 'profile';
   }
 
-  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'equipment' | 'providers' | 'lotw-certs' | 'api-keys'
+  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'radios' | 'antennas' | 'providers' | 'lotw-certs' | 'api-keys'
 
   // User preferences state
   let prefPalette = $state('');
@@ -356,17 +359,26 @@
   let radioName = $state('');
   let radioManufacturer = $state('');
   let radioModel = $state('');
+  let radioSerialNumber = $state('');
   let radioMaxPower = $state('');
+  let radioPurchaseDate = $state('');
+  let radioEnabled = $state(true);
+  let radioBands = $state([]);
   let radioNotes = $state('');
   let radioOwner = $state('user'); // 'user' | 'logbook:<id>'
+  let togglingRadioId = $state('');
   let deletingRadioId = $state('');
 
   let editingAntennaId = $state('');
   let antennaName = $state('');
   let antennaType = $state('');
-  let antennaBands = $state('');
+  let antennaMaxPower = $state('');
+  let antennaPurchaseDate = $state('');
+  let antennaEnabled = $state(true);
+  let antennaBands = $state([]);
   let antennaNotes = $state('');
   let antennaOwner = $state('user'); // 'user' | 'logbook:<id>'
+  let togglingAntennaId = $state('');
   let deletingAntennaId = $state('');
 
   const PROVIDER_OPTIONS = [
@@ -588,24 +600,38 @@
 
   let locationEligibleRadios = $derived.by(() => {
     const lb = selectedLocationsLogbook;
+    let pool;
     if (lb && (lb.is_club || lb.kind === 'club')) {
       if (!clubStationsEnabled) return [];
-      return radiosList.filter(
+      pool = radiosList.filter(
         (r) => r.owner_type === 'logbook' && String(r.owner_id) === String(lb.id)
       );
+    } else {
+      pool = radiosList.filter((r) => r.owner_type === 'user');
     }
-    return radiosList.filter((r) => r.owner_type === 'user');
+    return pool.filter(
+      (r) =>
+        r.enabled !== false ||
+        (locDefaultRadioId && String(r.id) === String(locDefaultRadioId))
+    );
   });
 
   let locationEligibleAntennas = $derived.by(() => {
     const lb = selectedLocationsLogbook;
+    let pool;
     if (lb && (lb.is_club || lb.kind === 'club')) {
       if (!clubStationsEnabled) return [];
-      return antennasList.filter(
+      pool = antennasList.filter(
         (a) => a.owner_type === 'logbook' && String(a.owner_id) === String(lb.id)
       );
+    } else {
+      pool = antennasList.filter((a) => a.owner_type === 'user');
     }
-    return antennasList.filter((a) => a.owner_type === 'user');
+    return pool.filter(
+      (a) =>
+        a.enabled !== false ||
+        (locDefaultAntennaId && String(a.id) === String(locDefaultAntennaId))
+    );
   });
 
   // Sync local state from bootstrap prop
@@ -698,7 +724,11 @@
   });
 
   $effect(() => {
-    if ((activeTab === 'equipment' || activeTab === 'locations') && !equipmentLoaded && !equipmentLoading) {
+    if (
+      (activeTab === 'radios' || activeTab === 'antennas' || activeTab === 'locations') &&
+      !equipmentLoaded &&
+      !equipmentLoading
+    ) {
       loadEquipment();
     }
   });
@@ -1356,12 +1386,29 @@
     }
   }
 
+  function normalizeBandsArray(raw) {
+    if (Array.isArray(raw)) {
+      return raw.map((b) => String(b || '').trim().toLowerCase()).filter(Boolean);
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw
+        .split(',')
+        .map((b) => b.trim().toLowerCase())
+        .filter(Boolean);
+    }
+    return [];
+  }
+
   function resetRadioForm() {
     editingRadioId = '';
     radioName = '';
     radioManufacturer = '';
     radioModel = '';
+    radioSerialNumber = '';
     radioMaxPower = '';
+    radioPurchaseDate = '';
+    radioEnabled = true;
+    radioBands = [];
     radioNotes = '';
     radioOwner = 'user';
   }
@@ -1372,7 +1419,11 @@
     radioName = radio.name || '';
     radioManufacturer = radio.manufacturer || '';
     radioModel = radio.model || '';
+    radioSerialNumber = radio.serial_number || '';
     radioMaxPower = radio.max_power_watts ? String(radio.max_power_watts) : '';
+    radioPurchaseDate = radio.purchase_date || '';
+    radioEnabled = radio.enabled !== false;
+    radioBands = normalizeBandsArray(radio.bands);
     radioNotes = radio.notes || '';
     radioOwner =
       radio.owner_type === 'logbook' && radio.owner_id ? `logbook:${radio.owner_id}` : 'user';
@@ -1396,7 +1447,11 @@
       name,
       manufacturer: radioManufacturer.trim(),
       model: radioModel.trim(),
+      serial_number: radioSerialNumber.trim(),
       max_power_watts: Math.round(maxPower),
+      purchase_date: radioPurchaseDate.trim(),
+      enabled: radioEnabled,
+      bands: radioBands,
       notes: radioNotes.trim()
     };
 
@@ -1431,6 +1486,37 @@
     }
   }
 
+  async function handleToggleRadioEnabled(radio) {
+    clearFeedback();
+    const nextEnabled = radio.enabled === false;
+    togglingRadioId = String(radio.id);
+    try {
+      const res = await api.put(`/radios/${encodeURIComponent(radio.id)}`, {
+        enabled: nextEnabled
+      });
+      if (res?.radio) {
+        radiosList = sortEquipmentItems(
+          radiosList.map((item) => (String(item.id) === String(res.radio.id) ? res.radio : item))
+        );
+      } else {
+        radiosList = radiosList.map((item) =>
+          String(item.id) === String(radio.id) ? { ...item, enabled: nextEnabled } : item
+        );
+      }
+      if (String(editingRadioId) === String(radio.id)) {
+        radioEnabled = nextEnabled;
+      }
+      sectionMessage = nextEnabled
+        ? `Activated radio "${radio.name}".`
+        : `Deactivated radio "${radio.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not update radio status. Try again.';
+    } finally {
+      togglingRadioId = '';
+    }
+  }
+
   async function handleDeleteRadio(radio) {
     clearFeedback();
     deletingRadioId = String(radio.id);
@@ -1456,7 +1542,10 @@
     editingAntennaId = '';
     antennaName = '';
     antennaType = '';
-    antennaBands = '';
+    antennaMaxPower = '';
+    antennaPurchaseDate = '';
+    antennaEnabled = true;
+    antennaBands = [];
     antennaNotes = '';
     antennaOwner = 'user';
   }
@@ -1466,7 +1555,10 @@
     editingAntennaId = String(antenna.id);
     antennaName = antenna.name || '';
     antennaType = antenna.antenna_type || '';
-    antennaBands = antenna.bands || '';
+    antennaMaxPower = antenna.max_power_watts ? String(antenna.max_power_watts) : '';
+    antennaPurchaseDate = antenna.purchase_date || '';
+    antennaEnabled = antenna.enabled !== false;
+    antennaBands = normalizeBandsArray(antenna.bands);
     antennaNotes = antenna.notes || '';
     antennaOwner =
       antenna.owner_type === 'logbook' && antenna.owner_id
@@ -1482,11 +1574,19 @@
       sectionError = 'Antenna name is required.';
       return;
     }
+    const maxPower = antennaMaxPower === '' ? 0 : Number(antennaMaxPower);
+    if (!Number.isFinite(maxPower) || maxPower < 0) {
+      sectionError = 'Max power must be zero or a positive number of watts.';
+      return;
+    }
 
     const payload = {
       name,
       antenna_type: antennaType.trim(),
-      bands: antennaBands.trim(),
+      max_power_watts: Math.round(maxPower),
+      purchase_date: antennaPurchaseDate.trim(),
+      enabled: antennaEnabled,
+      bands: antennaBands,
       notes: antennaNotes.trim()
     };
 
@@ -1520,6 +1620,39 @@
       sectionError = err instanceof ApiError ? err.message : 'Could not save antenna. Try again.';
     } finally {
       savingSection = '';
+    }
+  }
+
+  async function handleToggleAntennaEnabled(antenna) {
+    clearFeedback();
+    const nextEnabled = antenna.enabled === false;
+    togglingAntennaId = String(antenna.id);
+    try {
+      const res = await api.put(`/antennas/${encodeURIComponent(antenna.id)}`, {
+        enabled: nextEnabled
+      });
+      if (res?.antenna) {
+        antennasList = sortEquipmentItems(
+          antennasList.map((item) =>
+            String(item.id) === String(res.antenna.id) ? res.antenna : item
+          )
+        );
+      } else {
+        antennasList = antennasList.map((item) =>
+          String(item.id) === String(antenna.id) ? { ...item, enabled: nextEnabled } : item
+        );
+      }
+      if (String(editingAntennaId) === String(antenna.id)) {
+        antennaEnabled = nextEnabled;
+      }
+      sectionMessage = nextEnabled
+        ? `Activated antenna "${antenna.name}".`
+        : `Deactivated antenna "${antenna.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not update antenna status. Try again.';
+    } finally {
+      togglingAntennaId = '';
     }
   }
 
@@ -3355,7 +3488,9 @@
                     <select id="loc-default-radio" class="select" bind:value={locDefaultRadioId}>
                       <option value="">None</option>
                       {#each locationEligibleRadios as radio (radio.id)}
-                        <option value={String(radio.id)}>{radio.name}</option>
+                        <option value={String(radio.id)}>
+                          {radio.name}{radio.enabled === false ? ' (Disabled)' : ''}
+                        </option>
                       {/each}
                     </select>
                   </div>
@@ -3364,7 +3499,9 @@
                     <select id="loc-default-antenna" class="select" bind:value={locDefaultAntennaId}>
                       <option value="">None</option>
                       {#each locationEligibleAntennas as antenna (antenna.id)}
-                        <option value={String(antenna.id)}>{antenna.name}</option>
+                        <option value={String(antenna.id)}>
+                          {antenna.name}{antenna.enabled === false ? ' (Disabled)' : ''}
+                        </option>
                       {/each}
                     </select>
                   </div>
@@ -3714,14 +3851,14 @@
         </div>
       </section>
     </div>
-  {:else if activeTab === 'equipment'}
+  {:else if activeTab === 'radios'}
     <div
-      id="panel-equipment"
+      id="panel-radios"
       role="tabpanel"
-      aria-labelledby="tab-equipment"
-      class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start"
+      aria-labelledby="tab-radios"
+      class="flex flex-col gap-5"
     >
-      <!-- Radios Card -->
+      <!-- Radios List Card -->
       <section class="card">
         <div class="card-header">
           <div>
@@ -3736,7 +3873,7 @@
           />
         </div>
 
-        <div class="card-body flex flex-col gap-5">
+        <div class="card-body">
           {#if equipmentLoading && !equipmentLoaded}
             <p class="text-sm text-muted">Loading radios...</p>
           {:else if visibleRadios.length === 0}
@@ -3749,9 +3886,15 @@
                 <thead>
                   <tr>
                     <th>Radio</th>
-                    <th>Owner</th>
-                    <th>Model</th>
+                    <th>Status</th>
+                    {#if clubStationsEnabled}
+                      <th>Owner</th>
+                    {/if}
+                    <th>Manufacturer / Model</th>
+                    <th>Serial number</th>
                     <th class="num">Max power</th>
+                    <th>Purchase date</th>
+                    <th>Supported bands</th>
                     <th class="num">Actions</th>
                   </tr>
                 </thead>
@@ -3759,23 +3902,62 @@
                   {#each visibleRadios as radio (radio.id)}
                     {@const ownerMeta = equipmentOwnerMeta(radio)}
                     {@const isEditing = String(editingRadioId) === String(radio.id)}
+                    {@const isEnabled = radio.enabled !== false}
                     {@const modelSummary = [radio.manufacturer, radio.model].filter(Boolean).join(' ')}
-                    <tr class={isEditing ? 'bg-confirmed-bg/35' : ''}>
+                    {@const bands = normalizeBandsArray(radio.bands)}
+                    <tr class={isEditing ? 'bg-confirmed-bg/35' : !isEnabled ? 'opacity-75' : ''}>
                       <td>
                         <strong class="text-ink">{radio.name}</strong>
                         {#if radio.notes}
-                          <div class="text-xs text-muted">{radio.notes}</div>
+                          <div class="text-xs text-muted mt-0.5">{radio.notes}</div>
                         {/if}
                       </td>
                       <td>
-                        <StatusBadge variant={ownerMeta.variant} label={ownerMeta.label} />
+                        <StatusBadge
+                          variant={isEnabled ? 'confirmed' : 'unworked'}
+                          label={isEnabled ? 'Active' : 'Disabled'}
+                        />
                       </td>
+                      {#if clubStationsEnabled}
+                        <td>
+                          <StatusBadge variant={ownerMeta.variant} label={ownerMeta.label} />
+                        </td>
+                      {/if}
                       <td class="text-muted">{modelSummary || '-'}</td>
+                      <td class="mono whitespace-nowrap text-muted">{radio.serial_number || '-'}</td>
                       <td class="num mono whitespace-nowrap">
                         {radio.max_power_watts ? `${radio.max_power_watts} W` : '-'}
                       </td>
+                      <td class="mono whitespace-nowrap text-muted">{radio.purchase_date || '-'}</td>
+                      <td>
+                        {#if bands.length > 0}
+                          <div class="flex flex-wrap gap-1 max-w-[260px]">
+                            {#each bands as band (band)}
+                              <span class="mono text-[11px] px-1.5 py-0.5 rounded border border-border-muted bg-subtle text-ink leading-none">
+                                {band}
+                              </span>
+                            {/each}
+                          </div>
+                        {:else}
+                          <span class="text-muted">-</span>
+                        {/if}
+                      </td>
                       <td class="num">
                         <div class="flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            disabled={togglingRadioId === String(radio.id)}
+                            onclick={() => handleToggleRadioEnabled(radio)}
+                          >
+                            {#if togglingRadioId === String(radio.id)}
+                              Updating...
+                            {:else if isEnabled}
+                              Deactivate
+                            {:else}
+                              Activate
+                            {/if}
+                          </button>
                           <button
                             type="button"
                             class="btn btn-sm"
@@ -3799,126 +3981,172 @@
               </table>
             </div>
           {/if}
-
-          <form
-            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-            onsubmit={handleSaveRadio}
-            novalidate
-          >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="text-sm font-semibold text-ink">
-                {editingRadioId ? `Edit radio: ${radioName || 'selected'}` : 'Add radio'}
-              </h3>
-              {#if editingRadioId}
-                <button type="button" class="btn btn-sm" onclick={resetRadioForm}>
-                  Cancel
-                </button>
-              {/if}
-            </div>
-
-            <div class="grid grid-cols-1 {clubStationsEnabled && manageableClubLogbooks.length > 0 ? 'sm:grid-cols-2' : ''} gap-3">
-              <div class="field">
-                <label for="radio-name">Name</label>
-                <input
-                  id="radio-name"
-                  type="text"
-                  class="input"
-                  maxlength="128"
-                  bind:value={radioName}
-                  placeholder="Icom IC-7300"
-                  required
-                />
-              </div>
-
-              {#if clubStationsEnabled && manageableClubLogbooks.length > 0}
-                <div class="field">
-                  <label for="radio-owner">Owner</label>
-                  <select
-                    id="radio-owner"
-                    class="select"
-                    bind:value={radioOwner}
-                    disabled={Boolean(editingRadioId)}
-                  >
-                    <option value="user">Personal</option>
-                    {#each manageableClubLogbooks as lb (lb.id)}
-                      <option value={`logbook:${lb.id}`}>
-                        {lb.name} ({lb.callsign || lb.station_callsign})
-                      </option>
-                    {/each}
-                  </select>
-                </div>
-              {/if}
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="field">
-                <label for="radio-manufacturer">Manufacturer</label>
-                <input
-                  id="radio-manufacturer"
-                  type="text"
-                  class="input"
-                  maxlength="64"
-                  bind:value={radioManufacturer}
-                  placeholder="Icom"
-                />
-              </div>
-              <div class="field">
-                <label for="radio-model">Model</label>
-                <input
-                  id="radio-model"
-                  type="text"
-                  class="input"
-                  maxlength="64"
-                  bind:value={radioModel}
-                  placeholder="IC-7300"
-                />
-              </div>
-              <div class="field">
-                <label for="radio-max-power">Max power (W)</label>
-                <input
-                  id="radio-max-power"
-                  type="number"
-                  min="0"
-                  step="1"
-                  class="input mono"
-                  bind:value={radioMaxPower}
-                  placeholder="100"
-                />
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="radio-notes">Notes (optional)</label>
-              <textarea
-                id="radio-notes"
-                rows="2"
-                class="textarea"
-                bind:value={radioNotes}
-                placeholder="Primary HF and 6m base transceiver"
-              ></textarea>
-            </div>
-
-            <div class="flex justify-end gap-2">
-              {#if editingRadioId}
-                <button type="button" class="btn" onclick={resetRadioForm}>
-                  Cancel
-                </button>
-              {/if}
-              <button type="submit" class="btn btn-primary" disabled={savingSection === 'radios'}>
-                {#if savingSection === 'radios'}
-                  Saving...
-                {:else if editingRadioId}
-                  Save radio
-                {:else}
-                  Add radio
-                {/if}
-              </button>
-            </div>
-          </form>
         </div>
       </section>
 
-      <!-- Antennas Card -->
+      <!-- Add / Edit Radio Form Card -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">
+              {editingRadioId ? `Edit radio: ${radioName || 'selected'}` : 'Add radio'}
+            </h2>
+            <p class="card-subtitle">
+              Record transceiver specifications, serial number, purchase date, and supported bands.
+            </p>
+          </div>
+          {#if editingRadioId}
+            <button type="button" class="btn btn-sm" onclick={resetRadioForm}>
+              Cancel editing
+            </button>
+          {/if}
+        </div>
+
+        <form class="card-body flex flex-col gap-4" onsubmit={handleSaveRadio} novalidate>
+          <div class="grid grid-cols-1 {clubStationsEnabled && manageableClubLogbooks.length > 0 ? 'md:grid-cols-2' : ''} gap-4">
+            <div class="field">
+              <label for="radio-name">Name</label>
+              <input
+                id="radio-name"
+                type="text"
+                class="input"
+                maxlength="128"
+                bind:value={radioName}
+                placeholder="Icom IC-7300"
+                required
+              />
+            </div>
+
+            {#if clubStationsEnabled && manageableClubLogbooks.length > 0}
+              <div class="field">
+                <label for="radio-owner">Owner</label>
+                <select
+                  id="radio-owner"
+                  class="select"
+                  bind:value={radioOwner}
+                  disabled={Boolean(editingRadioId)}
+                >
+                  <option value="user">Personal</option>
+                  {#each manageableClubLogbooks as lb (lb.id)}
+                    <option value={`logbook:${lb.id}`}>
+                      {lb.name} ({lb.callsign || lb.station_callsign})
+                    </option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div class="field">
+              <label for="radio-manufacturer">Manufacturer</label>
+              <input
+                id="radio-manufacturer"
+                type="text"
+                class="input"
+                maxlength="64"
+                bind:value={radioManufacturer}
+                placeholder="Icom"
+              />
+            </div>
+            <div class="field">
+              <label for="radio-model">Model</label>
+              <input
+                id="radio-model"
+                type="text"
+                class="input"
+                maxlength="64"
+                bind:value={radioModel}
+                placeholder="IC-7300"
+              />
+            </div>
+            <div class="field">
+              <label for="radio-serial">Serial number</label>
+              <input
+                id="radio-serial"
+                type="text"
+                class="input mono"
+                maxlength="128"
+                bind:value={radioSerialNumber}
+                placeholder="IC7300-02104819"
+              />
+            </div>
+            <div class="field">
+              <label for="radio-max-power">Max power (W)</label>
+              <input
+                id="radio-max-power"
+                type="number"
+                min="0"
+                step="1"
+                class="input mono"
+                bind:value={radioMaxPower}
+                placeholder="100"
+              />
+            </div>
+            <div class="field">
+              <label for="radio-purchase-date">Purchase date</label>
+              <input
+                id="radio-purchase-date"
+                type="date"
+                class="input mono"
+                bind:value={radioPurchaseDate}
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="label">Supported bands</span>
+            <BandCheckboxMatrix bind:selected={radioBands} idPrefix="radio-bands" />
+          </div>
+
+          <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+            <input
+              id="radio-enabled"
+              type="checkbox"
+              class="accent-[var(--accent)]"
+              bind:checked={radioEnabled}
+            />
+            <span>Active / enabled</span>
+          </label>
+
+          <div class="field">
+            <label for="radio-notes">Notes (optional)</label>
+            <textarea
+              id="radio-notes"
+              rows="2"
+              class="textarea"
+              bind:value={radioNotes}
+              placeholder="Primary HF and 6m base transceiver"
+            ></textarea>
+          </div>
+
+          <div class="flex justify-end gap-2">
+            {#if editingRadioId}
+              <button type="button" class="btn" onclick={resetRadioForm}>
+                Cancel
+              </button>
+            {/if}
+            <button type="submit" class="btn btn-primary" disabled={savingSection === 'radios'}>
+              {#if savingSection === 'radios'}
+                Saving...
+              {:else if editingRadioId}
+                Save radio
+              {:else}
+                Add radio
+              {/if}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  {:else if activeTab === 'antennas'}
+    <div
+      id="panel-antennas"
+      role="tabpanel"
+      aria-labelledby="tab-antennas"
+      class="flex flex-col gap-5"
+    >
+      <!-- Antennas List Card -->
       <section class="card">
         <div class="card-header">
           <div>
@@ -3933,7 +4161,7 @@
           />
         </div>
 
-        <div class="card-body flex flex-col gap-5">
+        <div class="card-body">
           {#if equipmentLoading && !equipmentLoaded}
             <p class="text-sm text-muted">Loading antennas...</p>
           {:else if visibleAntennas.length === 0}
@@ -3946,9 +4174,14 @@
                 <thead>
                   <tr>
                     <th>Antenna</th>
-                    <th>Owner</th>
+                    <th>Status</th>
+                    {#if clubStationsEnabled}
+                      <th>Owner</th>
+                    {/if}
                     <th>Type</th>
-                    <th>Bands</th>
+                    <th class="num">Max power</th>
+                    <th>Purchase date</th>
+                    <th>Supported bands</th>
                     <th class="num">Actions</th>
                   </tr>
                 </thead>
@@ -3956,20 +4189,60 @@
                   {#each visibleAntennas as antenna (antenna.id)}
                     {@const ownerMeta = equipmentOwnerMeta(antenna)}
                     {@const isEditing = String(editingAntennaId) === String(antenna.id)}
-                    <tr class={isEditing ? 'bg-confirmed-bg/35' : ''}>
+                    {@const isEnabled = antenna.enabled !== false}
+                    {@const bands = normalizeBandsArray(antenna.bands)}
+                    <tr class={isEditing ? 'bg-confirmed-bg/35' : !isEnabled ? 'opacity-75' : ''}>
                       <td>
                         <strong class="text-ink">{antenna.name}</strong>
                         {#if antenna.notes}
-                          <div class="text-xs text-muted">{antenna.notes}</div>
+                          <div class="text-xs text-muted mt-0.5">{antenna.notes}</div>
                         {/if}
                       </td>
                       <td>
-                        <StatusBadge variant={ownerMeta.variant} label={ownerMeta.label} />
+                        <StatusBadge
+                          variant={isEnabled ? 'confirmed' : 'unworked'}
+                          label={isEnabled ? 'Active' : 'Disabled'}
+                        />
                       </td>
+                      {#if clubStationsEnabled}
+                        <td>
+                          <StatusBadge variant={ownerMeta.variant} label={ownerMeta.label} />
+                        </td>
+                      {/if}
                       <td class="text-muted">{antenna.antenna_type || '-'}</td>
-                      <td class="mono whitespace-nowrap text-muted">{antenna.bands || '-'}</td>
+                      <td class="num mono whitespace-nowrap">
+                        {antenna.max_power_watts ? `${antenna.max_power_watts} W` : '-'}
+                      </td>
+                      <td class="mono whitespace-nowrap text-muted">{antenna.purchase_date || '-'}</td>
+                      <td>
+                        {#if bands.length > 0}
+                          <div class="flex flex-wrap gap-1 max-w-[260px]">
+                            {#each bands as band (band)}
+                              <span class="mono text-[11px] px-1.5 py-0.5 rounded border border-border-muted bg-subtle text-ink leading-none">
+                                {band}
+                              </span>
+                            {/each}
+                          </div>
+                        {:else}
+                          <span class="text-muted">-</span>
+                        {/if}
+                      </td>
                       <td class="num">
                         <div class="flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            disabled={togglingAntennaId === String(antenna.id)}
+                            onclick={() => handleToggleAntennaEnabled(antenna)}
+                          >
+                            {#if togglingAntennaId === String(antenna.id)}
+                              Updating...
+                            {:else if isEnabled}
+                              Deactivate
+                            {:else}
+                              Activate
+                            {/if}
+                          </button>
                           <button
                             type="button"
                             class="btn btn-sm"
@@ -3993,117 +4266,146 @@
               </table>
             </div>
           {/if}
-
-          <form
-            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-            onsubmit={handleSaveAntenna}
-            novalidate
-          >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="text-sm font-semibold text-ink">
-                {editingAntennaId ? `Edit antenna: ${antennaName || 'selected'}` : 'Add antenna'}
-              </h3>
-              {#if editingAntennaId}
-                <button type="button" class="btn btn-sm" onclick={resetAntennaForm}>
-                  Cancel
-                </button>
-              {/if}
-            </div>
-
-            <div class="grid grid-cols-1 {clubStationsEnabled && manageableClubLogbooks.length > 0 ? 'sm:grid-cols-2' : ''} gap-3">
-              <div class="field">
-                <label for="antenna-name">Name</label>
-                <input
-                  id="antenna-name"
-                  type="text"
-                  class="input"
-                  maxlength="128"
-                  bind:value={antennaName}
-                  placeholder="40-10m EFHW @ 10m"
-                  required
-                />
-              </div>
-
-              {#if clubStationsEnabled && manageableClubLogbooks.length > 0}
-                <div class="field">
-                  <label for="antenna-owner">Owner</label>
-                  <select
-                    id="antenna-owner"
-                    class="select"
-                    bind:value={antennaOwner}
-                    disabled={Boolean(editingAntennaId)}
-                  >
-                    <option value="user">Personal</option>
-                    {#each manageableClubLogbooks as lb (lb.id)}
-                      <option value={`logbook:${lb.id}`}>
-                        {lb.name} ({lb.callsign || lb.station_callsign})
-                      </option>
-                    {/each}
-                  </select>
-                </div>
-              {/if}
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="field">
-                <label for="antenna-type">Antenna type</label>
-                <input
-                  id="antenna-type"
-                  type="text"
-                  class="input"
-                  maxlength="64"
-                  list="antenna-type-suggestions"
-                  bind:value={antennaType}
-                  placeholder="EFHW"
-                />
-                <datalist id="antenna-type-suggestions">
-                  {#each ANTENNA_TYPE_SUGGESTIONS as suggestion}
-                    <option value={suggestion}></option>
-                  {/each}
-                </datalist>
-              </div>
-              <div class="field">
-                <label for="antenna-bands">Bands</label>
-                <input
-                  id="antenna-bands"
-                  type="text"
-                  class="input mono"
-                  maxlength="128"
-                  bind:value={antennaBands}
-                  placeholder="40m-10m"
-                />
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="antenna-notes">Notes (optional)</label>
-              <textarea
-                id="antenna-notes"
-                rows="2"
-                class="textarea"
-                bind:value={antennaNotes}
-                placeholder="Sloper at 10m feedpoint"
-              ></textarea>
-            </div>
-
-            <div class="flex justify-end gap-2">
-              {#if editingAntennaId}
-                <button type="button" class="btn" onclick={resetAntennaForm}>
-                  Cancel
-                </button>
-              {/if}
-              <button type="submit" class="btn btn-primary" disabled={savingSection === 'antennas'}>
-                {#if savingSection === 'antennas'}
-                  Saving...
-                {:else if editingAntennaId}
-                  Save antenna
-                {:else}
-                  Add antenna
-                {/if}
-              </button>
-            </div>
-          </form>
         </div>
+      </section>
+
+      <!-- Add / Edit Antenna Form Card -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">
+              {editingAntennaId ? `Edit antenna: ${antennaName || 'selected'}` : 'Add antenna'}
+            </h2>
+            <p class="card-subtitle">
+              Record antenna type, power rating, purchase date, and supported bands.
+            </p>
+          </div>
+          {#if editingAntennaId}
+            <button type="button" class="btn btn-sm" onclick={resetAntennaForm}>
+              Cancel editing
+            </button>
+          {/if}
+        </div>
+
+        <form class="card-body flex flex-col gap-4" onsubmit={handleSaveAntenna} novalidate>
+          <div class="grid grid-cols-1 {clubStationsEnabled && manageableClubLogbooks.length > 0 ? 'md:grid-cols-2' : ''} gap-4">
+            <div class="field">
+              <label for="antenna-name">Name</label>
+              <input
+                id="antenna-name"
+                type="text"
+                class="input"
+                maxlength="128"
+                bind:value={antennaName}
+                placeholder="40-10m EFHW @ 10m"
+                required
+              />
+            </div>
+
+            {#if clubStationsEnabled && manageableClubLogbooks.length > 0}
+              <div class="field">
+                <label for="antenna-owner">Owner</label>
+                <select
+                  id="antenna-owner"
+                  class="select"
+                  bind:value={antennaOwner}
+                  disabled={Boolean(editingAntennaId)}
+                >
+                  <option value="user">Personal</option>
+                  {#each manageableClubLogbooks as lb (lb.id)}
+                    <option value={`logbook:${lb.id}`}>
+                      {lb.name} ({lb.callsign || lb.station_callsign})
+                    </option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="field">
+              <label for="antenna-type">Antenna type</label>
+              <input
+                id="antenna-type"
+                type="text"
+                class="input"
+                maxlength="64"
+                list="antenna-type-suggestions"
+                bind:value={antennaType}
+                placeholder="EFHW"
+              />
+              <datalist id="antenna-type-suggestions">
+                {#each ANTENNA_TYPE_SUGGESTIONS as suggestion}
+                  <option value={suggestion}></option>
+                {/each}
+              </datalist>
+            </div>
+            <div class="field">
+              <label for="antenna-max-power">Max power (W)</label>
+              <input
+                id="antenna-max-power"
+                type="number"
+                min="0"
+                step="1"
+                class="input mono"
+                bind:value={antennaMaxPower}
+                placeholder="250"
+              />
+            </div>
+            <div class="field">
+              <label for="antenna-purchase-date">Purchase date</label>
+              <input
+                id="antenna-purchase-date"
+                type="date"
+                class="input mono"
+                bind:value={antennaPurchaseDate}
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="label">Supported bands</span>
+            <BandCheckboxMatrix bind:selected={antennaBands} idPrefix="antenna-bands" />
+          </div>
+
+          <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+            <input
+              id="antenna-enabled"
+              type="checkbox"
+              class="accent-[var(--accent)]"
+              bind:checked={antennaEnabled}
+            />
+            <span>Active / enabled</span>
+          </label>
+
+          <div class="field">
+            <label for="antenna-notes">Notes (optional)</label>
+            <textarea
+              id="antenna-notes"
+              rows="2"
+              class="textarea"
+              bind:value={antennaNotes}
+              placeholder="Sloper at 10m feedpoint"
+            ></textarea>
+          </div>
+
+          <div class="flex justify-end gap-2">
+            {#if editingAntennaId}
+              <button type="button" class="btn" onclick={resetAntennaForm}>
+                Cancel
+              </button>
+            {/if}
+            <button type="submit" class="btn btn-primary" disabled={savingSection === 'antennas'}>
+              {#if savingSection === 'antennas'}
+                Saving...
+              {:else if editingAntennaId}
+                Save antenna
+              {:else}
+                Add antenna
+              {/if}
+            </button>
+          </div>
+        </form>
       </section>
     </div>
   {:else if activeTab === 'providers'}
