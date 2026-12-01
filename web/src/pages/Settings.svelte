@@ -446,6 +446,9 @@
   let pendingCertRequests = $state([]);
   let newReqCallsign = $state('');
   let newReqDXCC = $state('291');
+  let dxccEntities = $state([]);
+  let dxccLoaded = $state(false);
+  let dxccLoading = $state(false);
   let newReqName = $state('');
   let newReqEmail = $state('');
   let newReqAddress1 = $state('');
@@ -608,6 +611,9 @@
   $effect(() => {
     if ((activeTab === 'providers' || activeTab === 'lotw-certs') && !providersLoaded && !providersLoading) {
       loadProvidersAndCerts();
+    }
+    if (activeTab === 'lotw-certs' && !dxccLoaded && !dxccLoading) {
+      loadDxccEntities();
     }
   });
 
@@ -1469,6 +1475,19 @@
       return { variant: 'alert', label: text };
     }
     return { variant: 'worked', label: text };
+  }
+
+  async function loadDxccEntities() {
+    dxccLoading = true;
+    try {
+      const res = await api.get('/refdata/dxcc');
+      dxccEntities = Array.isArray(res?.items) ? res.items : [];
+      dxccLoaded = true;
+    } catch {
+      dxccEntities = [];
+    } finally {
+      dxccLoading = false;
+    }
   }
 
   async function loadProvidersAndCerts() {
@@ -4020,14 +4039,22 @@
                 <p class="field-hint">
                   Generate a new RSA key pair and submit a certificate request directly to ARRL LoTW.
                 </p>
-                <div class="grid grid-cols-2 gap-2">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div class="field">
                     <label for="lotw-req-call">Callsign</label>
                     <input id="lotw-req-call" type="text" class="input mono uppercase" bind:value={newReqCallsign} placeholder={activeCallsign || 'KF0ACN'} required />
                   </div>
                   <div class="field">
-                    <label for="lotw-req-dxcc">DXCC #</label>
-                    <input id="lotw-req-dxcc" type="number" class="input mono" min="1" bind:value={newReqDXCC} required />
+                    <label for="lotw-req-dxcc">DXCC entity</label>
+                    <select id="lotw-req-dxcc" class="select" bind:value={newReqDXCC} required>
+                      {#if dxccEntities.length === 0}
+                        <option value="291">United States of America (291)</option>
+                      {:else}
+                        {#each dxccEntities as ent (ent.adif)}
+                          <option value={String(ent.adif)}>{ent.name} ({ent.adif})</option>
+                        {/each}
+                      {/if}
+                    </select>
                   </div>
                 </div>
                 <div class="field">

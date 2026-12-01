@@ -862,3 +862,76 @@ func (s *server) handleRefdataVUCC(w http.ResponseWriter, r *http.Request) {
 		"valid_vucc": count > 0,
 	})
 }
+
+type dxccEntityOption struct {
+	ADIF   int    `json:"adif"`
+	Name   string `json:"name"`
+	Prefix string `json:"prefix"`
+}
+
+func defaultDXCCEntityOptions() []dxccEntityOption {
+	return []dxccEntityOption{
+		{ADIF: 6, Name: "Alaska", Prefix: "KL"},
+		{ADIF: 150, Name: "Australia", Prefix: "VK"},
+		{ADIF: 108, Name: "Brazil", Prefix: "PY"},
+		{ADIF: 1, Name: "Canada", Prefix: "VE"},
+		{ADIF: 223, Name: "England", Prefix: "G"},
+		{ADIF: 230, Name: "Federal Republic of Germany", Prefix: "DL"},
+		{ADIF: 227, Name: "France", Prefix: "F"},
+		{ADIF: 110, Name: "Hawaii", Prefix: "KH6"},
+		{ADIF: 248, Name: "Italy", Prefix: "I"},
+		{ADIF: 339, Name: "Japan", Prefix: "JA"},
+		{ADIF: 50, Name: "Mexico", Prefix: "XE"},
+		{ADIF: 263, Name: "Netherlands", Prefix: "PA"},
+		{ADIF: 170, Name: "New Zealand", Prefix: "ZL"},
+		{ADIF: 269, Name: "Poland", Prefix: "SP"},
+		{ADIF: 202, Name: "Puerto Rico", Prefix: "KP4"},
+		{ADIF: 281, Name: "Spain", Prefix: "EA"},
+		{ADIF: 284, Name: "Sweden", Prefix: "SM"},
+		{ADIF: 287, Name: "Switzerland", Prefix: "HB"},
+		{ADIF: 291, Name: "United States of America", Prefix: "K"},
+	}
+}
+
+func (s *server) handleRefdataDXCC(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": defaultDXCCEntityOptions(),
+		})
+		return
+	}
+
+	includeDeleted := r.URL.Query().Get("include_deleted") == "1" ||
+		strings.EqualFold(r.URL.Query().Get("include_deleted"), "true")
+
+	q := s.deps.DB.WithContext(r.Context()).Model(&model.DXCCEntity{})
+	if !includeDeleted {
+		q = q.Where("end_date IS NULL")
+	}
+
+	var rows []model.DXCCEntity
+	if err := q.Order("name ASC, adif ASC").Find(&rows).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list DXCC entities", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load DXCC entities")
+		return
+	}
+
+	items := make([]dxccEntityOption, 0, len(rows))
+	for _, row := range rows {
+		if row.ADIF <= 0 || strings.TrimSpace(row.Name) == "" {
+			continue
+		}
+		items = append(items, dxccEntityOption{
+			ADIF:   row.ADIF,
+			Name:   row.Name,
+			Prefix: row.Prefix,
+		})
+	}
+	if len(items) == 0 {
+		items = defaultDXCCEntityOptions()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
