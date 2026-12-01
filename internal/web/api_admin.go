@@ -53,6 +53,14 @@ func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) (model.Use
 		return model.User{}, false
 	}
 	if !user.IsAdmin {
+		s.deps.Logger.WarnContext(
+			r.Context(),
+			"admin access denied",
+			"user_id", user.ID,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"client_ip", ClientIP(r.Context()),
+		)
 		writeError(w, http.StatusForbidden, "administrator privileges required")
 		return model.User{}, false
 	}
@@ -219,7 +227,8 @@ func (s *server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
+	adminUser, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -309,6 +318,16 @@ func (s *server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.deps.Mailer.SendWelcome(r.Context(), user)
 	}
 
+	s.deps.Logger.InfoContext(
+		r.Context(),
+		"admin created user",
+		"admin_id", adminUser.ID,
+		"user_id", user.ID,
+		"username", user.Username,
+		"is_admin", user.IsAdmin,
+		"invite_sent", req.SendInvite,
+	)
+
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":    toAdminUserResponse(user),
 		"message": msg,
@@ -397,9 +416,18 @@ func (s *server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.deps.DB.WithContext(r.Context()).Model(&model.User{}).Where("id = ?", targetID).Updates(updates).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to update user", "admin_id", adminUser.ID, "target_user_id", targetID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to update user")
 		return
 	}
+	s.deps.Logger.InfoContext(
+		r.Context(),
+		"admin updated user",
+		"admin_id", adminUser.ID,
+		"target_user_id", targetID,
+		"is_admin", user.IsAdmin,
+		"disabled", user.Disabled,
+	)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":    toAdminUserResponse(user),
 		"message": fmt.Sprintf("Updated user %s.", user.Username),
@@ -425,14 +453,17 @@ func (s *server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", targetID).Delete(&model.User{}).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to delete user", "admin_id", adminUser.ID, "target_user_id", targetID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to delete user")
 		return
 	}
+	s.deps.Logger.InfoContext(r.Context(), "admin deleted user", "admin_id", adminUser.ID, "target_user_id", targetID)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *server) handleAdminUnlockUser(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
+	adminUser, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	targetID := strings.TrimSpace(chi.URLParam(r, "id"))
@@ -451,9 +482,11 @@ func (s *server) handleAdminUnlockUser(w http.ResponseWriter, r *http.Request) {
 			"locked_until":       nil,
 			"updated_at":         time.Now().UTC(),
 		}).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to unlock user", "admin_id", adminUser.ID, "target_user_id", targetID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to unlock user")
 		return
 	}
+	s.deps.Logger.InfoContext(r.Context(), "admin unlocked user", "admin_id", adminUser.ID, "target_user_id", targetID)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "message": "Account unlocked."})
 }
 

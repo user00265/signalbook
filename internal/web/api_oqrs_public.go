@@ -313,6 +313,13 @@ func (s *server) handlePublicOQRSRequest(w http.ResponseWriter, r *http.Request)
 
 	// Honeypot field: bots filling hidden input receive a silent 201 with no side effects.
 	if strings.TrimSpace(req.Website) != "" {
+		s.deps.Logger.WarnContext(
+			r.Context(),
+			"OQRS honeypot triggered",
+			"client_ip", ClientIP(r.Context()),
+			"station", strings.ToUpper(strings.TrimSpace(req.StationCallsign)),
+			"call", strings.ToUpper(strings.TrimSpace(req.RequesterCallsign)),
+		)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"created":            0,
 			"matched":            0,
@@ -531,6 +538,17 @@ func (s *server) handlePublicOQRSRequest(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
+	s.deps.Logger.InfoContext(
+		ctx,
+		"public OQRS request submitted",
+		"logbook_id", logbook.ID,
+		"station", station,
+		"requester", requester,
+		"route", route,
+		"created", created,
+		"matched", matchedCount,
+	)
+
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"created":            created,
 		"matched":            matchedCount,
@@ -550,6 +568,13 @@ func (s *server) handlePublicOQRSNIL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.TrimSpace(req.Website) != "" {
+		s.deps.Logger.WarnContext(
+			r.Context(),
+			"OQRS NIL honeypot triggered",
+			"client_ip", ClientIP(r.Context()),
+			"station", strings.ToUpper(strings.TrimSpace(req.StationCallsign)),
+			"call", strings.ToUpper(strings.TrimSpace(req.RequesterCallsign)),
+		)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"created": 0,
 		})
@@ -656,6 +681,17 @@ func (s *server) handlePublicOQRSNIL(w http.ResponseWriter, r *http.Request) {
 			QSOs:              notifiedQSOs,
 		})
 	}
+
+	s.deps.Logger.InfoContext(
+		ctx,
+		"public OQRS NIL report submitted",
+		"logbook_id", logbook.ID,
+		"station", station,
+		"requester", requester,
+		"route", "NIL",
+		"created", created,
+		"matched", 0,
+	)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"created": created,

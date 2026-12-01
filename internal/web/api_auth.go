@@ -149,6 +149,8 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.deps.Logger.InfoContext(r.Context(), "initial setup completed", "user_id", user.ID, "username", user.Username)
+
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":           toUserProfile(user),
 		"setup_complete": true,
@@ -189,6 +191,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var user model.User
 	if err := s.deps.DB.WithContext(r.Context()).Where("username = ?", username).First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			s.deps.Logger.WarnContext(r.Context(), "failed login attempt", "username", username, "client_ip", ClientIP(r.Context()), "reason", "user_not_found")
 			writeError(w, http.StatusUnauthorized, "invalid username or password")
 			return
 		}
@@ -198,17 +201,20 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user.InvitePending {
+		s.deps.Logger.WarnContext(r.Context(), "login rejected for pending invite", "username", username, "user_id", user.ID, "client_ip", ClientIP(r.Context()))
 		writeError(w, http.StatusForbidden, "account invitation has not been accepted yet")
 		return
 	}
 
 	if user.Disabled {
+		s.deps.Logger.WarnContext(r.Context(), "login rejected for disabled account", "username", username, "user_id", user.ID, "client_ip", ClientIP(r.Context()))
 		writeError(w, http.StatusForbidden, "account is disabled")
 		return
 	}
 
 	now := time.Now().UTC()
 	if user.LockedUntil != nil && now.Before(*user.LockedUntil) {
+		s.deps.Logger.WarnContext(r.Context(), "login rejected for locked account", "username", username, "user_id", user.ID, "client_ip", ClientIP(r.Context()))
 		writeError(w, http.StatusTooManyRequests, "account is temporarily locked due to failed login attempts")
 		return
 	}
@@ -244,9 +250,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if lockedUntil != nil {
+			s.deps.Logger.WarnContext(r.Context(), "account locked after failed login attempts", "username", username, "user_id", user.ID, "attempts", attempts, "client_ip", clientIP)
 			writeError(w, http.StatusTooManyRequests, "account is temporarily locked due to failed login attempts")
 			return
 		}
+		s.deps.Logger.WarnContext(r.Context(), "failed login attempt", "username", username, "user_id", user.ID, "attempts", attempts, "client_ip", clientIP, "reason", "invalid_password")
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
@@ -264,6 +272,8 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
+
+	s.deps.Logger.InfoContext(r.Context(), "user logged in", "user_id", user.ID, "username", user.Username, "client_ip", ClientIP(r.Context()))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": toUserProfile(user),

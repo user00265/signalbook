@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/user00265/signalbook/internal/config"
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/lease"
+	"github.com/user00265/signalbook/internal/logx"
 	"github.com/user00265/signalbook/internal/lotw"
 	"github.com/user00265/signalbook/internal/mailer"
 	"github.com/user00265/signalbook/internal/qso"
@@ -95,7 +97,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		deps.Logger = slog.Default()
 	}
 
-	proxyGuard, err := NewProxyGuard(deps.Config.Proxy.TrustedProxies)
+	proxyGuard, err := NewProxyGuard(deps.Config.Proxy.TrustedProxies, deps.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("web: configure proxy guard: %w", err)
 	}
@@ -105,11 +107,19 @@ func NewRouter(deps Deps) (http.Handler, error) {
 		return nil, fmt.Errorf("web: load embedded webui assets: %w", err)
 	}
 
-	rateLimiter := NewRateLimiter(defaultRateLimit, defaultRateBurst, defaultRateTTL)
-	oqrsLookupLimiter := NewRateLimiter(rate.Every(time.Minute/10), 20, defaultRateTTL)
-	oqrsSubmitLimiter := NewRateLimiter(rate.Every(time.Minute/5), 10, defaultRateTTL)
+	rateLimiter := NewRateLimiter(defaultRateLimit, defaultRateBurst, defaultRateTTL, deps.Logger)
+	oqrsLookupLimiter := NewRateLimiter(rate.Every(time.Minute/10), 20, defaultRateTTL, deps.Logger)
+	oqrsSubmitLimiter := NewRateLimiter(rate.Every(time.Minute/5), 10, defaultRateTTL, deps.Logger)
 	csrf := http.NewCrossOriginProtection()
-	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deps.Logger.WarnContext(
+			r.Context(),
+			"cross-origin request rejected",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"origin", r.Header.Get("Origin"),
+			"client_ip", ClientIP(r.Context()),
+		)
 		writeError(w, http.StatusForbidden, "cross-origin request rejected")
 	}))
 
@@ -123,8 +133,9 @@ func NewRouter(deps Deps) (http.Handler, error) {
 	}
 
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
 	r.Use(proxyGuard.Middleware)
+	r.Use(s.accessLogMiddleware)
+	r.Use(s.recoverMiddleware)
 
 	r.Route("/api", func(api chi.Router) {
 		api.Use(rateLimiter.Middleware)
@@ -309,6 +320,81 @@ type server struct {
 	versionCache      versionCheckCache
 }
 
+func (s *server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				s.deps.Logger.ErrorContext(
+					r.Context(),
+					"http handler panic recovered",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"client_ip", ClientIP(r.Context()),
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+					writeError(w, http.StatusInternalServerError, "internal server error")
+					return
+				}
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) accessLogMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(ww, r)
+
+		status := ww.Status()
+		if status == 0 {
+			status = http.StatusOK
+		}
+		duration := time.Since(start)
+		if status >= http.StatusInternalServerError {
+			s.deps.Logger.ErrorContext(
+				r.Context(),
+				"http request",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", status,
+				"bytes", ww.BytesWritten(),
+				"duration", duration,
+				"client_ip", ClientIP(r.Context()),
+				"peer_ip", PeerIP(r.Context()),
+			)
+			return
+		}
+		if s.deps.Logger.Enabled(r.Context(), logx.LevelTrace) {
+			s.deps.Logger.Log(
+				r.Context(),
+				logx.LevelTrace,
+				"http request",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", status,
+				"bytes", ww.BytesWritten(),
+				"duration", duration,
+				"client_ip", ClientIP(r.Context()),
+				"peer_ip", PeerIP(r.Context()),
+			)
+		}
+	})
+}
+
+func (s *server) isHTTPS(r *http.Request) bool {
+	return r.TLS != nil ||
+		ClientProto(r.Context()) == "https" ||
+		strings.HasPrefix(strings.ToLower(s.deps.Config.Server.BaseURL), "https://")
+}
+
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
@@ -318,7 +404,11 @@ func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	token := extractAuthToken(r)
+	var userID string
 	if token != "" && s.deps.Sessions != nil {
+		if sess, err := s.deps.Sessions.Get(r.Context(), token); err == nil {
+			userID = sess.UserID
+		}
 		if err := s.deps.Sessions.Delete(r.Context(), token); err != nil && !errors.Is(err, session.ErrNotFound) {
 			s.deps.Logger.ErrorContext(r.Context(), "failed to delete session on logout", "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to clear session")
@@ -327,6 +417,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.setSessionCookie(w, r, "", -1)
+	s.deps.Logger.DebugContext(r.Context(), "user logged out", "user_id", userID)
 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
@@ -338,7 +429,7 @@ func (s *server) setSessionCookie(w http.ResponseWriter, r *http.Request, token 
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   r.TLS != nil || strings.HasPrefix(strings.ToLower(s.deps.Config.Server.BaseURL), "https://"),
+		Secure:   s.isHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -398,6 +489,13 @@ func (s *server) requireAuth(next http.Handler) http.Handler {
 		keyHash := auth.HashAPIKey(bearerToken)
 		if err := s.deps.DB.WithContext(ctx).Where("key_hash = ?", keyHash).First(&apiKey).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
+				s.deps.Logger.WarnContext(
+					ctx,
+					"invalid API key rejected",
+					"client_ip", ClientIP(ctx),
+					"method", r.Method,
+					"path", r.URL.Path,
+				)
 				writeError(w, http.StatusUnauthorized, "authentication required")
 				return
 			}
@@ -408,6 +506,15 @@ func (s *server) requireAuth(next http.Handler) http.Handler {
 
 		now := time.Now().UTC()
 		if apiKey.ExpiresAt != nil && !apiKey.ExpiresAt.After(now) {
+			s.deps.Logger.WarnContext(
+				ctx,
+				"expired API key rejected",
+				"api_key_id", apiKey.ID,
+				"user_id", apiKey.UserID,
+				"client_ip", ClientIP(ctx),
+				"method", r.Method,
+				"path", r.URL.Path,
+			)
 			writeError(w, http.StatusUnauthorized, "API key expired")
 			return
 		}
@@ -451,6 +558,14 @@ func (s *server) requireAPIKeyScope(next http.Handler) http.Handler {
 			}
 		}
 
+		s.deps.Logger.WarnContext(
+			r.Context(),
+			"API key lacks required scope",
+			"client_ip", ClientIP(r.Context()),
+			"method", r.Method,
+			"path", r.URL.Path,
+			"required_scope", allowed[0],
+		)
 		writeError(w, http.StatusForbidden, fmt.Sprintf("API key lacks required scope %q", allowed[0]))
 	})
 }

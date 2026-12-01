@@ -1,6 +1,7 @@
 package web
 
 import (
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -27,10 +28,11 @@ type RateLimiter struct {
 	burst       int
 	ttl         time.Duration
 	lastCleanup time.Time
+	logger      *slog.Logger
 }
 
 // NewRateLimiter constructs a per-IP token-bucket rate limiter.
-func NewRateLimiter(limit rate.Limit, burst int, ttl time.Duration) *RateLimiter {
+func NewRateLimiter(limit rate.Limit, burst int, ttl time.Duration, logger *slog.Logger) *RateLimiter {
 	if limit <= 0 {
 		limit = defaultRateLimit
 	}
@@ -40,12 +42,16 @@ func NewRateLimiter(limit rate.Limit, burst int, ttl time.Duration) *RateLimiter
 	if ttl <= 0 {
 		ttl = defaultRateTTL
 	}
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &RateLimiter{
 		visitors:    make(map[string]*rateVisitor),
 		limit:       limit,
 		burst:       burst,
 		ttl:         ttl,
 		lastCleanup: time.Now().UTC(),
+		logger:      logger,
 	}
 }
 
@@ -62,6 +68,13 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 		}
 
 		if !rl.allow(key) {
+			rl.logger.WarnContext(
+				r.Context(),
+				"rate limit exceeded",
+				"client_ip", key,
+				"method", r.Method,
+				"path", r.URL.Path,
+			)
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusTooManyRequests, "rate limit exceeded; retry shortly")
 			return

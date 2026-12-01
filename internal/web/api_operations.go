@@ -65,7 +65,7 @@ func (s *server) setOIDCCookie(w http.ResponseWriter, r *http.Request, name, val
 		Path:     oidcCookiePath,
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   r.TLS != nil || strings.HasPrefix(strings.ToLower(s.deps.Config.Server.BaseURL), "https://"),
+		Secure:   s.isHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
