@@ -4118,29 +4118,29 @@
                       Maidenhead locator, DXCC entity, zones, and administrative subdivision.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled={locatingGrid}
-                    onclick={handleUseBrowserLocation}
-                  >
-                    {locatingGrid ? 'Locating...' : 'Use browser location'}
-                  </button>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={lookingUpLocGrid || locGrid.trim().length < 4}
+                      onclick={() => handleLocationGridLookup(true)}
+                    >
+                      {lookingUpLocGrid ? 'Looking up...' : 'Fill from grid'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={locatingGrid}
+                      onclick={handleUseBrowserLocation}
+                    >
+                      {locatingGrid ? 'Locating...' : 'Use browser location'}
+                    </button>
+                  </div>
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div class="field">
-                    <div class="flex items-center justify-between gap-2">
-                      <label for="loc-grid">Maidenhead grid</label>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-ghost text-xs px-1.5 py-0.5 h-auto"
-                        disabled={lookingUpLocGrid || locGrid.trim().length < 4}
-                        onclick={() => handleLocationGridLookup(true)}
-                      >
-                        {lookingUpLocGrid ? 'Looking up...' : 'Fill from grid'}
-                      </button>
-                    </div>
+                    <label for="loc-grid">Maidenhead grid</label>
                     <input
                       id="loc-grid"
                       type="text"
