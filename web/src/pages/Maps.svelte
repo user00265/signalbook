@@ -65,7 +65,12 @@
   let mapData = $state(null);
 
   let mapRef = $state(null);
-  let selectedPathCall = $state('');
+  let selectedPathKey = $state('');
+
+  function pathItemKey(item, idx = 0) {
+    if (!item) return '';
+    return item.id || `${item.call || ''}|${item.band || ''}|${item.mode || ''}|${item.qso_start || ''}|${idx}`;
+  }
   let selectedGridCode = $state('');
 
   function toIsoDate(date) {
@@ -241,8 +246,8 @@
         query: Object.keys(query).length > 0 ? query : undefined
       });
       mapData = data;
-      if (data?.paths?.length && !selectedPathCall) {
-        selectedPathCall = data.paths[0].call;
+      if (data?.paths?.length && !selectedPathKey) {
+        selectedPathKey = pathItemKey(data.paths[0], 0);
       }
       if (data?.grids?.length && !selectedGridCode) {
         selectedGridCode = data.grids[0].grid;
@@ -355,7 +360,13 @@
 
   let selectedPath = $derived.by(() => {
     if (!filteredPaths.length) return null;
-    return filteredPaths.find((p) => p.call === selectedPathCall) || filteredPaths[0];
+    if (selectedPathKey) {
+      const exactIdx = filteredPaths.findIndex((p, i) => pathItemKey(p, i) === selectedPathKey);
+      if (exactIdx >= 0) return filteredPaths[exactIdx];
+      const byCall = filteredPaths.find((p) => p.call === selectedPathKey);
+      if (byCall) return byCall;
+    }
+    return filteredPaths[0];
   });
 
   let pathBandsByGrid = $derived.by(() => {
@@ -471,8 +482,14 @@
   });
 
   function handleSelectPoint(pt) {
-    if (pt?.call) {
-      selectedPathCall = pt.call;
+    if (!pt) return;
+    const matchIdx = filteredPaths.findIndex(
+      (p) => p.call === pt.call && (!pt.qso_start || p.qso_start === pt.qso_start) && (!pt.band || p.band === pt.band)
+    );
+    if (matchIdx >= 0) {
+      selectedPathKey = pathItemKey(filteredPaths[matchIdx], matchIdx);
+    } else if (pt.call) {
+      selectedPathKey = pt.call;
     }
   }
 
@@ -866,15 +883,16 @@
               </div>
             {:else}
               <ul class="list-none m-0 p-2 flex flex-col gap-0.5 max-h-80 overflow-y-auto">
-                {#each filteredPaths as item, idx (`${item.call}|${item.band}|${item.qso_start || ''}|${idx}`)}
-                  {@const isSelected = selectedPath?.call === item.call}
+                {#each filteredPaths as item, idx (pathItemKey(item, idx))}
+                  {@const itemKey = pathItemKey(item, idx)}
+                  {@const isSelected = selectedPath === item}
                   <li>
                     <button
                       type="button"
                       class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-[13px] text-left cursor-pointer transition-colors {isSelected
                         ? 'bg-confirmed-bg border-confirmed/35 text-ink'
                         : 'bg-transparent border-transparent text-ink hover:bg-subtle'}"
-                      onclick={() => (selectedPathCall = item.call)}
+                      onclick={() => (selectedPathKey = itemKey)}
                     >
                       <span class="inline-flex items-center gap-2 min-w-0">
                         <span class="callsign">{item.call}</span>
