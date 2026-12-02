@@ -457,6 +457,83 @@ func (s *server) handleDeleteQSO(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type moveQSOsRequest struct {
+	QSOIDs                  []string `json:"qso_ids"`
+	TargetLogbookID         string   `json:"target_logbook_id"`
+	TargetStationLocationID string   `json:"target_station_location_id"`
+}
+
+func (s *server) handleMoveQSOs(w http.ResponseWriter, r *http.Request) {
+	sourceLogbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if sourceLogbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+
+	var req moveQSOsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	targetLogbookID := strings.TrimSpace(req.TargetLogbookID)
+	if targetLogbookID == "" {
+		writeError(w, http.StatusBadRequest, "target_logbook_id is required")
+		return
+	}
+	if len(req.QSOIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "qso_ids must not be empty")
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"moved":             len(req.QSOIDs),
+			"target_logbook_id": targetLogbookID,
+		})
+		return
+	}
+
+	if _, _, ok := s.requireLogbookRole(w, r, sourceLogbookID, authz.ActionDeleteQSO); !ok {
+		return
+	}
+	if _, _, ok := s.requireLogbookRole(w, r, targetLogbookID, authz.ActionLogQSO); !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	moved, err := s.deps.QSOs.Move(
+		r.Context(),
+		sourceLogbookID,
+		targetLogbookID,
+		req.TargetStationLocationID,
+		req.QSOIDs,
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, qso.ErrInvalidInput), errors.Is(err, qso.ErrStationLocationNotFound):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(
+				r.Context(),
+				"failed to move QSOs between logbooks",
+				"source_logbook_id", sourceLogbookID,
+				"target_logbook_id", targetLogbookID,
+				"error", err,
+			)
+			writeError(w, http.StatusInternalServerError, "failed to move QSOs")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"moved":             moved,
+		"target_logbook_id": targetLogbookID,
+	})
+}
+
 func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if s.deps.DB == nil {

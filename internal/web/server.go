@@ -226,6 +226,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 			authed.Get("/logbooks/{id}/qsos", s.handleListQSOs)
 			authed.Post("/logbooks/{id}/qsos", s.handleCreateQSO)
+			authed.Post("/logbooks/{id}/qsos/move", s.handleMoveQSOs)
 			authed.Get("/logbooks/{id}/qsos/{qsoId}", s.handleGetQSO)
 			authed.Put("/logbooks/{id}/qsos/{qsoId}", s.handleUpdateQSO)
 			authed.Delete("/logbooks/{id}/qsos/{qsoId}", s.handleDeleteQSO)

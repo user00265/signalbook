@@ -210,6 +210,75 @@ func (s *Service) Delete(ctx context.Context, logbookID, qsoID string) error {
 	return nil
 }
 
+// Move reassigns the specified QSOs from sourceLogbookID to targetLogbookID.
+// When targetLocationID is empty, the target logbook's default station location
+// (if any) is assigned to station_location_id while preserving historical MY_*
+// snapshots on each QSO.
+func (s *Service) Move(
+	ctx context.Context,
+	sourceLogbookID, targetLogbookID, targetLocationID string,
+	qsoIDs []string,
+) (int64, error) {
+	srcID := strings.TrimSpace(sourceLogbookID)
+	dstID := strings.TrimSpace(targetLogbookID)
+	if srcID == "" || dstID == "" {
+		return 0, fmt.Errorf("%w: source and target logbook IDs are required", ErrInvalidInput)
+	}
+	if srcID == dstID {
+		return 0, fmt.Errorf("%w: target logbook must differ from source logbook", ErrInvalidInput)
+	}
+
+	cleanIDs := make([]string, 0, len(qsoIDs))
+	seen := make(map[string]struct{}, len(qsoIDs))
+	for _, raw := range qsoIDs {
+		qid := strings.TrimSpace(raw)
+		if qid == "" {
+			continue
+		}
+		if _, dup := seen[qid]; dup {
+			continue
+		}
+		seen[qid] = struct{}{}
+		cleanIDs = append(cleanIDs, qid)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, fmt.Errorf("%w: at least one QSO ID is required", ErrInvalidInput)
+	}
+
+	resolvedLocID := strings.TrimSpace(targetLocationID)
+	if resolvedLocID != "" {
+		if _, err := s.loadStationLocation(ctx, dstID, resolvedLocID); err != nil {
+			return 0, err
+		}
+	} else {
+		var defaultLoc model.StationLocation
+		if err := s.db.WithContext(ctx).
+			Where("logbook_id = ?", dstID).
+			Order("is_default DESC, created_at ASC").
+			First(&defaultLoc).Error; err == nil {
+			resolvedLocID = defaultLoc.ID
+		}
+	}
+
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"logbook_id": dstID,
+		"updated_at": now,
+	}
+	if resolvedLocID != "" {
+		updates["station_location_id"] = resolvedLocID
+	}
+
+	res := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("logbook_id = ? AND id IN ?", srcID, cleanIDs).
+		Updates(updates)
+	if res.Error != nil {
+		return 0, fmt.Errorf("qso: move: %w", res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
 // List returns a page of QSOs using keyset pagination on (qso_start DESC, id DESC).
 func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, error) {
 	logbookID := strings.TrimSpace(filter.LogbookID)

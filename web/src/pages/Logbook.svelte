@@ -1,5 +1,5 @@
 <script>
-  import { ListFilter, Mail, Pencil, Trash2, X } from '@lucide/svelte';
+  import { FolderInput, ListFilter, Mail, Pencil, Plus, Trash2, X } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
@@ -106,6 +106,8 @@
   let {
     activeLogbook = null,
     activeLocation = null,
+    logbooks = [],
+    onRefresh = null,
     initialSearch = '',
     initialQslFilter = 'all',
     navigationNonce = 0,
@@ -498,6 +500,113 @@
       if (append) {
         loadingMore = false;
       }
+    }
+  }
+
+  // Bulk move to logbook modal state
+  let moveModalOpen = $state(false);
+  let moveTargetLogbookId = $state('');
+  let moveError = $state('');
+  let moveSubmitting = $state(false);
+  let moveShowCreateForm = $state(false);
+  let moveNewLbName = $state('');
+  let moveNewLbCallsign = $state('');
+  let moveNewLbDescription = $state('');
+  let moveCreatingLb = $state(false);
+  let moveExtraLogbooks = $state([]);
+
+  let availableMoveTargets = $derived.by(() => {
+    const merged = [...(Array.isArray(logbooks) ? logbooks : [])];
+    for (const extra of moveExtraLogbooks) {
+      if (!merged.some((lb) => String(lb.id) === String(extra.id))) {
+        merged.push(extra);
+      }
+    }
+    return merged.filter((lb) => String(lb.id) !== String(activeLogbook?.id || ''));
+  });
+
+  function openMoveModal() {
+    if (selectedVisibleQsos.length === 0) return;
+    moveError = '';
+    moveShowCreateForm = availableMoveTargets.length === 0;
+    moveTargetLogbookId = availableMoveTargets[0] ? String(availableMoveTargets[0].id) : '';
+    moveNewLbName = '';
+    moveNewLbCallsign = activeLogbook?.callsign || activeLogbook?.station_callsign || '';
+    moveNewLbDescription = '';
+    moveModalOpen = true;
+  }
+
+  function closeMoveModal() {
+    if (moveSubmitting || moveCreatingLb) return;
+    moveModalOpen = false;
+    moveError = '';
+  }
+
+  async function handleCreateMoveTargetLogbook(event) {
+    event.preventDefault();
+    moveError = '';
+    const name = moveNewLbName.trim();
+    const callsign = moveNewLbCallsign.trim().toUpperCase();
+    if (!name || !callsign) {
+      moveError = 'Enter both a logbook name and station callsign.';
+      return;
+    }
+
+    moveCreatingLb = true;
+    try {
+      const res = await api.post('/logbooks', {
+        name,
+        callsign,
+        description: moveNewLbDescription.trim()
+      });
+      const created = res?.logbook;
+      if (created?.id) {
+        moveExtraLogbooks = [...moveExtraLogbooks, created];
+        moveTargetLogbookId = String(created.id);
+        moveShowCreateForm = false;
+        moveNewLbName = '';
+        moveNewLbDescription = '';
+      }
+      if (typeof onRefresh === 'function') {
+        await onRefresh();
+      }
+    } catch (err) {
+      moveError = err instanceof Error ? err.message : 'Could not create logbook. Try again.';
+    } finally {
+      moveCreatingLb = false;
+    }
+  }
+
+  async function runBulkMove() {
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0) return;
+    if (!moveTargetLogbookId) {
+      moveError = 'Select a destination logbook or create a new one.';
+      return;
+    }
+
+    moveError = '';
+    moveSubmitting = true;
+    actionNotice = '';
+    actionError = '';
+
+    const idsToMove = selectedVisibleQsos.map((q) => q.id);
+    const targetLb = availableMoveTargets.find((lb) => String(lb.id) === String(moveTargetLogbookId));
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/move`, {
+        qso_ids: idsToMove,
+        target_logbook_id: moveTargetLogbookId
+      });
+      const movedCount = Number(res?.moved ?? idsToMove.length);
+      const movedSet = new Set(idsToMove);
+      qsos = qsos.filter((q) => !movedSet.has(q.id));
+      selectedIds = [];
+      moveModalOpen = false;
+      const targetLabel = targetLb ? `"${targetLb.name}" (${targetLb.callsign})` : 'the selected logbook';
+      actionNotice = `Moved ${movedCount} ${movedCount === 1 ? 'contact' : 'contacts'} to ${targetLabel}.`;
+    } catch (err) {
+      moveError = err instanceof Error ? err.message : 'Unable to move selected contacts. Try again.';
+    } finally {
+      moveSubmitting = false;
     }
   }
 
@@ -1493,6 +1602,16 @@
           Quickfilter by callsign
         </button>
 
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={bulkBusy}
+          onclick={openMoveModal}
+        >
+          <FolderInput class="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Move to logbook</span>
+        </button>
+
         {#if bulkConfirmDelete}
           <button
             type="button"
@@ -1763,6 +1882,157 @@
     </section>
   {/if}
 </div>
+
+{#if moveModalOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closeMoveModal();
+    }}
+  >
+    <div
+      class="w-full max-w-lg rounded-xl border border-border bg-surface shadow-[var(--shadow-lg)] overflow-hidden flex flex-col max-h-[90vh]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="move-qso-modal-title"
+    >
+      <div class="px-5 py-3.5 border-b border-border flex items-center justify-between gap-3">
+        <div>
+          <h2 id="move-qso-modal-title" class="text-base font-semibold text-ink">
+            Move {selectedVisibleQsos.length} {selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'} to another logbook
+          </h2>
+          <p class="text-xs text-muted mt-0.5">
+            Historical station snapshots stay intact on each QSO after moving.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon"
+          aria-label="Close move contacts dialog"
+          onclick={closeMoveModal}
+        >
+          <X class="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div class="p-5 overflow-y-auto flex flex-col gap-4">
+        {#if moveError}
+          <div class="px-3 py-2 rounded-md border border-alert/40 bg-alert-bg text-alert text-sm" role="alert">
+            {moveError}
+          </div>
+        {/if}
+
+        <div class="field">
+          <div class="flex items-center justify-between gap-2">
+            <label for="move-target-logbook">Destination logbook</label>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => {
+                moveShowCreateForm = !moveShowCreateForm;
+                moveError = '';
+              }}
+            >
+              <Plus class="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{moveShowCreateForm ? 'Hide new logbook form' : 'Create new logbook'}</span>
+            </button>
+          </div>
+          {#if availableMoveTargets.length === 0}
+            <p class="text-sm text-muted">
+              No other logbooks exist yet. Create one below to move these contacts into it.
+            </p>
+          {:else}
+            <select
+              id="move-target-logbook"
+              class="select"
+              bind:value={moveTargetLogbookId}
+            >
+              {#each availableMoveTargets as lb (lb.id)}
+                <option value={String(lb.id)}>
+                  {lb.name} ({lb.callsign || lb.station_callsign})
+                </option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+
+        {#if moveShowCreateForm}
+          <form
+            class="p-4 rounded-lg border border-border-muted bg-subtle flex flex-col gap-3"
+            onsubmit={handleCreateMoveTargetLogbook}
+            novalidate
+          >
+            <h3 class="text-sm font-semibold text-ink">New logbook</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="field">
+                <label for="move-new-lb-name">Name</label>
+                <input
+                  id="move-new-lb-name"
+                  type="text"
+                  class="input"
+                  bind:value={moveNewLbName}
+                  placeholder="POTA / Portable"
+                  required
+                />
+              </div>
+              <div class="field">
+                <label for="move-new-lb-call">Station callsign</label>
+                <input
+                  id="move-new-lb-call"
+                  type="text"
+                  class="input mono uppercase"
+                  bind:value={moveNewLbCallsign}
+                  placeholder="KF0ACN"
+                  required
+                />
+              </div>
+            </div>
+            <div class="field">
+              <label for="move-new-lb-desc">Description (optional)</label>
+              <input
+                id="move-new-lb-desc"
+                type="text"
+                class="input"
+                bind:value={moveNewLbDescription}
+                placeholder="Portable activations"
+              />
+            </div>
+            <div class="flex justify-end">
+              <button
+                type="submit"
+                class="btn btn-sm btn-primary"
+                disabled={moveCreatingLb}
+              >
+                {moveCreatingLb ? 'Creating...' : 'Create & select logbook'}
+              </button>
+            </div>
+          </form>
+        {/if}
+      </div>
+
+      <div class="px-5 py-3 border-t border-border bg-subtle/50 flex items-center justify-end gap-2">
+        <button type="button" class="btn" disabled={moveSubmitting} onclick={closeMoveModal}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={moveSubmitting || !moveTargetLogbookId}
+          onclick={runBulkMove}
+        >
+          <FolderInput class="w-4 h-4" aria-hidden="true" />
+          <span>
+            {moveSubmitting
+              ? 'Moving...'
+              : `Move ${selectedVisibleQsos.length} ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}`}
+          </span>
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Wavelog-style QSL management modal -->
 <dialog

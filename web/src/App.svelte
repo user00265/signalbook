@@ -2122,6 +2122,8 @@
         <Logbook
           {activeLogbook}
           {activeLocation}
+          {logbooks}
+          onRefresh={loadSessionContext}
           initialSearch={logbookInitialSearch}
           initialQslFilter={logbookInitialQslFilter}
           navigationNonce={navNonce}
