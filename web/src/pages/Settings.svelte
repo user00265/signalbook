@@ -282,6 +282,9 @@
   let callsignsList = $state([]);
   let newCallsign = $state('');
   let newCallsignActive = $state(false);
+  let editingCallsignId = $state('');
+  let editCallsignValue = $state('');
+  let deletingCallsignId = $state('');
 
   // API Keys state
   let apiKeys = $state([]);
@@ -1205,6 +1208,75 @@
         err instanceof ApiError ? err.message : 'Could not activate callsign. Try again.';
     } finally {
       savingSection = '';
+    }
+  }
+
+  function startEditCallsign(item) {
+    clearFeedback();
+    editingCallsignId = String(item.id || '');
+    editCallsignValue = item.callsign || '';
+  }
+
+  function cancelEditCallsign() {
+    editingCallsignId = '';
+    editCallsignValue = '';
+  }
+
+  async function handleSaveEditCallsign(item) {
+    clearFeedback();
+    const cleaned = editCallsignValue.trim().toUpperCase();
+    if (!cleaned) {
+      sectionError = 'Enter a valid callsign.';
+      return;
+    }
+    if (!item?.id) return;
+
+    savingSection = 'callsigns';
+    try {
+      const res = await api.put(`/me/callsigns/${encodeURIComponent(item.id)}`, {
+        callsign: cleaned
+      });
+      if (Array.isArray(res?.callsigns)) {
+        callsignsList = res.callsigns;
+      }
+      if (res?.active_callsign) {
+        activeCallsign = res.active_callsign;
+      }
+      editingCallsignId = '';
+      editCallsignValue = '';
+      sectionMessage = `Updated callsign to ${cleaned}.`;
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not update callsign. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleDeleteCallsign(item) {
+    clearFeedback();
+    if (!item?.id) return;
+    deletingCallsignId = String(item.id);
+    try {
+      const res = await api.delete(`/me/callsigns/${encodeURIComponent(item.id)}`);
+      if (Array.isArray(res?.callsigns)) {
+        callsignsList = res.callsigns;
+      }
+      if (res?.active_callsign) {
+        activeCallsign = res.active_callsign;
+      }
+      if (String(editingCallsignId) === String(item.id)) {
+        editingCallsignId = '';
+        editCallsignValue = '';
+      }
+      sectionMessage = `Removed callsign ${item.callsign}.`;
+      await refreshParent();
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not remove callsign. Try again.';
+    } finally {
+      deletingCallsignId = '';
     }
   }
 
@@ -2948,25 +3020,107 @@
           </div>
 
           {#if callsignsList.length > 0}
-            <ul class="list-none m-0 p-0 flex flex-wrap gap-2" aria-label="Recorded callsigns">
-              {#each callsignsList as item (item.id || item.callsign)}
-                <li class="inline-flex items-center gap-2 px-2.5 py-1 border border-border rounded-full bg-subtle text-xs">
-                  <span class="mono font-semibold text-ink">{item.callsign}</span>
-                  {#if item.is_active}
-                    <StatusBadge variant="confirmed" label="Active" />
-                  {:else}
-                    <button
-                      type="button"
-                      class="border-0 bg-transparent text-accent text-xs font-medium cursor-pointer px-0.5 hover:underline"
-                      disabled={savingSection === 'callsigns'}
-                      onclick={() => handleActivateCallsign(item.callsign)}
-                    >
-                      Make active
-                    </button>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
+            <div class="table-wrap">
+              <table class="data-table" aria-label="Recorded callsigns">
+                <thead>
+                  <tr>
+                    <th>Callsign</th>
+                    <th>Status</th>
+                    <th class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each callsignsList as item (item.id || item.callsign)}
+                    {@const isEditing = Boolean(item.id) && String(editingCallsignId) === String(item.id)}
+                    {@const isSoleActive = Boolean(item.is_active) && callsignsList.length <= 1}
+                    <tr>
+                      <td>
+                        {#if isEditing}
+                          <input
+                            type="text"
+                            class="input mono max-w-[200px]"
+                            aria-label="Edit callsign"
+                            bind:value={editCallsignValue}
+                            onkeydown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSaveEditCallsign(item);
+                              } else if (e.key === 'Escape') {
+                                cancelEditCallsign();
+                              }
+                            }}
+                          />
+                        {:else}
+                          <span class="mono font-semibold text-ink">{item.callsign}</span>
+                        {/if}
+                      </td>
+                      <td>
+                        {#if item.is_active}
+                          <StatusBadge variant="confirmed" label="Active" />
+                        {:else}
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            disabled={savingSection === 'callsigns' || Boolean(deletingCallsignId)}
+                            onclick={() => handleActivateCallsign(item.callsign)}
+                          >
+                            Make active
+                          </button>
+                        {/if}
+                      </td>
+                      <td class="num">
+                        <div class="inline-flex items-center justify-end gap-1.5">
+                          {#if isEditing}
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              disabled={savingSection === 'callsigns'}
+                              onclick={() => handleSaveEditCallsign(item)}
+                            >
+                              <Save class="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Save</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              disabled={savingSection === 'callsigns'}
+                              onclick={cancelEditCallsign}
+                            >
+                              Cancel
+                            </button>
+                          {:else if item.id}
+                            <button
+                              type="button"
+                              class="btn btn-icon-sm"
+                              title="Edit callsign"
+                              aria-label="Edit {item.callsign}"
+                              disabled={savingSection === 'callsigns' || Boolean(deletingCallsignId)}
+                              onclick={() => startEditCallsign(item)}
+                            >
+                              <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-icon-sm"
+                              title={isSoleActive
+                                ? 'Edit this callsign or add another before deleting'
+                                : `Delete ${item.callsign}`}
+                              aria-label="Delete {item.callsign}"
+                              disabled={isSoleActive ||
+                                savingSection === 'callsigns' ||
+                                String(deletingCallsignId) === String(item.id)}
+                              onclick={() => handleDeleteCallsign(item)}
+                            >
+                              <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          {/if}
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
           {:else}
             <span class="field-hint">No callsigns recorded yet.</span>
           {/if}

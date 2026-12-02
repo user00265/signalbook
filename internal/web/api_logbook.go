@@ -690,6 +690,195 @@ func (s *server) handleAddCallsign(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *server) handleUpdateCallsign(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	callsignID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if callsignID == "" {
+		writeError(w, http.StatusBadRequest, "callsign ID is required")
+		return
+	}
+
+	var req addCallsignRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	if callsign == "" {
+		writeError(w, http.StatusBadRequest, "callsign is required")
+		return
+	}
+
+	var activeCall string
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var uc model.UserCallsign
+		if err := tx.Where("id = ? AND user_id = ?", callsignID, userID).First(&uc).Error; err != nil {
+			return err
+		}
+
+		var dupCount int64
+		if err := tx.Model(&model.UserCallsign{}).
+			Where("user_id = ? AND callsign = ? AND id <> ?", userID, callsign, callsignID).
+			Count(&dupCount).Error; err != nil {
+			return err
+		}
+		if dupCount > 0 {
+			return errCallsignExists
+		}
+
+		uc.Callsign = callsign
+		if req.StartDate != nil {
+			uc.StartDate = req.StartDate
+		}
+		if req.EndDate != nil {
+			uc.EndDate = req.EndDate
+		}
+		if err := tx.Save(&uc).Error; err != nil {
+			return err
+		}
+
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return err
+		}
+		if uc.IsActive {
+			user.ActiveCallsign = callsign
+			user.UpdatedAt = time.Now().UTC()
+			if err := tx.Save(&user).Error; err != nil {
+				return err
+			}
+		}
+		activeCall = user.ActiveCallsign
+		return nil
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			writeError(w, http.StatusNotFound, "callsign not found")
+		case errors.Is(err, errCallsignExists):
+			writeError(w, http.StatusConflict, "callsign already exists on this account")
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to update user callsign", "user_id", userID, "callsign_id", callsignID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update callsign")
+		}
+		return
+	}
+
+	var callsigns []model.UserCallsign
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("user_id = ?", userID).
+		Order("is_active DESC, created_at ASC").
+		Find(&callsigns).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to reload user callsigns", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load callsigns")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"callsigns":       callsigns,
+		"active_callsign": activeCall,
+	})
+}
+
+var errLastActiveCallsign = errors.New("cannot delete your only active callsign; edit it or add another callsign first")
+
+func (s *server) handleDeleteCallsign(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDB(w) {
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	callsignID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if callsignID == "" {
+		writeError(w, http.StatusBadRequest, "callsign ID is required")
+		return
+	}
+
+	var activeCall string
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var uc model.UserCallsign
+		if err := tx.Where("id = ? AND user_id = ?", callsignID, userID).First(&uc).Error; err != nil {
+			return err
+		}
+
+		if uc.IsActive {
+			var fallback model.UserCallsign
+			err := tx.Where("user_id = ? AND id <> ?", userID, callsignID).
+				Order("created_at DESC").
+				First(&fallback).Error
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errLastActiveCallsign
+				}
+				return err
+			}
+			if err := tx.Model(&model.UserCallsign{}).
+				Where("id = ?", fallback.ID).
+				Update("is_active", true).Error; err != nil {
+				return err
+			}
+			var user model.User
+			if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+				return err
+			}
+			user.ActiveCallsign = fallback.Callsign
+			user.UpdatedAt = time.Now().UTC()
+			if err := tx.Save(&user).Error; err != nil {
+				return err
+			}
+			activeCall = fallback.Callsign
+		} else {
+			var user model.User
+			if err := tx.Where("id = ?", userID).First(&user).Error; err == nil {
+				activeCall = user.ActiveCallsign
+			}
+		}
+
+		return tx.Delete(&uc).Error
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			writeError(w, http.StatusNotFound, "callsign not found")
+		case errors.Is(err, errLastActiveCallsign):
+			writeError(w, http.StatusBadRequest, errLastActiveCallsign.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to delete user callsign", "user_id", userID, "callsign_id", callsignID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to delete callsign")
+		}
+		return
+	}
+
+	var callsigns []model.UserCallsign
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("user_id = ?", userID).
+		Order("is_active DESC, created_at ASC").
+		Find(&callsigns).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to reload user callsigns", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load callsigns")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"callsigns":       callsigns,
+		"active_callsign": activeCall,
+		"deleted":         true,
+	})
+}
+
 func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request) {
 	if !s.requireDB(w) {
 		return

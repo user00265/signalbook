@@ -192,6 +192,8 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/me", s.handleGetMe)
 			authed.Put("/me", s.handleUpdateMe)
 			authed.Post("/me/callsigns", s.handleAddCallsign)
+			authed.Put("/me/callsigns/{id}", s.handleUpdateCallsign)
+			authed.Delete("/me/callsigns/{id}", s.handleDeleteCallsign)
 			authed.Post("/me/onboarding", s.handleCompleteOnboarding)
 
 			authed.Get("/api-keys", s.handleListAPIKeys)
