@@ -477,6 +477,7 @@
         kind: lb.is_club ? 'club' : 'personal',
         role: entry.role || 'viewer',
         locations: locs,
+        qso_count: Number(entry.qso_count ?? lb.qso_count ?? 0),
         default_location_id: defaultLoc ? defaultLoc.id : ''
       };
     }
@@ -490,6 +491,7 @@
       is_club: Boolean(entry.is_club ?? entry.kind === 'club'),
       kind: entry.kind || (entry.is_club ? 'club' : 'personal'),
       locations: locs,
+      qso_count: Number(entry.qso_count ?? 0),
       default_location_id: entry.default_location_id || (defaultLoc ? defaultLoc.id : '')
     };
   }

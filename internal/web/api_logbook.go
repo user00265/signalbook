@@ -80,6 +80,7 @@ type logbookWithRole struct {
 	Logbook   model.Logbook           `json:"logbook"`
 	Role      string                  `json:"role"`
 	Locations []model.StationLocation `json:"locations"`
+	QSOCount  int64                   `json:"qso_count"`
 }
 
 type memberRequest struct {
@@ -263,6 +264,23 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 		locsByLogbook[lk.LogbookID] = append(locsByLogbook[lk.LogbookID], locCopy)
 	}
 
+	var qsoCountRows []struct {
+		LogbookID string
+		Count     int64
+	}
+	if err := s.deps.DB.WithContext(ctx).
+		Model(&model.QSO{}).
+		Select("logbook_id, COUNT(*) AS count").
+		Where("logbook_id IN ?", logbookIDs).
+		Group("logbook_id").
+		Scan(&qsoCountRows).Error; err != nil {
+		return nil, err
+	}
+	qsoCountByLogbook := make(map[string]int64, len(qsoCountRows))
+	for _, row := range qsoCountRows {
+		qsoCountByLogbook[row.LogbookID] = row.Count
+	}
+
 	result := make([]logbookWithRole, 0, len(logbooks))
 	for _, lb := range logbooks {
 		locs := locsByLogbook[lb.ID]
@@ -273,6 +291,7 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 			Logbook:   lb,
 			Role:      roleByLogbook[lb.ID],
 			Locations: locs,
+			QSOCount:  qsoCountByLogbook[lb.ID],
 		})
 	}
 	return result, nil

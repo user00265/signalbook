@@ -1,7 +1,7 @@
 <script>
   import { Copy, Pencil, Plus, RefreshCw, Save, Star, Trash2, X } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
-  import { formatNumbersInText } from '../lib/format.js';
+  import { formatNumber, formatNumbersInText } from '../lib/format.js';
   import { lookupGrid } from '../lib/refdata.js';
   import AwardRefInput from '../lib/components/AwardRefInput.svelte';
   import BandCheckboxMatrix from '../lib/components/BandCheckboxMatrix.svelte';
@@ -3379,14 +3379,12 @@
                     {#if clubStationsEnabled}
                       <th>Type</th>
                     {/if}
-                    <th>Your role</th>
-                    <th class="num">Locations</th>
+                    <th class="num">QSOs</th>
                     <th class="num">Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each logbooksList as lb (lb.id)}
-                    {@const badge = roleMeta(lb.role)}
                     {@const isActiveLb = activeLogbook && String(lb.id) === String(activeLogbook.id)}
                     {@const isSelected = String(lb.id) === String(selectedMembersLogbook?.id)}
                     <tr class={isActiveLb ? 'bg-confirmed-bg/35' : isSelected ? 'bg-subtle' : ''}>
@@ -3405,10 +3403,7 @@
                       {#if clubStationsEnabled}
                         <td>{lb.is_club || lb.kind === 'club' ? 'Club station' : 'Personal'}</td>
                       {/if}
-                      <td>
-                        <StatusBadge variant={badge.variant} label={badge.label} />
-                      </td>
-                      <td class="num">{Array.isArray(lb.locations) ? lb.locations.length : 0}</td>
+                      <td class="num mono">{formatNumber(lb.qso_count ?? 0, displayPrefs)}</td>
                       <td class="num">
                         <button
                           type="button"
