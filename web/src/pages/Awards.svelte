@@ -1,5 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
+  import { formatNumber } from '../lib/format.js';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
@@ -9,8 +10,13 @@
     activeLogbook = null,
     personalScope = $bindable(false),
     initialProgram = 'DXCC',
-    navigationNonce = 0
+    navigationNonce = 0,
+    displayPrefs = null
   } = $props();
+
+  function fmtNum(val) {
+    return formatNumber(val, displayPrefs?.units);
+  }
 
   const AWARD_ORDER = [
     'DXCC', 'WAS', 'VUCC', 'IOTA', 'SOTA', 'POTA',
@@ -423,7 +429,7 @@
             <div>
               <h2 class="text-lg font-semibold text-ink">{activeCard.name}</h2>
               <p class="text-sm text-muted">
-                Target: {activeCard.target.toLocaleString()} confirmed {activeCard.unit}
+                Target: {fmtNum(activeCard.target)} confirmed {activeCard.unit}
               </p>
             </div>
 
@@ -493,21 +499,21 @@
             <div class="px-4 py-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-0.5 text-sm">
               <span class="text-muted">Confirmed</span>
               <strong class="text-2xl font-bold leading-tight text-ink mono">
-                {activeCard.confirmed.toLocaleString()}
+                {fmtNum(activeCard.confirmed)}
               </strong>
               <span class="text-muted mono text-xs">{confirmedPct}% of target</span>
             </div>
             <div class="px-4 py-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-0.5 text-sm">
               <span class="text-muted">Worked</span>
               <strong class="text-2xl font-bold leading-tight text-ink mono">
-                {activeCard.worked.toLocaleString()}
+                {fmtNum(activeCard.worked)}
               </strong>
               <span class="text-muted mono text-xs">{workedPct}% of target</span>
             </div>
             <div class="px-4 py-3 border border-border-muted rounded-md bg-subtle flex flex-col gap-0.5 text-sm">
               <span class="text-muted">Awaiting confirmation</span>
               <strong class="text-2xl font-bold leading-tight text-ink mono">
-                {Math.max(0, activeCard.worked - activeCard.confirmed).toLocaleString()}
+                {fmtNum(Math.max(0, activeCard.worked - activeCard.confirmed))}
               </strong>
               <span class="text-muted text-xs">{activeCard.unit}</span>
             </div>
@@ -542,9 +548,9 @@
                   </span>
                   <span class="text-xs text-muted">
                     {#if tierCallout.nextTier}
-                      {tierCallout.remaining.toLocaleString()} more confirmed {activeCard.unit} to reach {tierCallout.nextTier.name} ({tierCallout.nextTier.target})
+                      {fmtNum(tierCallout.remaining)} more confirmed {activeCard.unit} to reach {tierCallout.nextTier.name} ({tierCallout.nextTier.target})
                     {:else}
-                      Highest milestone tier reached ({tierCallout.count.toLocaleString()} confirmed)
+                      Highest milestone tier reached ({fmtNum(tierCallout.count)} confirmed)
                     {/if}
                   </span>
                 </div>
@@ -582,7 +588,7 @@
                     {gridCallout.program} Maidenhead grid progress
                   </span>
                   <span class="text-xs text-muted">
-                    {gridCallout.confirmed.toLocaleString()} confirmed and {gridCallout.unconfirmed.toLocaleString()} awaiting QSL toward the {gridCallout.nextStep}-grid endorsement ({gridCallout.remaining} remaining).
+                    {fmtNum(gridCallout.confirmed)} confirmed and {fmtNum(gridCallout.unconfirmed)} awaiting QSL toward the {gridCallout.nextStep}-grid endorsement ({gridCallout.remaining} remaining).
                   </span>
                 </div>
                 <StatusBadge variant="confirmed" label={`${gridCallout.pct}% of ${gridCallout.nextStep} grids`} />
@@ -839,7 +845,7 @@
                     </td>
                   {/each}
                   <td class="num mono border-t border-border text-worked">
-                    {matrixFooterTotals.totalWorkedSlots.toLocaleString()} slots
+                    {fmtNum(matrixFooterTotals.totalWorkedSlots)} slots
                   </td>
                 </tr>
                 <tr class="bg-subtle font-semibold">
@@ -852,7 +858,7 @@
                     </td>
                   {/each}
                   <td class="num mono border-t border-border-muted text-confirmed">
-                    {matrixFooterTotals.totalConfirmedSlots.toLocaleString()} slots
+                    {fmtNum(matrixFooterTotals.totalConfirmedSlots)} slots
                   </td>
                 </tr>
               </tfoot>
@@ -884,7 +890,7 @@
                 <div class="min-w-0">
                   <h3 class="text-sm font-semibold text-ink truncate">{card.name}</h3>
                   <span class="text-xs text-muted mono">
-                    {card.confirmed.toLocaleString()} / {card.target.toLocaleString()} {card.unit}
+                    {fmtNum(card.confirmed)} / {fmtNum(card.target)} {card.unit}
                   </span>
                 </div>
                 <StatusBadge
@@ -905,7 +911,7 @@
               </div>
 
               <div class="flex items-center justify-between gap-2 text-xs text-muted">
-                <span class="mono">Worked {card.worked.toLocaleString()}</span>
+                <span class="mono">Worked {fmtNum(card.worked)}</span>
                 <button
                   type="button"
                   class="btn btn-sm"

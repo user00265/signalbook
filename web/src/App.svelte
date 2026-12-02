@@ -2047,6 +2047,7 @@
           bind:personalScope={awardsPersonalScope}
           initialProgram={awardsInitialProgram}
           navigationNonce={navNonce}
+          {displayPrefs}
         />
       {:else if currentRoute === 'satellites'}
         <Satellites {activeLogbook} demoMode={isDemoMode} />
@@ -2057,6 +2058,7 @@
           {logbooks}
           initialTab={importInitialTab}
           navigationNonce={navNonce}
+          {displayPrefs}
         />
       {:else if currentRoute === 'settings'}
         <Settings
@@ -2065,6 +2067,7 @@
           onRefresh={loadSessionContext}
           initialTab={settingsInitialTab}
           navigationNonce={navNonce}
+          {displayPrefs}
         />
       {:else if currentRoute === 'admin'}
         <Admin
@@ -2072,6 +2075,7 @@
           {navNonce}
           currentUserId={currentUser?.id || ''}
           onSettingsUpdated={loadSessionContext}
+          {displayPrefs}
         />
       {:else if currentRoute === 'system-tasks'}
         <Admin
@@ -2079,6 +2083,7 @@
           {navNonce}
           currentUserId={currentUser?.id || ''}
           onSettingsUpdated={loadSessionContext}
+          {displayPrefs}
         />
       {:else}
         <Dashboard

@@ -1,7 +1,10 @@
 <script>
   import { api, ApiError } from '../lib/api.js';
+  import { formatNumbersInText } from '../lib/format.js';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
+
+  let { displayPrefs = null } = $props();
 
   let loading = $state(true);
   let error = $state('');
@@ -470,7 +473,11 @@
                     <td>{task.cadence}</td>
                     <td class="mono whitespace-nowrap">{formatUtc(task.last_run)}</td>
                     <td class={task.last_error ? 'text-alert' : 'text-muted'}>
-                      {task.last_error || task.last_result || 'Pending'}
+                      {task.last_error
+                        ? task.last_error
+                        : task.last_result
+                          ? formatNumbersInText(task.last_result, displayPrefs?.units)
+                          : 'Pending'}
                     </td>
                     <td class="num">
                       <div class="inline-flex items-center justify-end gap-2">

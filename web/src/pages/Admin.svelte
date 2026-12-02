@@ -9,7 +9,8 @@
     initialTab = 'general',
     navNonce = 0,
     currentUserId = '',
-    onSettingsUpdated = () => {}
+    onSettingsUpdated = () => {},
+    displayPrefs = null
   } = $props();
 
   const ADMIN_TABS = [
@@ -968,7 +969,7 @@
     </div>
 
   {:else if activeTab === 'tasks'}
-    <SystemTasks />
+    <SystemTasks {displayPrefs} />
   {/if}
 </div>
 

@@ -1,7 +1,7 @@
 <script>
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
-  import { formatDistance } from '../format.js';
+  import { formatDistance, formatNumber } from '../format.js';
 
   let {
     mode = 'qso',
@@ -412,7 +412,7 @@
         rect.bindTooltip(
           `<div class="sb-tooltip">
             <strong class="mono">${escapeHtml(item.grid)}</strong>
-            <span>${escapeHtml(count.toLocaleString('en-US'))} ${qsoWord}</span>
+            <span>${escapeHtml(formatNumber(count, distanceUnits))} ${qsoWord}</span>
             <span>${escapeHtml(statusLabel)}</span>
           </div>`,
           { sticky: true, direction: 'top', offset: [0, -6] }

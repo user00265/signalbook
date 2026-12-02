@@ -1,5 +1,6 @@
 <script>
   import { api, ApiError } from '../lib/api.js';
+  import { formatNumbersInText } from '../lib/format.js';
   import { lookupGrid } from '../lib/refdata.js';
   import AwardRefInput from '../lib/components/AwardRefInput.svelte';
   import BandCheckboxMatrix from '../lib/components/BandCheckboxMatrix.svelte';
@@ -13,7 +14,8 @@
     activeLogbook = null,
     onRefresh = null,
     initialTab = 'profile',
-    navigationNonce = 0
+    navigationNonce = 0,
+    displayPrefs = null
   } = $props();
 
   const MAIN_TABS = [
@@ -3716,7 +3718,7 @@
                           {/if}
                           {#if sched?.last_result || link?.last_sync_result}
                             <div class="text-xs text-muted mt-0.5">
-                              {sched?.last_result || link?.last_sync_result}
+                              {formatNumbersInText(sched?.last_result || link?.last_sync_result, displayPrefs?.units)}
                             </div>
                           {/if}
                         </td>

@@ -1,5 +1,6 @@
 <script>
   import { api, ApiError } from '../lib/api.js';
+  import { formatNumber } from '../lib/format.js';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
 
@@ -8,7 +9,8 @@
     stationLocations = [],
     logbooks = [],
     initialTab = 'adif',
-    navigationNonce = 0
+    navigationNonce = 0,
+    displayPrefs = null
   } = $props();
 
   const MAIN_TABS = [
@@ -814,9 +816,9 @@
                     <span>Job ID <code class="mono text-ink">{importResult.job_id}</code></span>
                   {/if}
                   {#if importResult.mode !== 'queued'}
-                    <span>Added <strong class="mono text-ink">{importResult.added ?? 0}</strong></span>
-                    <span>Merged <strong class="mono text-ink">{importResult.merged ?? 0}</strong></span>
-                    <span>Skipped <strong class="mono text-ink">{importResult.skipped ?? 0}</strong></span>
+                    <span>Added <strong class="mono text-ink">{formatNumber(importResult.added ?? 0, displayPrefs?.units)}</strong></span>
+                    <span>Merged <strong class="mono text-ink">{formatNumber(importResult.merged ?? 0, displayPrefs?.units)}</strong></span>
+                    <span>Skipped <strong class="mono text-ink">{formatNumber(importResult.skipped ?? 0, displayPrefs?.units)}</strong></span>
                   {/if}
                 </div>
                 {#if Array.isArray(importResult.errors) && importResult.errors.length > 0}
@@ -1004,9 +1006,9 @@
                     <span>Job ID <code class="mono text-ink">{importResult.job_id}</code></span>
                   {/if}
                   {#if importResult.mode !== 'queued'}
-                    <span>Added <strong class="mono text-ink">{importResult.added ?? 0}</strong></span>
-                    <span>Merged <strong class="mono text-ink">{importResult.merged ?? 0}</strong></span>
-                    <span>Skipped <strong class="mono text-ink">{importResult.skipped ?? 0}</strong></span>
+                    <span>Added <strong class="mono text-ink">{formatNumber(importResult.added ?? 0, displayPrefs?.units)}</strong></span>
+                    <span>Merged <strong class="mono text-ink">{formatNumber(importResult.merged ?? 0, displayPrefs?.units)}</strong></span>
+                    <span>Skipped <strong class="mono text-ink">{formatNumber(importResult.skipped ?? 0, displayPrefs?.units)}</strong></span>
                   {/if}
                 </div>
                 {#if Array.isArray(importResult.errors) && importResult.errors.length > 0}

@@ -1,6 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
-  import { formatDistance } from '../lib/format.js';
+  import { formatDistance, formatNumber } from '../lib/format.js';
   import LeafletMap from '../lib/components/LeafletMap.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
@@ -781,7 +781,7 @@
               {viewMode === 'qso' ? 'Plotted paths' : 'Plotted grids'}
             </span>
             <span class="mono font-semibold text-ink tabular-nums">
-              {telemetry.plotted.toLocaleString('en-US')} / {telemetry.total.toLocaleString('en-US')}
+              {formatNumber(telemetry.plotted, displayPrefs?.units)} / {formatNumber(telemetry.total, displayPrefs?.units)}
             </span>
           </div>
 
@@ -898,7 +898,7 @@
                 <dl class="m-0 grid gap-2 text-sm">
                   <div class="flex items-baseline justify-between gap-3 pb-2 border-b border-border-muted">
                     <dt class="text-muted">Contacts logged</dt>
-                    <dd class="m-0 font-medium text-right mono">{selectedGrid.count.toLocaleString('en-US')}</dd>
+                    <dd class="m-0 font-medium text-right mono">{formatNumber(selectedGrid.count, displayPrefs?.units)}</dd>
                   </div>
                   <div class="flex items-baseline justify-between gap-3 pb-2 border-b border-border-muted">
                     <dt class="text-muted">Square center</dt>

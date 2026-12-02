@@ -63,6 +63,52 @@ export function resolveDisplayPrefs(user, preferences, appDefaults) {
 }
 
 /**
+ * Returns the Intl number locale corresponding to the user's unit system:
+ * Imperial ('mi') -> 'en-US' (comma thousands, dot decimal),
+ * Metric ('km') -> 'de-DE' (dot thousands, comma decimal).
+ * @param {'km' | 'mi' | string | null | undefined} units
+ * @returns {string}
+ */
+export function numberLocaleForUnits(units = 'km') {
+  return String(units || '').trim().toLowerCase() === 'mi' ? 'en-US' : 'de-DE';
+}
+
+/**
+ * Formats a numeric quantity, total, or count using the user's unit-system preference.
+ * @param {number | string | null | undefined} value
+ * @param {'km' | 'mi' | string | null | undefined} [units='km']
+ * @param {Intl.NumberFormatOptions} [options]
+ * @returns {string}
+ */
+export function formatNumber(value, units = 'km', options = undefined) {
+  if (value === null || value === undefined || value === '') return '0';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return String(value);
+  return new Intl.NumberFormat(numberLocaleForUnits(units), options).format(num);
+}
+
+/**
+ * Formats standalone integer quantities (>= 1000) embedded in human-readable
+ * status or result messages (e.g. "synced 238506 LoTW user activity records" ->
+ * "synced 238,506 LoTW user activity records"), skipping ISO dates, years,
+ * identifiers, and decimals.
+ * @param {string | null | undefined} text
+ * @param {'km' | 'mi' | string | null | undefined} [units='km']
+ * @returns {string}
+ */
+export function formatNumbersInText(text, units = 'km') {
+  if (text === null || text === undefined) return '';
+  const raw = String(text);
+  if (!raw) return '';
+  return raw.replace(/(?<![A-Za-z0-9._:/-])(\d{4,})(?![A-Za-z0-9._:/-])/g, (match) => {
+    const n = Number(match);
+    if (!Number.isSafeInteger(n)) return match;
+    if (match.length === 4 && n >= 1900 && n <= 2099) return match;
+    return formatNumber(n, units);
+  });
+}
+
+/**
  * Formats a distance given in kilometers into km or mi.
  * @param {number | string | null | undefined} km
  * @param {'km' | 'mi'} [units='km']
@@ -74,9 +120,9 @@ export function formatDistance(km, units = 'km') {
   if (!Number.isFinite(num)) return '--';
   if (units === 'mi') {
     const miles = Math.round(num * KM_TO_MI);
-    return `${miles.toLocaleString('en-US')} mi`;
+    return `${formatNumber(miles, units)} mi`;
   }
-  return `${Math.round(num).toLocaleString('en-US')} km`;
+  return `${formatNumber(Math.round(num), units)} km`;
 }
 
 function parseDateValue(isoOrDate) {

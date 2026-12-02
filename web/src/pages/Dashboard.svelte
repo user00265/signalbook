@@ -1,6 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
-  import { formatDate, formatDateTime } from '../lib/format.js';
+  import { formatDate, formatDateTime, formatNumber } from '../lib/format.js';
   import { formatHzToMHz } from '../lib/rst.js';
   import ActivityIndicator from '../lib/components/ActivityIndicator.svelte';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
@@ -116,9 +116,7 @@
   }
 
   function formatCount(n) {
-    const num = Number(n);
-    if (!Number.isFinite(num)) return '0';
-    return num.toLocaleString('en-US');
+    return formatNumber(n, displayPrefs?.units);
   }
 
   function pct(part, total) {

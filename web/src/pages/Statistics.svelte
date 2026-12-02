@@ -1,6 +1,6 @@
 <script>
   import { api } from '../lib/api.js';
-  import { formatDateTime, formatDistance } from '../lib/format.js';
+  import { formatDateTime, formatDistance, formatNumber } from '../lib/format.js';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
@@ -212,8 +212,8 @@
         id: `year-${yr.year}`,
         date: `${yr.year}-12-31`,
         dateLabel: String(yr.year),
-        title: `${qsos.toLocaleString()} contacts logged in ${yr.year}`,
-        detail: `${confirmed.toLocaleString()} confirmed (${cumulative.toLocaleString()} cumulative QSOs)`,
+        title: `${fmtNum(qsos)} contacts logged in ${yr.year}`,
+        detail: `${fmtNum(confirmed)} confirmed (${fmtNum(cumulative)} cumulative QSOs)`,
         status: confirmed > 0 ? 'confirmed' : 'worked',
         badge: 'Annual total',
         band: 'All bands',
@@ -252,7 +252,7 @@
   });
 
   let statTabs = $derived([
-    { id: 'overview', label: 'Overview', count: totalQsos.toLocaleString() },
+    { id: 'overview', label: 'Overview', count: fmtNum(totalQsos) },
     { id: 'qsl', label: 'QSL stats' },
     { id: 'distances', label: 'Distances', count: distanceRecords.length },
     { id: 'timeline', label: 'Timeline', count: timelineEvents.length }
@@ -273,7 +273,7 @@
       const records = distanceRecords.filter((rec) => rec.band === drilldown.band);
       return {
         title: `Band ${drilldown.band}`,
-        subtitle: `${bandTotal.toLocaleString()} contacts (${((bandTotal / Math.max(1, totalQsos)) * 100).toFixed(1)}% of log)`,
+        subtitle: `${fmtNum(bandTotal)} contacts (${((bandTotal / Math.max(1, totalQsos)) * 100).toFixed(1)}% of log)`,
         breakdownTitle: 'Contacts by mode',
         breakdown,
         records
@@ -294,7 +294,7 @@
       );
       return {
         title: `Mode ${drilldown.label}`,
-        subtitle: `${total.toLocaleString()} contacts (${((total / Math.max(1, totalQsos)) * 100).toFixed(1)}% of log)`,
+        subtitle: `${fmtNum(total)} contacts (${((total / Math.max(1, totalQsos)) * 100).toFixed(1)}% of log)`,
         breakdownTitle: 'Contacts by band',
         breakdown,
         records
@@ -313,7 +313,7 @@
       );
       return {
         title: `${drilldown.band} ${drilldown.label}`,
-        subtitle: `${count.toLocaleString()} contacts`,
+        subtitle: `${fmtNum(count)} contacts`,
         breakdownTitle: 'Share of totals',
         breakdown: [
           {
@@ -341,12 +341,16 @@
     return `background-color: color-mix(in srgb, var(--accent) ${pct}%, transparent);`;
   }
 
+  function fmtNum(val) {
+    return formatNumber(val, displayPrefs?.units);
+  }
+
   function formatQslMetric(count, total) {
     if (qslDisplayMode === 'percent') {
       if (!total) return '0.0%';
       return `${((count / total) * 100).toFixed(1)}%`;
     }
-    return Number(count || 0).toLocaleString();
+    return fmtNum(count);
   }
 
   function formatUtc(iso) {
@@ -455,7 +459,7 @@
                     <div class="flex items-center justify-between gap-2 text-sm">
                       <span class="mono">{item.label}</span>
                       <span class="mono text-muted">
-                        {item.count.toLocaleString()} ({item.pct.toFixed(1)}%)
+                        {item.fmtNum(count)} ({item.pct.toFixed(1)}%)
                       </span>
                     </div>
                     <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
@@ -491,7 +495,7 @@
         <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Logbook summary">
           <div class="card px-5 py-4 flex flex-col gap-1">
             <span class="text-sm font-medium text-muted">Total contacts</span>
-            <span class="text-2xl font-bold leading-tight text-ink mono">{totalQsos.toLocaleString()}</span>
+            <span class="text-2xl font-bold leading-tight text-ink mono">{fmtNum(totalQsos)}</span>
             <span class="text-[13px] text-muted">{activeLogbook?.name || 'Active logbook'}</span>
           </div>
 
@@ -594,7 +598,7 @@
                                 label: col.label
                               })}
                           >
-                            {count.toLocaleString()}
+                            {fmtNum(count)}
                           </button>
                         {:else}
                           <span class="text-muted">0</span>
@@ -602,7 +606,7 @@
                       </td>
                     {/each}
                     <td class="num bg-subtle">
-                      <strong>{Number(row.total || 0).toLocaleString()}</strong>
+                      <strong>{fmtNum(row.total)}</strong>
                     </td>
                   </tr>
                 {/each}
@@ -611,9 +615,9 @@
                 <tr class="bg-subtle font-semibold">
                   <th scope="row" class="border-t border-border">Total</th>
                   {#each MODE_COLUMNS as col}
-                    <td class="num border-t border-border">{modeTotals[col.key].toLocaleString()}</td>
+                    <td class="num border-t border-border">{fmtNum(modeTotals[col.key])}</td>
                   {/each}
-                  <td class="num border-t border-border">{totalQsos.toLocaleString()}</td>
+                  <td class="num border-t border-border">{fmtNum(totalQsos)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -640,7 +644,7 @@
                     class="shrink-0 w-14 sm:flex-1 sm:min-w-[56px] h-full flex flex-col items-center gap-1.5"
                     role="listitem"
                   >
-                    <span class="text-xs text-muted mono">{Number(item.qsos || 0).toLocaleString()}</span>
+                    <span class="text-xs text-muted mono">{fmtNum(item.qsos)}</span>
                     <div class="flex-1 w-full max-w-12 flex items-end bg-subtle rounded-sm overflow-hidden" aria-hidden="true">
                       <div
                         class="w-full bg-confirmed rounded-t-sm transition-[height] duration-150"
@@ -678,7 +682,7 @@
                       <span>{item.name}</span>
                     </span>
                     <span class="mono text-muted">
-                      {Number(item.qsos || 0).toLocaleString()} ({pct.toFixed(1)}%)
+                      {fmtNum(item.qsos)} ({pct.toFixed(1)}%)
                     </span>
                   </div>
                   <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
@@ -706,7 +710,7 @@
                       <span class="truncate">{item.entity}</span>
                       <span class="mono text-muted">#{item.dxcc}</span>
                     </span>
-                    <span class="mono shrink-0">{Number(item.qsos || 0).toLocaleString()}</span>
+                    <span class="mono shrink-0">{fmtNum(item.qsos)}</span>
                   </div>
                   <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
                     <div class="h-full rounded-full bg-worked" style={`width: ${Math.max(3, pct)}%`}></div>
@@ -806,7 +810,7 @@
                     {@const rate = row.total > 0 ? ((row.confirmed / row.total) * 100).toFixed(1) : '0.0'}
                     <tr>
                       <th scope="row" class="mono font-semibold">{row.label}</th>
-                      <td class="num mono">{row.total.toLocaleString()}</td>
+                      <td class="num mono">{row.fmtNum(total)}</td>
                       <td class="num mono">{formatQslMetric(row.lotw, row.total)}</td>
                       <td class="num mono">{formatQslMetric(row.qrz, row.total)}</td>
                       <td class="num mono">{formatQslMetric(row.eqsl, row.total)}</td>
@@ -822,7 +826,7 @@
                 <tfoot>
                   <tr class="bg-subtle font-semibold">
                     <th scope="row" class="border-t border-border">Total</th>
-                    <td class="num mono border-t border-border">{qslTotals.total.toLocaleString()}</td>
+                    <td class="num mono border-t border-border">{qslTotals.fmtNum(total)}</td>
                     <td class="num mono border-t border-border">{formatQslMetric(qslTotals.lotw, qslTotals.total)}</td>
                     <td class="num mono border-t border-border">{formatQslMetric(qslTotals.qrz, qslTotals.total)}</td>
                     <td class="num mono border-t border-border">{formatQslMetric(qslTotals.eqsl, qslTotals.total)}</td>
