@@ -66,7 +66,7 @@ type MapResponse struct {
 
 // MapData loads QSO great-circle endpoints and deduplicated 4-character grid squares
 // for the given logbook IDs, optional band filter, and half-open time range [start, end).
-func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string, start, end *time.Time) (MapResponse, error) {
+func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocationID, band string, start, end *time.Time) (MapResponse, error) {
 	resp := MapResponse{
 		Paths: make([]MapPath, 0),
 		Grids: make([]MapGrid, 0),
@@ -79,6 +79,9 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 		Model(&model.QSO{}).
 		Where("logbook_id IN ?", logbookIDs)
 
+	if locID := strings.TrimSpace(stationLocationID); locID != "" {
+		query = query.Where("station_location_id = ?", locID)
+	}
 	if normBand := radio.NormalizeBand(band); normBand != "" && normBand != "all" {
 		query = query.Where("band = ?", normBand)
 	}
@@ -95,7 +98,7 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 		return resp, fmt.Errorf("analysis: query map QSOs: %w", err)
 	}
 
-	station := s.resolveHomeStation(ctx, logbookIDs, qsos)
+	station := s.resolveHomeStation(ctx, logbookIDs, stationLocationID, qsos)
 	resp.Station = station
 
 	dxccMap := s.loadDXCCMap(ctx)
@@ -235,10 +238,13 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 	return resp, nil
 }
 
-func (s *Service) resolveHomeStation(ctx context.Context, logbookIDs []string, qsos []model.QSO) *MapStation {
+func (s *Service) resolveHomeStation(ctx context.Context, logbookIDs []string, stationLocationID string, qsos []model.QSO) *MapStation {
+	locQuery := s.db.WithContext(ctx).Where("logbook_id IN ?", logbookIDs)
+	if locID := strings.TrimSpace(stationLocationID); locID != "" {
+		locQuery = locQuery.Where("id = ?", locID)
+	}
 	var locs []model.StationLocation
-	if err := s.db.WithContext(ctx).
-		Where("logbook_id IN ?", logbookIDs).
+	if err := locQuery.
 		Order("is_default DESC, created_at ASC").
 		Find(&locs).Error; err == nil {
 		for _, loc := range locs {

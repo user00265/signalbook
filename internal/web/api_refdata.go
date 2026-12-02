@@ -115,6 +115,8 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	stationLocationID := strings.TrimSpace(r.URL.Query().Get("station_location_id"))
+
 	summary := dashboardSummary{}
 	byBand := make([]dashboardBandRow, 0)
 	byMode := make([]dashboardModeRow, 0)
@@ -122,7 +124,7 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	if len(logbookIDs) > 0 {
 		var err error
-		summary, byBand, byMode, recentQSOs, err = s.computeDashboardMetrics(ctx, logbookIDs)
+		summary, byBand, byMode, recentQSOs, err = s.computeDashboardMetrics(ctx, logbookIDs, stationLocationID)
 		if err != nil {
 			s.deps.Logger.ErrorContext(ctx, "failed to compute dashboard metrics", "user_id", userID, "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to load dashboard")
@@ -148,6 +150,7 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 func (s *server) computeDashboardMetrics(
 	ctx context.Context,
 	logbookIDs []string,
+	stationLocationID string,
 ) (dashboardSummary, []dashboardBandRow, []dashboardModeRow, []model.QSO, error) {
 	var summary dashboardSummary
 
@@ -161,6 +164,9 @@ func (s *server) computeDashboardMetrics(
 	yearEnd := yearStart.AddDate(1, 0, 0)
 
 	base := s.deps.DB.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id IN ?", logbookIDs)
+	if stationLocationID != "" {
+		base = base.Where("station_location_id = ?", stationLocationID)
+	}
 
 	if err := base.Session(&gorm.Session{}).Count(&summary.QSOsTotal).Error; err != nil {
 		return summary, nil, nil, nil, err

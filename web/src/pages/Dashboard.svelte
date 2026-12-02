@@ -13,6 +13,7 @@
 
   let {
     activeLogbook = null,
+    activeLocation = null,
     onNavigate = null,
     tileUrl = '',
     attribution = '',
@@ -62,18 +63,26 @@
 
   $effect(() => {
     const logbookId = activeLogbook?.id || '';
+    const locationId = activeLocation?.id || '';
     const controller = new AbortController();
-    loadDashboard(logbookId, controller.signal);
-    loadDashboardMap(logbookId, controller.signal);
+    loadDashboard(logbookId, locationId, controller.signal);
+    loadDashboardMap(logbookId, locationId, controller.signal);
     return () => controller.abort();
   });
 
-  async function loadDashboard(logbookId = activeLogbook?.id || '', signal = undefined) {
+  async function loadDashboard(
+    logbookId = activeLogbook?.id || '',
+    locationId = activeLocation?.id || '',
+    signal = undefined
+  ) {
     status = 'loading';
     errorMessage = '';
     try {
+      const query = {};
+      if (logbookId) query.logbook_id = logbookId;
+      if (locationId) query.station_location_id = locationId;
       const data = await api.get('/dashboard', {
-        query: logbookId ? { logbook_id: logbookId } : undefined,
+        query: Object.keys(query).length > 0 ? query : undefined,
         signal
       });
       dashboard = data;
@@ -87,12 +96,19 @@
     }
   }
 
-  async function loadDashboardMap(logbookId = activeLogbook?.id || '', signal = undefined) {
+  async function loadDashboardMap(
+    logbookId = activeLogbook?.id || '',
+    locationId = activeLocation?.id || '',
+    signal = undefined
+  ) {
     mapLoading = true;
     mapError = '';
     try {
+      const query = {};
+      if (logbookId) query.logbook_id = logbookId;
+      if (locationId) query.station_location_id = locationId;
       const data = await api.get('/map', {
-        query: logbookId ? { logbook_id: logbookId } : undefined,
+        query: Object.keys(query).length > 0 ? query : undefined,
         signal
       });
       mapData = data;
@@ -318,9 +334,11 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="flex flex-wrap items-baseline gap-2.5 min-w-0">
       <h1 class="text-xl font-semibold tracking-tight text-ink">Dashboard</h1>
-      {#if activeLogbook?.station_callsign}
+      {#if activeLogbook}
         <span class="text-sm text-muted">
-          Station <span class="mono font-medium text-ink">{activeLogbook.station_callsign}</span>
+          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || activeLogbook.station_callsign || activeLogbook.callsign}</span>{#if activeLocation?.name} ({activeLocation.name}){/if}
+          <span class="mx-1">/</span>
+          Logbook <span class="font-medium text-ink">{activeLogbook.name}</span>
         </span>
       {/if}
     </div>

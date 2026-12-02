@@ -33,6 +33,7 @@
 
   let {
     activeLogbook = null,
+    activeLocation = null,
     tileUrl: configTileUrl = '',
     attribution: configAttribution = '',
     subdomains: configSubdomains = '',
@@ -227,6 +228,7 @@
     try {
       const query = {};
       if (activeLogbook?.id) query.logbook_id = activeLogbook.id;
+      if (activeLocation?.id) query.station_location_id = activeLocation.id;
       if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
         query.start = `${dateFrom}T00:00:00Z`;
       }
@@ -255,6 +257,7 @@
 
   $effect(() => {
     const _lb = activeLogbook?.id;
+    const _loc = activeLocation?.id;
     const _from = dateFrom;
     const _to = dateTo;
     const controller = new AbortController();
@@ -484,7 +487,16 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="flex flex-wrap items-baseline gap-2.5 min-w-0">
       <h1 class="text-xl font-semibold tracking-tight text-ink">Maps</h1>
-      {#if station}
+      {#if activeLogbook}
+        <span class="text-sm text-muted">
+          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || station?.call || activeLogbook.callsign}</span>{#if activeLocation?.name} ({activeLocation.name}){/if}
+          <span class="mx-1">/</span>
+          Logbook <span class="font-medium text-ink">{activeLogbook.name}</span>
+          {#if station?.grid}
+            <span class="grid-ref text-ink ml-1.5">{station.grid}</span>
+          {/if}
+        </span>
+      {:else if station}
         <span class="text-sm text-muted">
           Station QTH <span class="callsign text-ink">{station.call}</span>
           {#if station.grid}

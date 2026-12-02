@@ -54,8 +54,9 @@ func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 	filter := qso.ListFilter{
-		LogbookID: logbookID,
-		Search:    strings.TrimSpace(q.Get("search")),
+		LogbookID:         logbookID,
+		StationLocationID: strings.TrimSpace(q.Get("station_location_id")),
+		Search:            strings.TrimSpace(q.Get("search")),
 		Band:      strings.TrimSpace(q.Get("band")),
 		Mode:      strings.TrimSpace(q.Get("mode")),
 		CursorID:  strings.TrimSpace(q.Get("cursor_id")),

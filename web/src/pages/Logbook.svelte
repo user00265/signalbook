@@ -104,6 +104,7 @@
 
   let {
     activeLogbook = null,
+    activeLocation = null,
     initialSearch = '',
     initialQslFilter = 'all',
     navigationNonce = 0,
@@ -423,12 +424,17 @@
 
   $effect(() => {
     const lbId = activeLogbook?.id || '';
+    const locId = activeLocation?.id || '';
     const search = searchQuery.trim();
     const band = bandFilter;
     const mode = modeFilter;
     const qslConfirmed = qslFilter === 'confirmed' ? 'true' : '';
     const controller = new AbortController();
-    loadQsos(lbId, { search, band, mode, qsl_confirmed: qslConfirmed }, { append: false, signal: controller.signal });
+    loadQsos(
+      lbId,
+      { search, band, mode, qsl_confirmed: qslConfirmed, station_location_id: locId },
+      { append: false, signal: controller.signal }
+    );
     return () => controller.abort();
   });
 
@@ -503,6 +509,7 @@
         band: bandFilter,
         mode: modeFilter,
         qsl_confirmed: qslFilter === 'confirmed' ? 'true' : '',
+        station_location_id: activeLocation?.id || '',
         cursor_time: nextCursorTime,
         cursor_id: nextCursorId
       },
@@ -1310,10 +1317,9 @@
       <h1 class="text-xl font-semibold tracking-tight text-ink">Logbook</h1>
       {#if activeLogbook}
         <span class="text-sm text-muted">
-          <span class="mono font-semibold text-ink">{activeLogbook.callsign}</span>
-          {#if activeLogbook.name}
-            <span class="ml-1">{activeLogbook.name}</span>
-          {/if}
+          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || activeLogbook.callsign}</span>{#if activeLocation?.name} ({activeLocation.name}){/if}
+          <span class="mx-1">/</span>
+          Logbook <span class="font-medium text-ink">{activeLogbook.name}</span>
         </span>
       {/if}
     </div>

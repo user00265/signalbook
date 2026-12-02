@@ -315,6 +315,8 @@
 
   let {
     activeLogbook = null,
+    activeLocation = null,
+    activeRadio = null,
     stationLocations = [],
     operatorCallsign = '',
     demoMode = false,
@@ -853,9 +855,13 @@
     return () => window.clearInterval(timer);
   });
 
-  // Keep stationLocationId synced to the active logbook's default location.
+  // Keep stationLocationId synced to the active station (or active logbook's default location).
   $effect(() => {
     if (!Array.isArray(stationLocations) || stationLocations.length === 0) return;
+    if (activeLocation?.id && stationLocations.some((loc) => String(loc.id) === String(activeLocation.id))) {
+      stationLocationId = String(activeLocation.id);
+      return;
+    }
     const preferred =
       stationLocations.find((loc) => String(loc.id) === String(activeLogbook?.default_location_id)) ||
       stationLocations.find((loc) => String(loc.logbook_id) === String(activeLogbook?.id)) ||
@@ -865,11 +871,24 @@
     }
   });
 
+  // Sync radioSelection when the user switches Active Radio in the top bar.
+  $effect(() => {
+    const rid = activeRadio?.id ? String(activeRadio.id) : '';
+    if (rid && (radios.length === 0 || radios.some((r) => String(r.id) === rid))) {
+      radioSelection = rid;
+      customMyRig = '';
+    }
+  });
+
   function applyLocationEquipmentDefaults(loc) {
-    const defRadio = loc?.default_radio_id ? String(loc.default_radio_id) : '';
+    const preferredRadio = activeRadio?.id
+      ? String(activeRadio.id)
+      : loc?.default_radio_id
+        ? String(loc.default_radio_id)
+        : '';
     radioSelection =
-      defRadio && (radios.length === 0 || radios.some((r) => String(r.id) === defRadio))
-        ? defRadio
+      preferredRadio && (radios.length === 0 || radios.some((r) => String(r.id) === preferredRadio))
+        ? preferredRadio
         : '';
     customMyRig = '';
 

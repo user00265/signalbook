@@ -60,6 +60,32 @@
   ];
 
   const THEME_STORAGE_KEY = 'signalbook-theme';
+  const ACTIVE_LOGBOOK_STORAGE_KEY = 'signalbook-active-logbook';
+  const ACTIVE_LOCATION_STORAGE_KEY = 'signalbook-active-location';
+  const ACTIVE_RADIO_STORAGE_KEY = 'signalbook-active-radio';
+  const ALL_STATIONS_SENTINEL = '__all__';
+
+  function readStorage(key) {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem(key) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function writeStorage(key, val) {
+    if (typeof window === 'undefined') return;
+    try {
+      if (val) {
+        window.localStorage.setItem(key, String(val));
+      } else {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function routeFromPath(pathname) {
     const clean = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
@@ -136,7 +162,10 @@
   let bootstrap = $state(null);
   let logbooks = $state([]);
   let stationLocations = $state([]);
-  let activeLogbookId = $state('');
+  let activeLogbookId = $state(readStorage(ACTIVE_LOGBOOK_STORAGE_KEY));
+  let activeLocationId = $state(readStorage(ACTIVE_LOCATION_STORAGE_KEY));
+  let activeRadioId = $state(readStorage(ACTIVE_RADIO_STORAGE_KEY));
+  let activeRadios = $state([]);
   let isDemoMode = $state(false);
   let oqrsOpenCount = $state(0);
   let awardsPersonalScope = $state(false);
@@ -213,6 +242,50 @@
       if (scoped.length > 0) return scoped;
     }
     return stationLocations;
+  });
+
+  let activeLocation = $derived.by(() => {
+    if (activeLocationId === ALL_STATIONS_SENTINEL) return null;
+    if (activeStationLocations.length === 0) return null;
+    if (activeLocationId) {
+      const match = activeStationLocations.find(
+        (loc) => String(loc.id) === String(activeLocationId)
+      );
+      if (match) return match;
+    }
+    if (activeLogbook?.default_location_id) {
+      const def = activeStationLocations.find(
+        (loc) => String(loc.id) === String(activeLogbook.default_location_id)
+      );
+      if (def) return def;
+    }
+    return activeStationLocations.find((loc) => loc.is_default) || activeStationLocations[0] || null;
+  });
+
+  let activeRadio = $derived.by(() => {
+    if (!activeRadioId || activeRadios.length === 0) return null;
+    return activeRadios.find((r) => String(r.id) === String(activeRadioId)) || null;
+  });
+
+  $effect(() => {
+    if (authStatus !== 'authenticated' || !activeLogbook?.id) {
+      activeRadios = [];
+      return;
+    }
+    let cancelled = false;
+    api
+      .get('/radios', { query: { active_only: '1', logbook_id: activeLogbook.id } })
+      .then((res) => {
+        if (!cancelled) {
+          activeRadios = Array.isArray(res?.items) ? res.items : [];
+        }
+      })
+      .catch(() => {
+        if (!cancelled) activeRadios = [];
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   let operatorCallsign = $derived(
@@ -616,7 +689,22 @@
 
   function selectActiveLogbook(id) {
     activeLogbookId = String(id);
-    openMenu = '';
+    writeStorage(ACTIVE_LOGBOOK_STORAGE_KEY, activeLogbookId);
+    // Reset station selection to the new logbook's default station unless user explicitly chose All.
+    if (activeLocationId !== ALL_STATIONS_SENTINEL) {
+      activeLocationId = '';
+      writeStorage(ACTIVE_LOCATION_STORAGE_KEY, '');
+    }
+  }
+
+  function selectActiveLocation(id) {
+    activeLocationId = String(id || '');
+    writeStorage(ACTIVE_LOCATION_STORAGE_KEY, activeLocationId);
+  }
+
+  function selectActiveRadio(id) {
+    activeRadioId = String(id || '');
+    writeStorage(ACTIVE_RADIO_STORAGE_KEY, activeRadioId);
   }
 
   function toggleTheme() {
@@ -1673,19 +1761,23 @@
             </div>
           </form>
 
-          <!-- Active Logbook selector dropdown -->
+          <!-- Active Logbook / Station / Radio context selector -->
           <div class="relative hidden sm:block">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-surface hover:bg-subtle text-xs text-ink cursor-pointer transition-colors max-w-[190px]"
+              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-surface hover:bg-subtle text-xs text-ink cursor-pointer transition-colors max-w-[260px]"
               aria-expanded={openMenu === 'active-logbook'}
               aria-haspopup="true"
-              aria-label="Select active logbook"
+              aria-label="Select active logbook, station, and radio"
               onclick={() => toggleMenu('active-logbook')}
             >
               {#if activeLogbook}
-                <span class="mono font-semibold text-confirmed shrink-0">{activeLogbook.callsign}</span>
-                <span class="truncate text-muted hidden xl:inline">{activeLogbook.name}</span>
+                <span class="mono font-semibold text-confirmed shrink-0">
+                  {activeLocation?.station_callsign || activeLogbook.callsign}
+                </span>
+                <span class="truncate text-muted hidden xl:inline">
+                  {activeLogbook.name}{#if activeLocation?.name} · {activeLocation.name}{/if}
+                </span>
               {:else}
                 <span class="truncate text-muted">All logbooks</span>
               {/if}
@@ -1696,45 +1788,76 @@
 
             {#if openMenu === 'active-logbook'}
               <div
-                class="absolute right-0 top-full mt-1.5 w-64 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                class="absolute right-0 top-full mt-1.5 w-80 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-3 z-50 flex flex-col gap-3"
               >
-                <div class="px-2.5 py-1 text-xs font-medium text-muted">
-                  Active logbook
+                <div class="field">
+                  <label for="ctx-active-logbook" class="text-xs font-medium text-muted">Active logbook</label>
+                  <select
+                    id="ctx-active-logbook"
+                    class="select"
+                    value={String(activeLogbook?.id || '')}
+                    onchange={(e) => selectActiveLogbook(e.currentTarget.value)}
+                  >
+                    {#each logbooks as lb (lb.id)}
+                      <option value={String(lb.id)}>
+                        {lb.callsign} — {lb.name}
+                      </option>
+                    {/each}
+                  </select>
                 </div>
-                {#if logbooks.length === 0}
-                  <div class="px-2.5 py-2 text-xs text-muted">
-                    No logbooks loaded yet.
-                  </div>
-                {:else}
-                  {#each logbooks as lb}
-                    {@const isSelected = String(lb.id) === String(activeLogbook?.id)}
-                    <button
-                      type="button"
-                      class="w-full text-left px-2.5 py-1.5 rounded-md text-sm flex items-center justify-between gap-2 cursor-pointer border-0 transition-colors {isSelected
-                        ? 'bg-confirmed-bg text-confirmed font-semibold'
-                        : 'bg-transparent text-ink hover:bg-subtle'}"
-                      onclick={() => selectActiveLogbook(lb.id)}
-                    >
-                      <span class="min-w-0 flex items-center gap-2">
-                        <span class="mono font-semibold shrink-0">{lb.callsign}</span>
-                        <span class="truncate text-xs opacity-85">{lb.name}</span>
-                      </span>
-                      {#if isSelected}
-                        <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                          <path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z" />
-                        </svg>
-                      {/if}
-                    </button>
-                  {/each}
-                {/if}
-                <div class="my-1 h-px bg-border-muted"></div>
-                <button
-                  type="button"
-                  class="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-muted hover:text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                  onclick={() => navigateToRoute('settings', { settingsTab: 'logbooks' })}
-                >
-                  Manage logbooks
-                </button>
+
+                <div class="field">
+                  <label for="ctx-active-station" class="text-xs font-medium text-muted">Active station</label>
+                  <select
+                    id="ctx-active-station"
+                    class="select"
+                    value={activeLocationId === ALL_STATIONS_SENTINEL ? ALL_STATIONS_SENTINEL : String(activeLocation?.id || ALL_STATIONS_SENTINEL)}
+                    onchange={(e) => selectActiveLocation(e.currentTarget.value)}
+                  >
+                    <option value={ALL_STATIONS_SENTINEL}>All stations in logbook</option>
+                    {#each activeStationLocations as loc (loc.id)}
+                      <option value={String(loc.id)}>
+                        {loc.station_callsign} — {loc.name}{loc.gridsquare ? ` (${loc.gridsquare})` : ''}
+                      </option>
+                    {/each}
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="ctx-active-radio" class="text-xs font-medium text-muted">Active radio</label>
+                  <select
+                    id="ctx-active-radio"
+                    class="select"
+                    value={String(activeRadio?.id || '')}
+                    onchange={(e) => selectActiveRadio(e.currentTarget.value)}
+                  >
+                    <option value="">Station default / none</option>
+                    {#each activeRadios as r (r.id)}
+                      <option value={String(r.id)}>
+                        {r.name}{r.model ? ` (${r.model})` : ''}
+                      </option>
+                    {/each}
+                  </select>
+                </div>
+
+                <div class="pt-2 border-t border-border-muted flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => navigateToRoute('settings', { settingsTab: 'logbooks' })}
+                  >
+                    Manage logbooks
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    onclick={() => {
+                      openMenu = '';
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
               </div>
             {/if}
           </div>
@@ -1994,6 +2117,7 @@
       {#if currentRoute === 'dashboard'}
         <Dashboard
           {activeLogbook}
+          {activeLocation}
           onNavigate={navigateToRoute}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}
@@ -2003,6 +2127,8 @@
       {:else if currentRoute === 'log-qso'}
         <LogQSO
           {activeLogbook}
+          {activeLocation}
+          {activeRadio}
           stationLocations={activeStationLocations}
           {operatorCallsign}
           demoMode={isDemoMode}
@@ -2015,6 +2141,7 @@
       {:else if currentRoute === 'logbook'}
         <Logbook
           {activeLogbook}
+          {activeLocation}
           initialSearch={logbookInitialSearch}
           initialQslFilter={logbookInitialQslFilter}
           navigationNonce={navNonce}
@@ -2032,6 +2159,7 @@
       {:else if currentRoute === 'maps'}
         <Maps
           {activeLogbook}
+          {activeLocation}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}
           subdomains={mapSubdomains}
@@ -2054,6 +2182,7 @@
       {:else if currentRoute === 'import-export'}
         <ImportExport
           {activeLogbook}
+          {activeLocation}
           stationLocations={activeStationLocations}
           {logbooks}
           initialTab={importInitialTab}
@@ -2088,6 +2217,7 @@
       {:else}
         <Dashboard
           {activeLogbook}
+          {activeLocation}
           onNavigate={navigateToRoute}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}

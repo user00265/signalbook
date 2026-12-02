@@ -109,7 +109,8 @@ func (s *server) handleMap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	band := strings.TrimSpace(r.URL.Query().Get("band"))
-	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, band, startPtr, endPtr)
+	stationLocationID := strings.TrimSpace(r.URL.Query().Get("station_location_id"))
+	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, stationLocationID, band, startPtr, endPtr)
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to compute map data", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load map data")
@@ -175,7 +176,7 @@ func (s *server) handlePublicMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, band, startPtr, endPtr)
+	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, "", band, startPtr, endPtr)
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to compute public map data", "station", station, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load public map")

@@ -46,8 +46,9 @@ const (
 
 // ListFilter configures keyset-paginated QSO listing.
 type ListFilter struct {
-	LogbookID    string
-	Search       string
+	LogbookID         string
+	StationLocationID string
+	Search            string
 	Band         string
 	Mode         string
 	QSLConfirmed bool
@@ -225,6 +226,9 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 	}
 
 	query := s.db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id = ?", logbookID)
+	if locID := strings.TrimSpace(filter.StationLocationID); locID != "" {
+		query = query.Where("station_location_id = ?", locID)
+	}
 
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + strings.ToUpper(search) + "%"

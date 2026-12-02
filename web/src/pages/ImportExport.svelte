@@ -6,6 +6,7 @@
 
   let {
     activeLogbook = null,
+    activeLocation = null,
     stationLocations = [],
     logbooks = [],
     initialTab = 'adif',
@@ -136,6 +137,9 @@
     if (locations.length === 0) {
       selectedLocationId = '';
       return;
+    }
+    if (activeLocation?.id && locations.some((loc) => String(loc.id) === String(activeLocation.id))) {
+      return String(activeLocation.id);
     }
     const defaultId = activeLogbook?.default_location_id;
     const hasCurrent = locations.some((loc) => String(loc.id) === String(selectedLocationId));
