@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -565,6 +566,150 @@ func (s *server) handleMoveQSOs(w http.ResponseWriter, r *http.Request) {
 		"moved":             moved,
 		"target_logbook_id": targetLogbookID,
 	})
+}
+
+func (s *server) handleBulkEditQSOs(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"updated": 0})
+		return
+	}
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionEditAnyQSO)
+	if !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	var req struct {
+		QSOIDs                 []string `json:"qso_ids"`
+		StationLocationID      string   `json:"station_location_id"`
+		ReapplyStationSnapshot bool     `json:"reapply_station_snapshot"`
+		RadioID                *string  `json:"radio_id"`
+		AntennaID              *string  `json:"antenna_id"`
+		PowerWatts             *float64 `json:"power_watts"`
+		PropMode               *string  `json:"prop_mode"`
+		ContestID              *string  `json:"contest_id"`
+		MyPOTARef              *string  `json:"my_pota_ref"`
+		MySOTARef              *string  `json:"my_sota_ref"`
+		MyWWFFRef              *string  `json:"my_wwff_ref"`
+		QSLAction              string   `json:"qsl_action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	patch := qso.BulkPatch{
+		StationLocationID:      strings.TrimSpace(req.StationLocationID),
+		ReapplyStationSnapshot: req.ReapplyStationSnapshot,
+		PowerWatts:             req.PowerWatts,
+		PropMode:               req.PropMode,
+		ContestID:              req.ContestID,
+		MyPOTARef:              req.MyPOTARef,
+		MySOTARef:              req.MySOTARef,
+		MyWWFFRef:              req.MyWWFFRef,
+		QSLAction:              strings.TrimSpace(req.QSLAction),
+	}
+
+	var validateRadioID, validateAntennaID *string
+	if req.RadioID != nil {
+		patch.SetRadio = true
+		if trimmed := strings.TrimSpace(*req.RadioID); trimmed != "" {
+			patch.RadioID = &trimmed
+			validateRadioID = &trimmed
+		}
+	}
+	if req.AntennaID != nil {
+		patch.SetAntenna = true
+		if trimmed := strings.TrimSpace(*req.AntennaID); trimmed != "" {
+			patch.AntennaID = &trimmed
+			validateAntennaID = &trimmed
+		}
+	}
+
+	if validateRadioID != nil || validateAntennaID != nil {
+		var lb model.Logbook
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+			writeError(w, http.StatusNotFound, "logbook not found")
+			return
+		}
+		validationErr, err := s.validateEquipmentVisibleForQSO(r.Context(), lb, userID, validateRadioID, validateAntennaID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate bulk QSO equipment", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate equipment")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
+		if validateRadioID != nil {
+			var radioRow model.Radio
+			if err := s.deps.DB.WithContext(r.Context()).Select("name").Where("id = ?", *validateRadioID).First(&radioRow).Error; err == nil {
+				patch.MyRig = radioRow.Name
+			}
+		}
+		if validateAntennaID != nil {
+			var antRow model.Antenna
+			if err := s.deps.DB.WithContext(r.Context()).Select("name").Where("id = ?", *validateAntennaID).First(&antRow).Error; err == nil {
+				patch.MyAntenna = antRow.Name
+			}
+		}
+	}
+
+	updated, err := s.deps.QSOs.BulkUpdate(r.Context(), logbookID, req.QSOIDs, patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, qso.ErrInvalidInput), errors.Is(err, qso.ErrStationLocationNotFound):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			s.deps.Logger.ErrorContext(r.Context(), "failed to bulk update QSOs", "logbook_id", logbookID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update selected QSOs")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated": updated,
+	})
+}
+
+func (s *server) handleExportSelectedADIF(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionExportADIF); !ok {
+		return
+	}
+	if !s.requireQSOService(w) {
+		return
+	}
+
+	var req struct {
+		QSOIDs []string `json:"qso_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	var buf bytes.Buffer
+	exported, err := s.deps.QSOs.ExportSelectedADIF(r.Context(), logbookID, req.QSOIDs, &buf, s.deps.Version)
+	if err != nil {
+		if errors.Is(err, qso.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to export selected QSOs as ADIF", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to export selected QSOs")
+		return
+	}
+
+	filename := fmt.Sprintf("signalbook-selected-%d.adi", exported)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {

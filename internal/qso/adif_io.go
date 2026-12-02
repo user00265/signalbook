@@ -209,6 +209,65 @@ func (s *Service) ExportADIF(
 	}
 }
 
+// ExportSelectedADIF writes only the specified QSO IDs within logbookID to w as ADIF 3.1.8.
+func (s *Service) ExportSelectedADIF(
+	ctx context.Context,
+	logbookID string,
+	qsoIDs []string,
+	w io.Writer,
+	programVersion string,
+) (int, error) {
+	logbookID = strings.TrimSpace(logbookID)
+	if logbookID == "" {
+		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
+	}
+	cleanIDs := make([]string, 0, len(qsoIDs))
+	seen := make(map[string]struct{}, len(qsoIDs))
+	for _, raw := range qsoIDs {
+		idStr := strings.TrimSpace(raw)
+		if idStr == "" {
+			continue
+		}
+		if _, dup := seen[idStr]; dup {
+			continue
+		}
+		seen[idStr] = struct{}{}
+		cleanIDs = append(cleanIDs, idStr)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, fmt.Errorf("%w: at least one QSO ID is required", ErrInvalidInput)
+	}
+
+	writer := adif.NewWriter(w)
+	if err := writer.WriteHeader(adifProgramID, programVersion); err != nil {
+		return 0, fmt.Errorf("qso: export selected adif header: %w", err)
+	}
+
+	var rows []model.QSO
+	if err := s.db.WithContext(ctx).
+		Where("logbook_id = ? AND id IN ?", logbookID, cleanIDs).
+		Order("qso_start ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return 0, fmt.Errorf("qso: query selected QSOs for export: %w", err)
+	}
+
+	exported := 0
+	for i := range rows {
+		if err := ctx.Err(); err != nil {
+			return exported, err
+		}
+		fields, err := qsoToADIFFields(rows[i])
+		if err != nil {
+			return exported, fmt.Errorf("qso: marshal record %s: %w", rows[i].ID, err)
+		}
+		if err := writer.WriteRecord(fields); err != nil {
+			return exported, fmt.Errorf("qso: write adif record %s: %w", rows[i].ID, err)
+		}
+		exported++
+	}
+	return exported, nil
+}
+
 func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign string) (model.QSO, error) {
 	q := model.QSO{
 		LogbookID:         logbookID,

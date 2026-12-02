@@ -1,5 +1,5 @@
 <script>
-  import { BookOpen, FolderInput, ListFilter, Mail, Pencil, Plus, Trash2, Undo2, X } from '@lucide/svelte';
+  import { BookOpen, Download, FolderInput, ListFilter, Mail, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2, Undo2, X } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
@@ -159,6 +159,23 @@
     selectedIds = [];
     bulkConfirmDelete = false;
   });
+
+  // Bulk edit modal state
+  let bulkEditModalOpen = $state(false);
+  let bulkStationId = $state('');
+  let bulkReapplyStation = $state(true);
+  let bulkRadioValue = $state('');
+  let bulkAntennaValue = $state('');
+  let bulkPowerWatts = $state('');
+  let bulkPropMode = $state('');
+  let bulkContestId = $state('');
+  let bulkMyPotaRef = $state('');
+  let bulkMySotaRef = $state('');
+  let bulkMyWwffRef = $state('');
+  let bulkEditError = $state('');
+  let bulkEditSubmitting = $state(false);
+  let bulkQslActionValue = $state('');
+  let bulkCallbookProgress = $state('');
 
   // Delete confirmation state
   let pendingDeleteId = $state('');
@@ -684,35 +701,185 @@
     clearSelection();
   }
 
-  async function runBulkQslUpdate(kind) {
+  function currentBulkReloadParams() {
+    return {
+      search: searchQuery.trim(),
+      band: bandFilter,
+      mode: modeFilter,
+      qsl_confirmed: qslFilter === 'confirmed' ? 'true' : '',
+      station_location_id: activeLocation?.id || ''
+    };
+  }
+
+  function openBulkEditModal() {
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
+    bulkStationId = '';
+    bulkReapplyStation = true;
+    bulkRadioValue = '';
+    bulkAntennaValue = '';
+    bulkPowerWatts = '';
+    bulkPropMode = '';
+    bulkContestId = '';
+    bulkMyPotaRef = '';
+    bulkMySotaRef = '';
+    bulkMyWwffRef = '';
+    bulkEditError = '';
+    bulkEditModalOpen = true;
+  }
+
+  function closeBulkEditModal() {
+    if (bulkEditSubmitting) return;
+    bulkEditModalOpen = false;
+    bulkEditError = '';
+  }
+
+  async function handleBulkEditSubmit(event) {
+    event?.preventDefault();
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkEditSubmitting) return;
+
+    const payload = {
+      qso_ids: selectedVisibleQsos.map((q) => q.id)
+    };
+    let hasChanges = false;
+
+    if (bulkStationId) {
+      payload.station_location_id = bulkStationId;
+      payload.reapply_station_snapshot = bulkReapplyStation;
+      hasChanges = true;
+    }
+    if (bulkRadioValue === '__clear__') {
+      payload.radio_id = '';
+      hasChanges = true;
+    } else if (bulkRadioValue) {
+      payload.radio_id = bulkRadioValue;
+      hasChanges = true;
+    }
+    if (bulkAntennaValue === '__clear__') {
+      payload.antenna_id = '';
+      hasChanges = true;
+    } else if (bulkAntennaValue) {
+      payload.antenna_id = bulkAntennaValue;
+      hasChanges = true;
+    }
+    if (bulkPowerWatts.trim() !== '') {
+      const pwr = Number(bulkPowerWatts);
+      if (Number.isNaN(pwr) || pwr < 0) {
+        bulkEditError = 'TX power must be zero or a positive number.';
+        return;
+      }
+      payload.power_watts = pwr;
+      hasChanges = true;
+    }
+    if (bulkPropMode.trim() !== '') {
+      payload.prop_mode = bulkPropMode.trim().toUpperCase();
+      hasChanges = true;
+    }
+    if (bulkContestId.trim() !== '') {
+      payload.contest_id = bulkContestId.trim();
+      hasChanges = true;
+    }
+    if (bulkMyPotaRef.trim() !== '') {
+      payload.my_pota_ref = bulkMyPotaRef.trim().toUpperCase();
+      hasChanges = true;
+    }
+    if (bulkMySotaRef.trim() !== '') {
+      payload.my_sota_ref = bulkMySotaRef.trim().toUpperCase();
+      hasChanges = true;
+    }
+    if (bulkMyWwffRef.trim() !== '') {
+      payload.my_wwff_ref = bulkMyWwffRef.trim().toUpperCase();
+      hasChanges = true;
+    }
+
+    if (!hasChanges) {
+      bulkEditError = 'Choose at least one field to update.';
+      return;
+    }
+
+    bulkEditSubmitting = true;
+    bulkEditError = '';
+    actionNotice = '';
+    actionError = '';
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/bulk`, payload);
+      const count = Number(res?.updated ?? selectedVisibleQsos.length);
+      bulkEditModalOpen = false;
+      clearSelection();
+      actionNotice = `Updated ${count} ${count === 1 ? 'contact' : 'contacts'}.`;
+      await loadQsos(activeLogbook.id, currentBulkReloadParams(), { append: false });
+    } catch (err) {
+      bulkEditError = err instanceof Error ? err.message : 'Unable to update selected contacts.';
+    } finally {
+      bulkEditSubmitting = false;
+    }
+  }
+
+  async function runBulkCallbookUpdate() {
     if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
     bulkBusy = true;
     bulkConfirmDelete = false;
     actionNotice = '';
     actionError = '';
 
-    const todayIso = `${todayUtcDate()}T00:00:00Z`;
+    const uniqueCalls = [...new Set(
+      selectedVisibleQsos
+        .map((q) => String(q.call || '').trim().toUpperCase())
+        .filter(Boolean)
+    )];
+
+    const lookupCache = new Map();
+    for (let i = 0; i < uniqueCalls.length; i += 1) {
+      const call = uniqueCalls[i];
+      bulkCallbookProgress = `Looking up ${i + 1}/${uniqueCalls.length} (${call})...`;
+      try {
+        const res = await api.get(`/callbook/${encodeURIComponent(call)}`);
+        if (res && typeof res === 'object') {
+          lookupCache.set(call, res);
+        }
+      } catch {
+        // Skip failed or missing callbook entries and continue with remaining calls.
+      }
+    }
+
     let updatedCount = 0;
+    let skippedCount = 0;
     let failedCount = 0;
     const updatedMap = new Map();
 
     for (const qso of selectedVisibleQsos) {
-      const patch =
-        kind === 'paper_rcvd'
-          ? {
-              qsl_rcvd: 'Y',
-              qsl_rcvd_date: qso.qsl_rcvd_date || todayIso
-            }
-          : {
-              lotw_qsl_sent: 'Q'
-            };
-      const payload = { ...qso, ...patch };
+      const call = String(qso.call || '').trim().toUpperCase();
+      const info = lookupCache.get(call);
+      if (!info) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const patch = {};
+      if (!String(qso.name || '').trim() && info.name) patch.name = String(info.name).trim();
+      if (!String(qso.qth || '').trim() && info.qth) patch.qth = String(info.qth).trim();
+      if (!String(qso.gridsquare || '').trim() && info.gridsquare) {
+        patch.gridsquare = String(info.gridsquare).trim().toUpperCase();
+      }
+      if (!String(qso.state || '').trim() && info.state) {
+        patch.state = String(info.state).trim().toUpperCase();
+      }
+      if (!String(qso.county || '').trim() && info.county) patch.county = String(info.county).trim();
+      if (!Number(qso.cq_zone) && Number(info.cq_zone) > 0) patch.cq_zone = Number(info.cq_zone);
+      if (!Number(qso.itu_zone) && Number(info.itu_zone) > 0) patch.itu_zone = Number(info.itu_zone);
+      if (!String(qso.country || '').trim() && info.country) patch.country = String(info.country).trim();
+      if (!Number(qso.dxcc) && Number(info.dxcc) > 0) patch.dxcc = Number(info.dxcc);
+
+      if (Object.keys(patch).length === 0) {
+        skippedCount += 1;
+        continue;
+      }
+
       try {
         const res = await api.put(
           `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(qso.id)}`,
-          payload
+          { ...qso, ...patch }
         );
-        updatedMap.set(qso.id, res?.qso ? { ...qso, ...res.qso } : payload);
+        updatedMap.set(qso.id, res?.qso ? { ...qso, ...res.qso } : { ...qso, ...patch });
         updatedCount += 1;
       } catch {
         failedCount += 1;
@@ -723,18 +890,85 @@
       qsos = qsos.map((item) => updatedMap.get(item.id) || item);
     }
 
-    const label =
-      kind === 'paper_rcvd'
-        ? 'Marked Paper QSL received'
-        : 'Marked LoTW queued';
-
-    if (failedCount === 0) {
-      actionNotice = `${label} for ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'}.`;
-      clearSelection();
-    } else {
-      actionError = `${label} for ${updatedCount} contacts; ${failedCount} failed. Try again.`;
-    }
+    bulkCallbookProgress = '';
     bulkBusy = false;
+    if (failedCount > 0) {
+      actionError = `Updated ${updatedCount} contacts from callbook; ${failedCount} failed, ${skippedCount} unchanged.`;
+    } else if (updatedCount === 0) {
+      actionNotice = `No empty fields to fill across ${selectedVisibleQsos.length} selected ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}.`;
+    } else {
+      actionNotice = `Updated ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'} from callbook (${skippedCount} already complete or not found).`;
+      clearSelection();
+    }
+  }
+
+  const BULK_QSL_LABELS = {
+    paper_sent: 'Marked Paper QSL sent',
+    paper_rcvd: 'Marked Paper QSL received',
+    lotw_queued: 'Marked LoTW queued',
+    lotw_sent: 'Marked LoTW sent',
+    qrz_queued: 'Marked QRZ queued',
+    eqsl_queued: 'Marked eQSL queued',
+    clublog_queued: 'Marked ClubLog queued'
+  };
+
+  async function runBulkQslUpdate(kind) {
+    bulkQslActionValue = '';
+    if (!kind || !activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
+    bulkBusy = true;
+    bulkConfirmDelete = false;
+    actionNotice = '';
+    actionError = '';
+
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/bulk`, {
+        qso_ids: selectedVisibleQsos.map((q) => q.id),
+        qsl_action: kind
+      });
+      const count = Number(res?.updated ?? selectedVisibleQsos.length);
+      const label = BULK_QSL_LABELS[kind] || 'Updated QSL status';
+      actionNotice = `${label} for ${count} ${count === 1 ? 'contact' : 'contacts'}.`;
+      clearSelection();
+      await loadQsos(activeLogbook.id, currentBulkReloadParams(), { append: false });
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Unable to update QSL status for selected contacts.';
+    } finally {
+      bulkBusy = false;
+    }
+  }
+
+  async function runBulkExportAdif() {
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
+    bulkBusy = true;
+    actionNotice = '';
+    actionError = '';
+    try {
+      const resp = await fetch(`/api/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/export-adif`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ qso_ids: selectedVisibleQsos.map((q) => q.id) })
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(text || `Export failed (HTTP ${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeCall = String(activeLogbook.callsign || 'logbook').replace(/[^A-Za-z0-9_-]+/g, '_');
+      a.download = `${safeCall}-selected-${selectedVisibleQsos.length}.adi`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      actionNotice = `Exported ${selectedVisibleQsos.length} selected ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'} as ADIF.`;
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Unable to export selected contacts.';
+    } finally {
+      bulkBusy = false;
+    }
   }
 
   async function runBulkDelete() {
@@ -1668,25 +1902,47 @@
           type="button"
           class="btn btn-sm"
           disabled={bulkBusy}
-          onclick={() => runBulkQslUpdate('paper_rcvd')}
+          onclick={openBulkEditModal}
         >
-          Mark Paper QSL Rcvd
+          <SlidersHorizontal class="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Bulk edit</span>
         </button>
+
         <button
           type="button"
           class="btn btn-sm"
           disabled={bulkBusy}
-          onclick={() => runBulkQslUpdate('lotw_queued')}
+          onclick={runBulkCallbookUpdate}
         >
-          Mark LoTW Queued
+          <RefreshCw class="w-3.5 h-3.5 {bulkCallbookProgress ? 'animate-spin' : ''}" aria-hidden="true" />
+          <span>{bulkCallbookProgress || 'Update from Callbook'}</span>
         </button>
+
+        <select
+          class="select !w-auto !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-xs"
+          aria-label="Bulk set QSL status"
+          disabled={bulkBusy}
+          bind:value={bulkQslActionValue}
+          onchange={(e) => runBulkQslUpdate(e.currentTarget.value)}
+        >
+          <option value="">QSL status...</option>
+          <option value="paper_sent">Mark Paper QSL Sent</option>
+          <option value="paper_rcvd">Mark Paper QSL Rcvd</option>
+          <option value="lotw_queued">Mark LoTW Queued</option>
+          <option value="lotw_sent">Mark LoTW Sent</option>
+          <option value="qrz_queued">Mark QRZ Queued</option>
+          <option value="eqsl_queued">Mark eQSL Queued</option>
+          <option value="clublog_queued">Mark ClubLog Queued</option>
+        </select>
+
         <button
           type="button"
           class="btn btn-sm"
           disabled={bulkBusy}
-          onclick={quickFilterSelectedCallsign}
+          onclick={runBulkExportAdif}
         >
-          Quickfilter by callsign
+          <Download class="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Export ADIF</span>
         </button>
 
         <button
@@ -1969,6 +2225,153 @@
     </section>
   {/if}
 </div>
+
+{#if bulkEditModalOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closeBulkEditModal();
+    }}
+  >
+    <div
+      class="card w-full max-w-xl max-h-[90vh] overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="bulk-edit-modal-title"
+    >
+      <div class="card-header">
+        <div>
+          <h2 id="bulk-edit-modal-title" class="card-title">
+            Bulk edit {selectedVisibleQsos.length} {selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}
+          </h2>
+          <p class="card-subtitle">
+            Only fields you set below will be changed; leave anything blank to keep its current value.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-icon-sm"
+          aria-label="Close bulk edit modal"
+          disabled={bulkEditSubmitting}
+          onclick={closeBulkEditModal}
+        >
+          <X class="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <form class="card-body flex flex-col gap-4" onsubmit={handleBulkEditSubmit} novalidate>
+        {#if bulkEditError}
+          <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+            {bulkEditError}
+          </div>
+        {/if}
+
+        <div class="field">
+          <label for="bulk-station-location">Station location</label>
+          <select id="bulk-station-location" class="select" bind:value={bulkStationId}>
+            <option value="">Keep unchanged</option>
+            {#each Array.isArray(activeLogbook?.locations) ? activeLogbook.locations : [] as loc (loc.id)}
+              <option value={String(loc.id)}>
+                {loc.name} ({loc.station_callsign}{loc.gridsquare ? ` · ${loc.gridsquare}` : ''})
+              </option>
+            {/each}
+          </select>
+          {#if bulkStationId}
+            <label class="inline-flex items-center gap-2 text-xs text-ink mt-1.5 cursor-pointer">
+              <input type="checkbox" class="accent-[var(--accent)]" bind:checked={bulkReapplyStation} />
+              <span>Also reapply this station location's MY_* snapshot fields</span>
+            </label>
+          {/if}
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="field">
+            <label for="bulk-radio">Radio (MY_RIG)</label>
+            <select id="bulk-radio" class="select" bind:value={bulkRadioValue}>
+              <option value="">Keep unchanged</option>
+              <option value="__clear__">Clear radio</option>
+              {#each radios as r (r.id)}
+                <option value={String(r.id)}>{r.name}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="field">
+            <label for="bulk-antenna">Antenna (MY_ANTENNA)</label>
+            <select id="bulk-antenna" class="select" bind:value={bulkAntennaValue}>
+              <option value="">Keep unchanged</option>
+              <option value="__clear__">Clear antenna</option>
+              {#each antennas as a (a.id)}
+                <option value={String(a.id)}>{a.name}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="field">
+            <label for="bulk-tx-pwr">TX power (W)</label>
+            <input
+              id="bulk-tx-pwr"
+              type="text"
+              inputmode="decimal"
+              class="input mono"
+              bind:value={bulkPowerWatts}
+              placeholder="Leave blank"
+            />
+          </div>
+          <div class="field">
+            <label for="bulk-prop-mode">Propagation mode</label>
+            <input
+              id="bulk-prop-mode"
+              type="text"
+              class="input mono"
+              bind:value={bulkPropMode}
+              placeholder="e.g. SAT, F2"
+            />
+          </div>
+          <div class="field">
+            <label for="bulk-contest-id">Contest ID</label>
+            <input
+              id="bulk-contest-id"
+              type="text"
+              class="input mono"
+              bind:value={bulkContestId}
+              placeholder="e.g. ARRL-FD"
+            />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="field">
+            <label for="bulk-my-pota">My POTA ref</label>
+            <AwardRefInput id="bulk-my-pota" program="pota" bind:value={bulkMyPotaRef} placeholder="US-1234" />
+          </div>
+          <div class="field">
+            <label for="bulk-my-sota">My SOTA ref</label>
+            <AwardRefInput id="bulk-my-sota" program="sota" bind:value={bulkMySotaRef} placeholder="W0C/FR-001" />
+          </div>
+          <div class="field">
+            <label for="bulk-my-wwff">My WWFF ref</label>
+            <AwardRefInput id="bulk-my-wwff" program="wwff" bind:value={bulkMyWwffRef} placeholder="KFF-1234" />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-border-muted">
+          <button type="button" class="btn" disabled={bulkEditSubmitting} onclick={closeBulkEditModal}>
+            Cancel
+          </button>
+          <button type="submit" class="btn btn-primary" disabled={bulkEditSubmitting}>
+            {bulkEditSubmitting
+              ? 'Applying...'
+              : `Apply to ${selectedVisibleQsos.length} ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}`}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
 
 {#if moveModalOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events -->

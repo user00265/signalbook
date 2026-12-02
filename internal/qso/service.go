@@ -411,6 +411,140 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 	return res, nil
 }
 
+// BulkPatch carries optional fields to apply across multiple selected QSOs.
+// Nil pointer fields are left untouched; empty string pointers clear the field.
+type BulkPatch struct {
+	StationLocationID      string
+	ReapplyStationSnapshot bool
+	SetRadio               bool
+	RadioID                *string
+	MyRig                  string
+	SetAntenna             bool
+	AntennaID              *string
+	MyAntenna              string
+	PowerWatts             *float64
+	PropMode               *string
+	ContestID              *string
+	MyPOTARef              *string
+	MySOTARef              *string
+	MyWWFFRef              *string
+	QSLAction              string
+}
+
+// BulkUpdate applies patch to all QSOs in logbookID whose IDs are in qsoIDs.
+func (s *Service) BulkUpdate(ctx context.Context, logbookID string, qsoIDs []string, patch BulkPatch) (int64, error) {
+	logbookID = strings.TrimSpace(logbookID)
+	if logbookID == "" {
+		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
+	}
+
+	cleanIDs := make([]string, 0, len(qsoIDs))
+	seen := make(map[string]struct{}, len(qsoIDs))
+	for _, raw := range qsoIDs {
+		idStr := strings.TrimSpace(raw)
+		if idStr == "" {
+			continue
+		}
+		if _, dup := seen[idStr]; dup {
+			continue
+		}
+		seen[idStr] = struct{}{}
+		cleanIDs = append(cleanIDs, idStr)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, fmt.Errorf("%w: at least one QSO ID is required", ErrInvalidInput)
+	}
+
+	now := time.Now().UTC()
+	updates := map[string]any{}
+
+	if locID := strings.TrimSpace(patch.StationLocationID); locID != "" {
+		loc, err := s.loadStationLocation(ctx, logbookID, locID)
+		if err != nil {
+			return 0, err
+		}
+		updates["station_location_id"] = loc.ID
+		if patch.ReapplyStationSnapshot {
+			updates["station_callsign"] = radio.ParseCallsign(loc.StationCallsign).Normalized
+			updates["my_gridsquare"] = strings.ToUpper(strings.TrimSpace(loc.Gridsquare))
+			updates["my_dxcc"] = loc.DXCC
+			updates["my_state"] = strings.ToUpper(strings.TrimSpace(loc.State))
+			updates["my_county"] = strings.TrimSpace(loc.County)
+			updates["my_iota"] = strings.ToUpper(strings.TrimSpace(loc.IOTA))
+			updates["my_sota_ref"] = strings.ToUpper(strings.TrimSpace(loc.SOTARef))
+			updates["my_pota_ref"] = strings.ToUpper(strings.TrimSpace(loc.POTARef))
+			updates["my_wwff_ref"] = strings.ToUpper(strings.TrimSpace(loc.WWFFRef))
+		}
+	}
+
+	if patch.SetRadio {
+		updates["radio_id"] = patch.RadioID
+		updates["my_rig"] = strings.TrimSpace(patch.MyRig)
+	}
+	if patch.SetAntenna {
+		updates["antenna_id"] = patch.AntennaID
+		updates["my_antenna"] = strings.TrimSpace(patch.MyAntenna)
+	}
+	if patch.PowerWatts != nil {
+		if *patch.PowerWatts < 0 {
+			return 0, fmt.Errorf("%w: tx_pwr cannot be negative", ErrInvalidInput)
+		}
+		updates["tx_pwr"] = *patch.PowerWatts
+	}
+	if patch.PropMode != nil {
+		updates["prop_mode"] = strings.ToUpper(strings.TrimSpace(*patch.PropMode))
+	}
+	if patch.ContestID != nil {
+		updates["contest_id"] = strings.TrimSpace(*patch.ContestID)
+	}
+	if patch.MyPOTARef != nil {
+		updates["my_pota_ref"] = strings.ToUpper(strings.TrimSpace(*patch.MyPOTARef))
+	}
+	if patch.MySOTARef != nil {
+		updates["my_sota_ref"] = strings.ToUpper(strings.TrimSpace(*patch.MySOTARef))
+	}
+	if patch.MyWWFFRef != nil {
+		updates["my_wwff_ref"] = strings.ToUpper(strings.TrimSpace(*patch.MyWWFFRef))
+	}
+
+	switch strings.ToLower(strings.TrimSpace(patch.QSLAction)) {
+	case "":
+	case "paper_sent":
+		updates["qsl_sent"] = radio.QSLSentYes
+		updates["qsl_sent_date"] = &now
+	case "paper_rcvd":
+		updates["qsl_rcvd"] = radio.QSLRcvdYes
+		updates["qsl_rcvd_date"] = &now
+	case "lotw_queued":
+		updates["lotw_qsl_sent"] = radio.QSLSentQueued
+	case "lotw_sent":
+		updates["lotw_qsl_sent"] = radio.QSLSentYes
+		updates["lotw_qsl_sent_date"] = &now
+	case "qrz_queued":
+		updates["qrz_upload_status"] = radio.QSLSentQueued
+	case "eqsl_queued":
+		updates["eqsl_qsl_sent"] = radio.QSLSentQueued
+	case "clublog_queued":
+		updates["clublog_upload_status"] = radio.QSLSentQueued
+	default:
+		return 0, fmt.Errorf("%w: unsupported qsl_action %q", ErrInvalidInput, patch.QSLAction)
+	}
+
+	if len(updates) == 0 {
+		return 0, fmt.Errorf("%w: no fields specified for bulk update", ErrInvalidInput)
+	}
+	updates["updated_at"] = now
+
+	res := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("logbook_id = ? AND id IN ?", logbookID, cleanIDs).
+		Updates(updates)
+	if res.Error != nil {
+		return 0, fmt.Errorf("qso: bulk update: %w", res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
 // ReapplyStationLocation bulk-updates the MY_* snapshot columns on every QSO in
 // logbookID that references locationID.
 func (s *Service) ReapplyStationLocation(ctx context.Context, logbookID, locationID string) (int64, error) {
