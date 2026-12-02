@@ -17,15 +17,23 @@ import (
 
 // Task type identifiers for background external logbook sync and eQSL image jobs.
 const (
-	TaskSyncUpload     = "sync.upload"
-	TaskSyncDownload   = "sync.download"
-	TaskEQSLFetchImage = "eqsl.fetch_image"
+	TaskSyncUpload      = "sync.upload"
+	TaskSyncDownload    = "sync.download"
+	TaskSyncRealtimeQSO = "sync.realtime_qso"
+	TaskEQSLFetchImage  = "eqsl.fetch_image"
 )
 
 // SyncPayload carries the parameters for a background external logbook sync job.
 type SyncPayload struct {
+	LogbookID     string `json:"logbook_id"`
+	Provider      string `json:"provider"`
+	FullReconcile bool   `json:"full_reconcile,omitempty"`
+}
+
+// RealtimeQSOPayload carries the parameters for a single-QSO realtime upload job.
+type RealtimeQSOPayload struct {
 	LogbookID string `json:"logbook_id"`
-	Provider  string `json:"provider"`
+	QSOID     string `json:"qso_id"`
 }
 
 // EQSLImagePayload carries the parameters for a background eQSL card image fetch job.
@@ -93,7 +101,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 		}
 
 		start := time.Now()
-		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider)
+		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider, payload.FullReconcile)
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
 			return fmt.Errorf("worker: sync download for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
@@ -105,8 +113,36 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 			"job_id", job.ID,
 			"logbook_id", payload.LogbookID,
 			"provider", report.Provider,
+			"full_reconcile", payload.FullReconcile,
 			"confirmed", report.Confirmed,
+			"reconciled", report.Reconciled,
 			"skipped", report.Skipped,
+			"errors", report.Errors,
+			"duration", time.Since(start),
+		)
+		return nil
+	})
+
+	rt.Register(TaskSyncRealtimeQSO, func(ctx context.Context, job queue.Job) error {
+		var payload RealtimeQSOPayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return fmt.Errorf("worker: decode realtime QSO sync payload: %w", err)
+		}
+
+		start := time.Now()
+		report, err := svc.PushRealtimeQSO(ctx, payload.LogbookID, payload.QSOID)
+		if err != nil {
+			return fmt.Errorf("worker: realtime QSO sync for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err)
+		}
+
+		logger.InfoContext(
+			ctx,
+			"realtime QSO sync completed",
+			"job_id", job.ID,
+			"logbook_id", payload.LogbookID,
+			"qso_id", payload.QSOID,
+			"pushed", report.Pushed,
+			"disabled", report.Disabled,
 			"errors", report.Errors,
 			"duration", time.Since(start),
 		)

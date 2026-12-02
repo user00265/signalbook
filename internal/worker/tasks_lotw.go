@@ -26,7 +26,8 @@ type LoTWUploadPayload struct {
 
 // LoTWDownloadPayload carries the parameters for a background LoTW confirmation download job.
 type LoTWDownloadPayload struct {
-	LogbookID string `json:"logbook_id"`
+	LogbookID     string `json:"logbook_id"`
+	FullReconcile bool   `json:"full_reconcile,omitempty"`
 }
 
 // RegisterLoTWTasks registers the LoTW upload and confirmation download job handlers on rt.
@@ -72,7 +73,7 @@ func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
 		}
 
 		start := time.Now()
-		report, err := svc.DownloadConfirmations(ctx, payload.LogbookID)
+		report, err := svc.DownloadConfirmations(ctx, payload.LogbookID, payload.FullReconcile)
 		if err != nil {
 			return fmt.Errorf("worker: lotw download for logbook %s: %w", payload.LogbookID, err)
 		}
@@ -82,8 +83,10 @@ func RegisterLoTWTasks(rt *Runtime, svc *lotw.Service, logger *slog.Logger) {
 			"lotw download completed",
 			"job_id", job.ID,
 			"logbook_id", payload.LogbookID,
+			"full_reconcile", payload.FullReconcile,
 			"total", report.Total,
 			"confirmed", report.Confirmed,
+			"reconciled", report.Reconciled,
 			"unmatched", report.Unmatched,
 			"duration", time.Since(start),
 		)

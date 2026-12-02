@@ -415,6 +415,7 @@
 
   const LOCATION_CRED_PROVIDERS = [
     { value: 'qrz_logbook', label: 'QRZ.com Logbook', userLabel: 'Callsign (optional)', secretLabel: 'Logbook API key', supportsEndpoint: false },
+    { value: 'clublog', label: 'ClubLog (Realtime)', userLabel: 'Note (uses linked ClubLog account)', secretLabel: 'Leave blank (uses linked account)', supportsEndpoint: false },
     { value: 'hrdlog', label: 'HRDlog', userLabel: 'Callsign', secretLabel: 'Upload code', supportsEndpoint: false },
     { value: 'eqsl_qth', label: 'eQSL.cc QTH', userLabel: 'QTH nickname', secretLabel: 'Password override (optional)', supportsEndpoint: false },
     { value: 'webadif', label: 'WebADIF / QO-100', userLabel: 'Station ID (optional)', secretLabel: 'API key', supportsEndpoint: true },
@@ -493,6 +494,7 @@
   let logbookSyncLoading = $state(false);
   let logbookSyncDrafts = $state({});
   let savingLogbookSyncProvider = $state('');
+  let reconcilingSyncProvider = $state('');
 
   let reusableSyncAccounts = $derived(
     providerAccounts.filter((acct) => {
@@ -2066,7 +2068,7 @@
 
     const provider = locCredProvider.trim().toLowerCase();
     const existing = locationCreds.find((c) => c.provider === provider);
-    if (!locCredUsername.trim() && !locCredSecret && !existing) {
+    if (provider !== 'clublog' && !locCredUsername.trim() && !locCredSecret && !existing) {
       sectionError = 'Enter a username/QTH nickname or credential secret.';
       return;
     }
@@ -2245,6 +2247,28 @@
           : `Could not save ${providerLabel(provider)} sync settings. Try again.`;
     } finally {
       savingLogbookSyncProvider = '';
+    }
+  }
+
+  async function handleReconcileLogbookSync(provider) {
+    clearFeedback();
+    const lb = selectedMembersLogbook;
+    if (!lb?.id) return;
+    reconcilingSyncProvider = provider;
+    try {
+      const path =
+        provider === 'lotw'
+          ? `/logbooks/${encodeURIComponent(lb.id)}/lotw/download`
+          : `/logbooks/${encodeURIComponent(lb.id)}/sync/${encodeURIComponent(provider)}/download`;
+      await api.post(path, { full_reconcile: true });
+      sectionMessage = `Queued one-time ${providerLabel(provider)} QSL reconciliation for "${lb.name}" (bounded to your earliest QSO date).`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : `Could not queue ${providerLabel(provider)} reconciliation.`;
+    } finally {
+      reconcilingSyncProvider = '';
     }
   }
 
@@ -4132,15 +4156,29 @@
                           {formatIsoDate(sched?.last_run_at || link?.last_sync_at)}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            class="btn btn-sm btn-primary"
-                            disabled={savingLogbookSyncProvider === spec.value}
-                            onclick={() => handleSaveLogbookSyncRow(spec.value)}
-                          >
-                            <Save class="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{savingLogbookSyncProvider === spec.value ? 'Saving...' : 'Save'}</span>
-                          </button>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              disabled={savingLogbookSyncProvider === spec.value}
+                              onclick={() => handleSaveLogbookSyncRow(spec.value)}
+                            >
+                              <Save class="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{savingLogbookSyncProvider === spec.value ? 'Saving...' : 'Save'}</span>
+                            </button>
+                            {#if spec.value === 'lotw' || spec.value === 'qrz'}
+                              <button
+                                type="button"
+                                class="btn btn-sm"
+                                title="One-time bounded sync from your earliest QSO date to mark already-uploaded QSOs as sent"
+                                disabled={reconcilingSyncProvider === spec.value}
+                                onclick={() => handleReconcileLogbookSync(spec.value)}
+                              >
+                                <RefreshCw class="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{reconcilingSyncProvider === spec.value ? 'Queuing...' : 'Reconcile'}</span>
+                              </button>
+                            {/if}
+                          </div>
                         </td>
                       </tr>
                     {/each}

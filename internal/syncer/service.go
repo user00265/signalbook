@@ -169,9 +169,14 @@ func (s *Service) Upload(ctx context.Context, logbookID, provider string) (SyncR
 }
 
 // Download fetches QSL confirmations from the specified external provider for logbookID.
-func (s *Service) Download(ctx context.Context, logbookID, provider string) (SyncReport, error) {
-	logbookID = strings.TrimSpace(logbookID)
+// Download pulls QSL records from provider for logbookID and reconciles matching
+// local QSOs without inserting new QSOs or overwriting user-entered fields.
+// Routine runs (fullReconcile=false) pull confirmations only; fullReconcile=true
+// pulls all remote QSOs bounded by the logbook's earliest QSO date to mark
+// already-uploaded QSOs as sent.
+func (s *Service) Download(ctx context.Context, logbookID, provider string, fullReconcile bool) (SyncReport, error) {
 	p := strings.ToLower(strings.TrimSpace(provider))
+	logbookID = strings.TrimSpace(logbookID)
 	if logbookID == "" {
 		return SyncReport{Provider: p, Direction: "download"}, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
 	}
@@ -181,7 +186,7 @@ func (s *Service) Download(ctx context.Context, logbookID, provider string) (Syn
 
 	switch p {
 	case ProviderQRZ:
-		return s.downloadQRZ(ctx, logbookID)
+		return s.downloadQRZ(ctx, logbookID, fullReconcile)
 	case ProviderEQSL:
 		return s.downloadEQSL(ctx, logbookID)
 	case ProviderClubLog, ProviderHRDLog, ProviderHamQTH, ProviderDxQSO,

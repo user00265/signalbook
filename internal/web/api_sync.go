@@ -489,9 +489,17 @@ func (s *server) handleSyncDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var req struct {
+		FullReconcile bool `json:"full_reconcile"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
 	payloadBytes, err := json.Marshal(worker.SyncPayload{
-		LogbookID: logbookID,
-		Provider:  provider,
+		LogbookID:     logbookID,
+		Provider:      provider,
+		FullReconcile: req.FullReconcile,
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to encode sync download payload", "logbook_id", logbookID, "provider", provider, "error", err)

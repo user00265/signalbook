@@ -1044,8 +1044,16 @@ func (s *server) handleLoTWDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var req struct {
+		FullReconcile bool `json:"full_reconcile"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
 	payloadBytes, err := json.Marshal(worker.LoTWDownloadPayload{
-		LogbookID: logbookID,
+		LogbookID:     logbookID,
+		FullReconcile: req.FullReconcile,
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to encode LoTW download payload", "logbook_id", logbookID, "error", err)

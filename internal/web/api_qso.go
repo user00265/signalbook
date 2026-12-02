@@ -247,11 +247,44 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	if action == qso.ActionAdded {
 		status = http.StatusCreated
+		s.enqueueRealtimeQSOIfEnabled(r.Context(), logbookID, saved)
 	}
 	writeJSON(w, status, map[string]any{
 		"qso":    saved,
 		"action": action,
 	})
+}
+
+// enqueueRealtimeQSOIfEnabled schedules a background per-QSO realtime push when the
+// QSO's station location has at least one realtime-enabled credential. Bulk imports
+// (ADIF, SimpleFLE, CLI) do not call this and use scheduled batch uploaders instead.
+func (s *server) enqueueRealtimeQSOIfEnabled(ctx context.Context, logbookID string, saved model.QSO) {
+	if s.deps.Queue == nil || s.deps.DB == nil || strings.TrimSpace(saved.StationLocationID) == "" {
+		return
+	}
+	var count int64
+	if err := s.deps.DB.WithContext(ctx).
+		Model(&model.StationLocationCredential{}).
+		Where("station_location_id = ? AND realtime_enabled = ?", saved.StationLocationID, true).
+		Count(&count).Error; err != nil || count == 0 {
+		return
+	}
+	payload, err := json.Marshal(worker.RealtimeQSOPayload{
+		LogbookID: logbookID,
+		QSOID:     saved.ID,
+	})
+	if err != nil {
+		return
+	}
+	if _, err := s.deps.Queue.Enqueue(ctx, worker.TaskSyncRealtimeQSO, payload, queue.EnqueueOptions{
+		MaxAttempts: 3,
+	}); err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to enqueue realtime QSO sync job",
+			"logbook_id", logbookID,
+			"qso_id", saved.ID,
+			"error", err,
+		)
+	}
 }
 
 func (s *server) handleGetQSO(w http.ResponseWriter, r *http.Request) {

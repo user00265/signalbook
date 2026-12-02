@@ -286,11 +286,16 @@ func (s *Service) signAndUploadGroup(
 	}
 }
 
-// DownloadConfirmations fetches QSL confirmations from LoTW for logbookID's linked
-// provider account, parses the ADIF report stream, matches QSOs within +/-15 minutes
-// on (call, band, main_mode, station_callsign), and updates lotw_qsl_rcvd without
-// overwriting user-entered fields.
-func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (DownloadReport, error) {
+// DownloadConfirmations fetches QSL records from LoTW for logbookID's linked
+// provider account, matches existing local QSOs within +/-15 minutes on
+// (call, band, main_mode, station_callsign), and updates lotw_qsl_sent/rcvd
+// without creating new QSOs or overwriting user-entered fields.
+//
+// Routine runs (fullReconcile=false) query qso_qsl=yes bounded by link.LastSyncAt
+// (or the earliest QSO in the logbook when never synced). Explicit one-time
+// reconciliation (fullReconcile=true) queries qso_qsl=no bounded by the earliest
+// QSO date in the logbook and logbook callsign so already-uploaded QSOs are marked sent.
+func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, fullReconcile bool) (DownloadReport, error) {
 	start := time.Now()
 	logbookID = strings.TrimSpace(logbookID)
 	if logbookID == "" {
@@ -322,20 +327,38 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (
 		return DownloadReport{}, fmt.Errorf("%w: missing LoTW login credentials", ErrNoProviderAccount)
 	}
 
-	// On the initial sync (no prior LastSyncAt), fetch all QSOs LoTW holds (qso_qsl=no)
-	// so already-uploaded QSOs are reconciled as lotw_qsl_sent=Y before any upload runs.
-	// Subsequent incremental syncs fetch only new confirmations since LastSyncAt.
-	isInitialSync := link.LastSyncAt == nil || link.LastSyncAt.IsZero()
-	qslOnly := !isInitialSync
+	var lb model.Logbook
+	_ = s.db.WithContext(ctx).Select("callsign").Where("id = ?", logbookID).First(&lb).Error
+
+	var earliestQSO struct {
+		MinStart *time.Time
+	}
+	_ = s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Select("MIN(qso_start) AS min_start").
+		Where("logbook_id = ?", logbookID).
+		Scan(&earliestQSO).Error
+
+	qslOnly := !fullReconcile
 	query := service.ReportQuery{
 		Login:     strings.TrimSpace(acct.Username),
 		Password:  acct.Secret,
 		QSLOnly:   &qslOnly,
+		OwnCall:   strings.ToUpper(strings.TrimSpace(lb.Callsign)),
 		QSLDetail: true,
 		MyDetail:  true,
 	}
-	if !isInitialSync {
-		query.QSLSince = link.LastSyncAt.UTC()
+	if fullReconcile {
+		if earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero() {
+			query.StartDate = earliestQSO.MinStart.UTC().Add(-24 * time.Hour)
+		}
+	} else {
+		switch {
+		case link.LastSyncAt != nil && !link.LastSyncAt.IsZero():
+			query.QSLSince = link.LastSyncAt.UTC()
+		case earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero():
+			query.QSLSince = earliestQSO.MinStart.UTC().Add(-24 * time.Hour)
+		}
 	}
 
 	rc, err := s.client.Confirmations(ctx, query)

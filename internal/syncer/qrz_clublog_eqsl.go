@@ -135,7 +135,7 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 	return report, nil
 }
 
-func (s *Service) downloadQRZ(ctx context.Context, logbookID string) (SyncReport, error) {
+func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconcile bool) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderQRZ, Direction: "download"}
 
 	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredQRZ)
@@ -147,18 +147,41 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string) (SyncReport
 	}
 
 	now := time.Now().UTC()
+	var earliestQSO struct {
+		MinStart *time.Time
+	}
+	_ = s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Select("MIN(qso_start) AS min_start").
+		Where("logbook_id = ?", logbookID).
+		Scan(&earliestQSO).Error
+
+	// Bound the QRZ query to the logbook's QSO date span when local QSOs exist.
+	// Routine downloads request only confirmed QSOs (STATUS:CONFIRMED); explicit
+	// full_reconcile fetches TYPE:ADIF over the bounded span to mark uploaded QSOs sent.
+	optionParts := make([]string, 0, 2)
+	if fullReconcile {
+		optionParts = append(optionParts, "TYPE:ADIF")
+	} else {
+		optionParts = append(optionParts, "STATUS:CONFIRMED")
+	}
+	if earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero() {
+		startStr := earliestQSO.MinStart.UTC().Add(-24 * time.Hour).Format("2006-01-02")
+		endStr := now.Add(24 * time.Hour).Format("2006-01-02")
+		optionParts = append(optionParts, fmt.Sprintf("BETWEEN:%s+%s", startStr, endStr))
+	}
+	optionStr := strings.Join(optionParts, ",")
+
 	for _, cred := range creds {
 		apiKey := strings.TrimSpace(cred.Secret)
 		if apiKey == "" {
 			continue
 		}
 
-		// Fetch all QSOs in the QRZ logbook so already-uploaded QSOs are reconciled as
-		// qrz_upload_status=Y while only confirmed records (APP_QRZLOG_STATUS=C) set qrz_qsl_rcvd=Y.
 		form := url.Values{
 			"ACTION": {"FETCH"},
 			"KEY":    {apiKey},
-			"OPTION": {"TYPE:ADIF"},
+			"OPTION": {optionStr},
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
 		if err != nil {
