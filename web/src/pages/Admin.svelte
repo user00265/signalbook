@@ -1,4 +1,5 @@
 <script>
+  import { Pencil, Trash2 } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
@@ -841,16 +842,25 @@
                         {#if u.locked_until || u.failed_login_count > 0}
                           <button type="button" class="btn btn-sm" onclick={() => handleUnlockUser(u)}>Unlock</button>
                         {/if}
-                        <button type="button" class="btn btn-sm" onclick={() => openEditUser(u)}>Edit</button>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-icon-sm"
+                          title={`Edit ${u.username}`}
+                          aria-label={`Edit ${u.username}`}
+                          onclick={() => openEditUser(u)}
+                        >
+                          <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
                       {/if}
                       <button
                         type="button"
-                        class="btn btn-sm btn-danger"
+                        class="btn btn-sm btn-danger btn-icon-sm"
                         disabled={isProtectedAdmin(u)}
-                        title={isProtectedAdmin(u) ? 'Cannot delete your own account or the only active administrator' : 'Delete user'}
+                        title={isProtectedAdmin(u) ? 'Cannot delete your own account or the only active administrator' : `Delete ${u.username}`}
+                        aria-label={`Delete ${u.username}`}
                         onclick={() => handleDeleteUser(u)}
                       >
-                        Delete
+                        <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </td>
@@ -957,8 +967,14 @@
                   <button type="button" class="btn btn-sm" onclick={() => handleToggleContest(c)}>
                     {c.enabled ? 'Enabled' : 'Disabled'}
                   </button>
-                  <button type="button" class="btn btn-sm btn-danger" onclick={() => handleDeleteContest(c)}>
-                    Delete
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger btn-icon-sm"
+                    title={`Delete ${c.name}`}
+                    aria-label={`Delete ${c.name}`}
+                    onclick={() => handleDeleteContest(c)}
+                  >
+                    <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>

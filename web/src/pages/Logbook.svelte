@@ -1,5 +1,5 @@
 <script>
-  import { ListFilter, X } from '@lucide/svelte';
+  import { ListFilter, Mail, Pencil, Trash2, X } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
@@ -1513,11 +1513,12 @@
         {:else}
           <button
             type="button"
-            class="btn btn-ghost btn-sm text-alert"
+            class="btn btn-danger btn-sm"
             disabled={bulkBusy}
             onclick={() => (bulkConfirmDelete = true)}
           >
-            Bulk delete
+            <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Delete</span>
           </button>
         {/if}
       </div>
@@ -1711,18 +1712,32 @@
                     </div>
                   {:else}
                     <div class="inline-flex items-center gap-1 whitespace-nowrap">
-                      <button type="button" class="btn btn-sm" onclick={() => openQslModal(qso)}>
-                        QSL
-                      </button>
-                      <button type="button" class="btn btn-sm" onclick={() => openEditModal(qso)}>
-                        Edit
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-icon-sm"
+                        title={`Manage QSL for ${qso.call}`}
+                        aria-label={`Manage QSL for ${qso.call}`}
+                        onclick={() => openQslModal(qso)}
+                      >
+                        <Mail class="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
-                        class="btn btn-ghost btn-sm text-alert"
+                        class="btn btn-sm btn-icon-sm"
+                        title={`Edit QSO with ${qso.call}`}
+                        aria-label={`Edit QSO with ${qso.call}`}
+                        onclick={() => openEditModal(qso)}
+                      >
+                        <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-danger btn-sm btn-icon-sm"
+                        title={`Delete QSO with ${qso.call}`}
+                        aria-label={`Delete QSO with ${qso.call}`}
                         onclick={() => (pendingDeleteId = qso.id)}
                       >
-                        Delete
+                        <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   {/if}

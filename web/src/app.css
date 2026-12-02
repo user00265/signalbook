@@ -377,13 +377,15 @@
   }
 
   .btn-danger {
-    background-color: var(--status-alert-bg);
+    background-color: var(--status-alert);
     border-color: var(--status-alert);
-    color: var(--status-alert);
+    color: #FFFFFF;
   }
 
   .btn-danger:hover:not(:disabled) {
+    filter: brightness(0.9);
     background-color: var(--status-alert);
+    border-color: var(--status-alert);
     color: #FFFFFF;
   }
 
@@ -407,6 +409,12 @@
   .btn-icon {
     min-width: 36px;
     padding: 0.375rem;
+  }
+
+  .btn-icon-sm {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0.25rem;
   }
 
   /* Cards & surfaces */

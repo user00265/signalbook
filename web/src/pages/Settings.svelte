@@ -1,4 +1,5 @@
 <script>
+  import { Pencil, Trash2 } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import { formatNumbersInText } from '../lib/format.js';
   import { lookupGrid } from '../lib/refdata.js';
@@ -4546,18 +4547,22 @@
                           </button>
                           <button
                             type="button"
-                            class="btn btn-sm"
+                            class="btn btn-sm btn-icon-sm"
+                            title={`Edit ${radio.name}`}
+                            aria-label={`Edit ${radio.name}`}
                             onclick={() => startEditRadio(radio)}
                           >
-                            Edit
+                            <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
-                            class="btn btn-danger btn-sm"
+                            class="btn btn-danger btn-sm btn-icon-sm"
                             disabled={deletingRadioId === String(radio.id)}
+                            title={`Delete ${radio.name}`}
+                            aria-label={`Delete ${radio.name}`}
                             onclick={() => handleDeleteRadio(radio)}
                           >
-                            {deletingRadioId === String(radio.id) ? 'Deleting...' : 'Delete'}
+                            <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </td>
@@ -4831,18 +4836,22 @@
                           </button>
                           <button
                             type="button"
-                            class="btn btn-sm"
+                            class="btn btn-sm btn-icon-sm"
+                            title={`Edit ${antenna.name}`}
+                            aria-label={`Edit ${antenna.name}`}
                             onclick={() => startEditAntenna(antenna)}
                           >
-                            Edit
+                            <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
-                            class="btn btn-danger btn-sm"
+                            class="btn btn-danger btn-sm btn-icon-sm"
                             disabled={deletingAntennaId === String(antenna.id)}
+                            title={`Delete ${antenna.name}`}
+                            aria-label={`Delete ${antenna.name}`}
                             onclick={() => handleDeleteAntenna(antenna)}
                           >
-                            {deletingAntennaId === String(antenna.id) ? 'Deleting...' : 'Delete'}
+                            <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </td>
