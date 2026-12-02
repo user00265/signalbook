@@ -419,9 +419,16 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			if t, err := parseADIFDatePtr(val); err == nil {
 				q.QRZUploadDate = t
 			}
-		case "QRZCOM_QSO_DOWNLOAD_STATUS":
-			q.QRZQSLRcvd = val
-		case "QRZCOM_QSO_DOWNLOAD_DATE":
+		case "APP_QRZLOG_STATUS":
+			extra[key] = val
+			switch strings.ToUpper(val) {
+			case "C":
+				q.QRZQSLRcvd = radio.QSLRcvdYes
+			case "N":
+				q.QRZQSLRcvd = radio.QSLRcvdNo
+			}
+		case "APP_QRZLOG_QSLDATE":
+			extra[key] = val
 			if t, err := parseADIFDatePtr(val); err == nil {
 				q.QRZQSLRcvdDate = t
 			}
@@ -430,12 +437,6 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 		case "CLUBLOG_QSO_UPLOAD_DATE":
 			if t, err := parseADIFDatePtr(val); err == nil {
 				q.ClubLogUploadDate = t
-			}
-		case "CLUBLOG_QSO_DOWNLOAD_STATUS":
-			q.ClubLogQSLRcvd = val
-		case "CLUBLOG_QSO_DOWNLOAD_DATE":
-			if t, err := parseADIFDatePtr(val); err == nil {
-				q.ClubLogQSLRcvdDate = t
 			}
 		case "HRDLOG_QSO_UPLOAD_STATUS":
 			q.HRDLogUploadStatus = val
@@ -476,6 +477,24 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 		if endTime, err := adif.ParseDateTime(endDate, timeOff); err == nil {
 			q.QSOEnd = &endTime
 		}
+	}
+
+	// Clear received dates for unconfirmed services; some exporters emit
+	// stale/inherited dates alongside N or R status codes.
+	if !radio.IsQSLConfirmed(q.QSLRcvd) {
+		q.QSLRcvdDate = nil
+	}
+	if !radio.IsQSLConfirmed(q.LoTWQSLRcvd) {
+		q.LoTWQSLRcvdDate = nil
+	}
+	if !radio.IsQSLConfirmed(q.EQSLQSLRcvd) {
+		q.EQSLQSLRcvdDate = nil
+	}
+	if !radio.IsQSLConfirmed(q.QRZQSLRcvd) {
+		q.QRZQSLRcvdDate = nil
+	}
+	if !radio.IsQSLConfirmed(q.DCLQSLRcvd) {
+		q.DCLQSLRcvdDate = nil
 	}
 
 	if len(extra) > 0 {
@@ -596,13 +615,13 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 
 	setStr("QRZCOM_QSO_UPLOAD_STATUS", q.QRZUploadStatus)
 	setDate("QRZCOM_QSO_UPLOAD_DATE", q.QRZUploadDate)
-	setStr("QRZCOM_QSO_DOWNLOAD_STATUS", q.QRZQSLRcvd)
-	setDate("QRZCOM_QSO_DOWNLOAD_DATE", q.QRZQSLRcvdDate)
+	if radio.IsQSLConfirmed(q.QRZQSLRcvd) {
+		fields["APP_QRZLOG_STATUS"] = "C"
+		setDate("APP_QRZLOG_QSLDATE", q.QRZQSLRcvdDate)
+	}
 
 	setStr("CLUBLOG_QSO_UPLOAD_STATUS", q.ClubLogUploadStatus)
 	setDate("CLUBLOG_QSO_UPLOAD_DATE", q.ClubLogUploadDate)
-	setStr("CLUBLOG_QSO_DOWNLOAD_STATUS", q.ClubLogQSLRcvd)
-	setDate("CLUBLOG_QSO_DOWNLOAD_DATE", q.ClubLogQSLRcvdDate)
 
 	setStr("HRDLOG_QSO_UPLOAD_STATUS", q.HRDLogUploadStatus)
 	setDate("HRDLOG_QSO_UPLOAD_DATE", q.HRDLogUploadDate)

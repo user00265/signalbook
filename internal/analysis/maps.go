@@ -113,11 +113,11 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, band string,
 	grids := make(map[string]*gridAgg)
 
 	for _, q := range qsos {
-		confPaper := strings.EqualFold(strings.TrimSpace(q.QSLRcvd), radio.QSLRcvdYes)
-		confLoTW := strings.EqualFold(strings.TrimSpace(q.LoTWQSLRcvd), radio.QSLRcvdYes)
-		confEQSL := strings.EqualFold(strings.TrimSpace(q.EQSLQSLRcvd), radio.QSLRcvdYes)
-		confQRZ := strings.EqualFold(strings.TrimSpace(q.QRZQSLRcvd), radio.QSLRcvdYes)
-		confClubLog := strings.EqualFold(strings.TrimSpace(q.ClubLogQSLRcvd), radio.QSLRcvdYes)
+		confPaper := radio.IsQSLConfirmed(q.QSLRcvd)
+		confLoTW := radio.IsQSLConfirmed(q.LoTWQSLRcvd)
+		confEQSL := radio.IsQSLConfirmed(q.EQSLQSLRcvd)
+		confQRZ := radio.IsQSLConfirmed(q.QRZQSLRcvd)
+		confClubLog := radio.IsQSLConfirmed(q.ClubLogQSLRcvd)
 		confirmed := isConfirmed(q)
 
 		if g4 := normalizeGrid4(q.Grid); g4 != "" {

@@ -401,7 +401,7 @@ func (s *Service) applyConfirmation(
 	rec adif.Record,
 	now time.Time,
 ) (bool, error) {
-	if qslRcvd := strings.TrimSpace(rec.Fields["QSL_RCVD"]); qslRcvd != "" && !strings.EqualFold(qslRcvd, radio.QSLRcvdYes) {
+	if qslRcvd := strings.TrimSpace(rec.Fields["QSL_RCVD"]); qslRcvd != "" && !radio.IsQSLConfirmed(qslRcvd) {
 		return false, nil
 	}
 

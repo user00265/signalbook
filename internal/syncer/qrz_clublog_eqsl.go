@@ -204,6 +204,11 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string) (SyncReport
 				break
 			}
 
+			if status := strings.TrimSpace(rec.Fields["APP_QRZLOG_STATUS"]); status != "" && !strings.EqualFold(status, "C") {
+				report.Skipped++
+				continue
+			}
+
 			matched, matchErr := s.matchAndConfirmQSO(ctx, logbookID, rec, "qrz_qsl_rcvd", "qrz_qsl_rcvd_date", now)
 			if matchErr != nil {
 				return report, matchErr
@@ -533,6 +538,11 @@ func (s *Service) downloadEQSL(ctx context.Context, logbookID string) (SyncRepor
 				"error", err,
 			)
 			break
+		}
+
+		if status := strings.TrimSpace(rec.Fields["EQSL_QSL_RCVD"]); status != "" && !radio.IsQSLConfirmed(status) {
+			report.Skipped++
+			continue
 		}
 
 		matched, matchErr := s.matchAndConfirmQSO(ctx, logbookID, rec, "eqsl_qsl_rcvd", "eqsl_qsl_rcvd_date", now)

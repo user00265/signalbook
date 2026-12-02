@@ -71,12 +71,12 @@ func (s *Service) ResolveLogbookIDs(ctx context.Context, userID, logbookID strin
 
 // isConfirmed reports whether q has been confirmed via paper QSL or any online QSL service.
 func isConfirmed(q model.QSO) bool {
-	return strings.EqualFold(strings.TrimSpace(q.QSLRcvd), radio.QSLRcvdYes) ||
-		strings.EqualFold(strings.TrimSpace(q.LoTWQSLRcvd), radio.QSLRcvdYes) ||
-		strings.EqualFold(strings.TrimSpace(q.EQSLQSLRcvd), radio.QSLRcvdYes) ||
-		strings.EqualFold(strings.TrimSpace(q.QRZQSLRcvd), radio.QSLRcvdYes) ||
-		strings.EqualFold(strings.TrimSpace(q.ClubLogQSLRcvd), radio.QSLRcvdYes) ||
-		strings.EqualFold(strings.TrimSpace(q.DCLQSLRcvd), radio.QSLRcvdYes)
+	return radio.IsQSLConfirmed(q.QSLRcvd) ||
+		radio.IsQSLConfirmed(q.LoTWQSLRcvd) ||
+		radio.IsQSLConfirmed(q.EQSLQSLRcvd) ||
+		radio.IsQSLConfirmed(q.QRZQSLRcvd) ||
+		radio.IsQSLConfirmed(q.ClubLogQSLRcvd) ||
+		radio.IsQSLConfirmed(q.DCLQSLRcvd)
 }
 
 // normalizeGrid4 extracts and validates a 4-character Maidenhead grid square.

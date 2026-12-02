@@ -353,11 +353,11 @@
     return visibleQslTabs.map((tab) => {
       const tabState = qslDraft?.[tab.key];
       let dotVariant = 'unworked';
-      if (tabState?.rcvd === 'Y') {
+      if (tabState?.rcvd === 'Y' || tabState?.rcvd === 'V') {
         dotVariant = 'confirmed';
       } else if (tabState?.sent === 'Q') {
         dotVariant = 'queued';
-      } else if (tabState?.sent === 'Y' || tabState?.sent === 'R') {
+      } else if (tabState?.sent === 'Y' || tabState?.sent === 'M' || tabState?.sent === 'R') {
         dotVariant = 'worked';
       }
       return {
@@ -810,7 +810,7 @@
 
   function summarizeQsl(qso) {
     const qsl = normalizeQslSet(qso);
-    const confirmed = QSL_TABS.filter((t) => qsl[t.key].rcvd === 'Y').map((t) => t.label);
+    const confirmed = QSL_TABS.filter((t) => qsl[t.key].rcvd === 'Y' || qsl[t.key].rcvd === 'V').map((t) => t.label);
     if (confirmed.length > 0) {
       return {
         variant: 'confirmed',
@@ -826,7 +826,7 @@
         title: `Queued for ${queued.join(', ')}`
       };
     }
-    const sent = QSL_TABS.filter((t) => qsl[t.key].sent === 'Y' || qsl[t.key].sent === 'R').map((t) => t.label);
+    const sent = QSL_TABS.filter((t) => qsl[t.key].sent === 'Y' || qsl[t.key].sent === 'M' || qsl[t.key].sent === 'R').map((t) => t.label);
     if (sent.length > 0) {
       return {
         variant: 'worked',

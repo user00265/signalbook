@@ -32,14 +32,16 @@ func Modes() []ModeEntry {
 
 // ADIF QSL_SENT, QSL_RCVD, and QSL_SENT_VIA status codes.
 const (
-	QSLSentNo        = "N"
-	QSLSentYes       = "Y"
-	QSLSentRequested = "R"
-	QSLSentQueued    = "Q"
-	QSLSentIgnore    = "I"
+	QSLSentNo         = "N"
+	QSLSentYes        = "Y"
+	QSLSentRequested  = "R"
+	QSLSentQueued     = "Q"
+	QSLSentIgnore     = "I"
+	QSLUploadModified = "M"
 
 	QSLRcvdNo        = "N"
 	QSLRcvdYes       = "Y"
+	QSLRcvdVerified  = "V"
 	QSLRcvdRequested = "R"
 	QSLRcvdIgnore    = "I"
 
@@ -566,10 +568,32 @@ func ValidQSLSent(code string) bool {
 	}
 }
 
-// ValidQSLRcvd reports whether code is a valid ADIF QSL_RCVD status (N, Y, R, I).
+// ValidQSLUploadStatus reports whether code is a valid ADIF QSO_Upload_Status
+// (N, Y, M) or internal QSL_SENT queue/ignore status (R, Q, I).
+func ValidQSLUploadStatus(code string) bool {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case QSLSentNo, QSLSentYes, QSLUploadModified, QSLSentRequested, QSLSentQueued, QSLSentIgnore:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidQSLRcvd reports whether code is a valid ADIF QSL_RCVD status (N, Y, V, R, I).
 func ValidQSLRcvd(code string) bool {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
-	case QSLRcvdNo, QSLRcvdYes, QSLRcvdRequested, QSLRcvdIgnore:
+	case QSLRcvdNo, QSLRcvdYes, QSLRcvdVerified, QSLRcvdRequested, QSLRcvdIgnore:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsQSLConfirmed reports whether a QSL_RCVD code indicates a confirmed QSO
+// (ADIF 'Y' or award-verified 'V').
+func IsQSLConfirmed(code string) bool {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case QSLRcvdYes, QSLRcvdVerified:
 		return true
 	default:
 		return false

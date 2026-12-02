@@ -94,7 +94,7 @@ func runDailyQSLDigest(ctx context.Context, db *gorm.DB, mail *mailer.Service, l
 
 		var qsos []model.QSO
 		err := db.WithContext(ctx).
-			Where("logbook_id IN ? AND updated_at >= ? AND (qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR clublog_qsl_rcvd = 'Y')", lbIDs, since).
+			Where("logbook_id IN ? AND updated_at >= ? AND (qsl_rcvd IN ('Y', 'V') OR lotw_qsl_rcvd IN ('Y', 'V') OR eqsl_qsl_rcvd IN ('Y', 'V') OR qrz_qsl_rcvd IN ('Y', 'V') OR clublog_qsl_rcvd IN ('Y', 'V') OR dcl_qsl_rcvd IN ('Y', 'V'))", lbIDs, since).
 			Order("qso_start DESC").
 			Limit(50).
 			Find(&qsos).Error

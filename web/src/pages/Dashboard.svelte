@@ -231,10 +231,10 @@
       const st = qsoServiceStatuses(qso);
       for (const svc of services) {
         const s = st[svc.key];
-        if (s.sent === 'Y' || s.sent === 'Q' || s.sent === 'R') {
+        if (s.sent === 'Y' || s.sent === 'M' || s.sent === 'Q' || s.sent === 'R') {
           counts[svc.key].sent += 1;
         }
-        if (s.rcvd === 'Y') {
+        if (s.rcvd === 'Y' || s.rcvd === 'V') {
           counts[svc.key].rcvd += 1;
         }
       }
@@ -278,7 +278,7 @@
           ['HRDlog', { sent: qso?.hrdlog_upload_status || qso?.hrdlog_qsl_sent, rcvd: '' }],
           ['DCL', { sent: qso?.dcl_qsl_sent, rcvd: qso?.dcl_qsl_rcvd }]
         ];
-    const confirmed = services.filter(([, s]) => s?.rcvd === 'Y').map(([name]) => name);
+    const confirmed = services.filter(([, s]) => s?.rcvd === 'Y' || s?.rcvd === 'V').map(([name]) => name);
     if (confirmed.length > 0) {
       return {
         variant: 'confirmed',

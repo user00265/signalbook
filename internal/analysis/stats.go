@@ -163,11 +163,11 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 	gridsSeen := make(map[string]struct{})
 
 	for _, q := range qsos {
-		lotwConf := strings.EqualFold(strings.TrimSpace(q.LoTWQSLRcvd), radio.QSLRcvdYes)
-		qrzConf := strings.EqualFold(strings.TrimSpace(q.QRZQSLRcvd), radio.QSLRcvdYes)
-		eqslConf := strings.EqualFold(strings.TrimSpace(q.EQSLQSLRcvd), radio.QSLRcvdYes)
-		paperConf := strings.EqualFold(strings.TrimSpace(q.QSLRcvd), radio.QSLRcvdYes)
-		clublogConf := strings.EqualFold(strings.TrimSpace(q.ClubLogQSLRcvd), radio.QSLRcvdYes)
+		lotwConf := radio.IsQSLConfirmed(q.LoTWQSLRcvd)
+		qrzConf := radio.IsQSLConfirmed(q.QRZQSLRcvd)
+		eqslConf := radio.IsQSLConfirmed(q.EQSLQSLRcvd)
+		paperConf := radio.IsQSLConfirmed(q.QSLRcvd)
+		clublogConf := radio.IsQSLConfirmed(q.ClubLogQSLRcvd)
 		confirmed := isConfirmed(q)
 
 		resp.Summary.TotalQSOs++

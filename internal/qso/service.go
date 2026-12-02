@@ -238,7 +238,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 	}
 	if filter.QSLConfirmed {
 		query = query.Where(
-			"qsl_rcvd = 'Y' OR lotw_qsl_rcvd = 'Y' OR eqsl_qsl_rcvd = 'Y' OR qrz_qsl_rcvd = 'Y' OR clublog_qsl_rcvd = 'Y' OR dcl_qsl_rcvd = 'Y'",
+			"qsl_rcvd IN ('Y', 'V') OR lotw_qsl_rcvd IN ('Y', 'V') OR eqsl_qsl_rcvd IN ('Y', 'V') OR qrz_qsl_rcvd IN ('Y', 'V') OR clublog_qsl_rcvd IN ('Y', 'V') OR dcl_qsl_rcvd IN ('Y', 'V')",
 		)
 	}
 	if filter.CursorTime != nil && filter.CursorID != "" {
@@ -472,16 +472,17 @@ func normalizeAndValidate(q *model.QSO) error {
 
 func normalizeQSLStatuses(q *model.QSO) error {
 	sentFields := []struct {
-		name string
-		val  *string
+		name   string
+		val    *string
+		upload bool
 	}{
-		{"qsl_sent", &q.QSLSent},
-		{"lotw_qsl_sent", &q.LoTWQSLSent},
-		{"eqsl_qsl_sent", &q.EQSLQSLSent},
-		{"qrz_upload_status", &q.QRZUploadStatus},
-		{"club_log_upload_status", &q.ClubLogUploadStatus},
-		{"hrd_log_upload_status", &q.HRDLogUploadStatus},
-		{"dcl_qsl_sent", &q.DCLQSLSent},
+		{"qsl_sent", &q.QSLSent, false},
+		{"lotw_qsl_sent", &q.LoTWQSLSent, false},
+		{"eqsl_qsl_sent", &q.EQSLQSLSent, false},
+		{"qrz_upload_status", &q.QRZUploadStatus, true},
+		{"club_log_upload_status", &q.ClubLogUploadStatus, true},
+		{"hrd_log_upload_status", &q.HRDLogUploadStatus, true},
+		{"dcl_qsl_sent", &q.DCLQSLSent, false},
 	}
 	for _, f := range sentFields {
 		v := strings.ToUpper(strings.TrimSpace(*f.val))
@@ -489,7 +490,11 @@ func normalizeQSLStatuses(q *model.QSO) error {
 			*f.val = radio.QSLSentNo
 			continue
 		}
-		if !radio.ValidQSLSent(v) {
+		valid := radio.ValidQSLSent(v)
+		if f.upload {
+			valid = radio.ValidQSLUploadStatus(v)
+		}
+		if !valid {
 			return fmt.Errorf("%w: invalid %s status %q", ErrInvalidInput, f.name, v)
 		}
 		*f.val = v
@@ -688,9 +693,27 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 		}
 	}
 	mergeQSL := func(target *string, val string) {
-		if (*target == "" || *target == radio.QSLRcvdNo) && (val == radio.QSLRcvdYes || val == radio.QSLRcvdRequested) {
-			*target = val
-			changed = true
+		cur := strings.ToUpper(strings.TrimSpace(*target))
+		inc := strings.ToUpper(strings.TrimSpace(val))
+		if inc == "" || inc == radio.QSLRcvdNo {
+			return
+		}
+		switch cur {
+		case "", radio.QSLRcvdNo:
+			if inc == radio.QSLRcvdRequested || inc == radio.QSLRcvdYes || inc == radio.QSLRcvdVerified || inc == radio.QSLUploadModified {
+				*target = inc
+				changed = true
+			}
+		case radio.QSLRcvdRequested:
+			if inc == radio.QSLRcvdYes || inc == radio.QSLRcvdVerified {
+				*target = inc
+				changed = true
+			}
+		case radio.QSLRcvdYes:
+			if inc == radio.QSLRcvdVerified {
+				*target = inc
+				changed = true
+			}
 		}
 	}
 
