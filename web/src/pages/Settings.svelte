@@ -4855,11 +4855,6 @@
               Record transceiver specifications, serial number, purchase date, and supported bands.
             </p>
           </div>
-          {#if editingRadioId}
-            <button type="button" class="btn btn-sm" onclick={resetRadioForm}>
-              Cancel editing
-            </button>
-          {/if}
         </div>
 
         <form class="card-body flex flex-col gap-4" onsubmit={handleSaveRadio} novalidate>
@@ -5144,11 +5139,6 @@
               Record antenna type, power rating, purchase date, and supported bands.
             </p>
           </div>
-          {#if editingAntennaId}
-            <button type="button" class="btn btn-sm" onclick={resetAntennaForm}>
-              Cancel editing
-            </button>
-          {/if}
         </div>
 
         <form class="card-body flex flex-col gap-4" onsubmit={handleSaveAntenna} novalidate>
