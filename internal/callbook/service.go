@@ -4,6 +4,7 @@ package callbook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/settings"
@@ -29,7 +32,9 @@ const (
 	sourceQRZRu   = "qrz.ru"
 	sourceCallook = "callook.info"
 
-	ownerTypeUser = "user"
+	ownerTypeUser     = "user"
+	redisKeyPrefix    = "signalbook:callbook:"
+	reapMinInterval   = 15 * time.Minute
 )
 
 // providerPriority defines the order in which configured callbook providers are queried.
@@ -65,36 +70,35 @@ type sessionKey struct {
 	username string
 }
 
-type cachedResult struct {
-	result    Result
-	expiresAt time.Time
-}
-
 // Service performs callsign lookups across configured user callbook accounts
-// and falls back to the keyless Callook.info API.
+// and falls back to the keyless Callook.info API. Results are cached in
+// Redis/Valkey (with native TTL) when configured, or in the database
+// callbook_cache table with automatic expiry reaping.
 type Service struct {
 	db         *gorm.DB
+	redis      *redis.Client
 	httpClient *http.Client
 	settings   *settings.Service
 	logger     *slog.Logger
 
 	mu       sync.RWMutex
 	sessions map[sessionKey]string
-	cache    map[string]cachedResult
+	lastReap time.Time
 }
 
 // NewService constructs a callbook Service using the shared injected *http.Client.
-func NewService(db *gorm.DB, httpClient *http.Client, settingsSvc *settings.Service, logger *slog.Logger) *Service {
+// redisClient is optional; when nil, callbook caching falls back to the SQL database.
+func NewService(db *gorm.DB, redisClient *redis.Client, httpClient *http.Client, settingsSvc *settings.Service, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Service{
 		db:         db,
+		redis:      redisClient,
 		httpClient: httpClient,
 		settings:   settingsSvc,
 		logger:     logger,
 		sessions:   make(map[sessionKey]string),
-		cache:      make(map[string]cachedResult),
 	}
 }
 
@@ -137,12 +141,9 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 
 	cacheKey := userID + ":" + call
 	if ttlSec > 0 {
-		s.mu.RLock()
-		entry, ok := s.cache[cacheKey]
-		s.mu.RUnlock()
-		if ok && time.Now().Before(entry.expiresAt) {
-			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", entry.result.Source)
-			return entry.result, nil
+		if cached, ok := s.getCached(ctx, cacheKey); ok {
+			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", cached.Source)
+			return cached, nil
 		}
 		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", call)
 	}
@@ -164,12 +165,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 
 	storeCache := func(r Result) Result {
 		if ttlSec > 0 {
-			s.mu.Lock()
-			s.cache[cacheKey] = cachedResult{
-				result:    r,
-				expiresAt: time.Now().Add(time.Duration(ttlSec) * time.Second),
-			}
-			s.mu.Unlock()
+			s.setCached(ctx, cacheKey, r, time.Duration(ttlSec)*time.Second)
 		}
 		return r
 	}
@@ -263,4 +259,104 @@ func (s *Service) clearSession(provider, username string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, sessionKey{provider: provider, username: username})
+}
+
+func (s *Service) getCached(ctx context.Context, cacheKey string) (Result, bool) {
+	if s.redis != nil {
+		raw, err := s.redis.Get(ctx, redisKeyPrefix+cacheKey).Bytes()
+		if err == nil {
+			var res Result
+			if unmarshalErr := json.Unmarshal(raw, &res); unmarshalErr == nil {
+				return res, true
+			}
+		} else if !errors.Is(err, redis.Nil) {
+			s.logger.WarnContext(ctx, "callbook redis cache get failed", "cache_key", cacheKey, "error", err)
+		}
+		return Result{}, false
+	}
+
+	if s.db == nil {
+		return Result{}, false
+	}
+
+	var row model.CallbookCache
+	now := time.Now().UTC()
+	if err := s.db.WithContext(ctx).
+		Where("cache_key = ? AND expires_at > ?", cacheKey, now).
+		First(&row).Error; err != nil {
+		return Result{}, false
+	}
+	var res Result
+	if err := json.Unmarshal([]byte(row.PayloadJSON), &res); err != nil {
+		return Result{}, false
+	}
+	return res, true
+}
+
+func (s *Service) setCached(ctx context.Context, cacheKey string, res Result, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return
+	}
+
+	if s.redis != nil {
+		if err := s.redis.Set(ctx, redisKeyPrefix+cacheKey, raw, ttl).Err(); err != nil {
+			s.logger.WarnContext(ctx, "callbook redis cache set failed", "cache_key", cacheKey, "error", err)
+		}
+		return
+	}
+
+	if s.db == nil {
+		return
+	}
+
+	now := time.Now().UTC()
+	entry := model.CallbookCache{
+		CacheKey:    cacheKey,
+		PayloadJSON: string(raw),
+		ExpiresAt:   now.Add(ttl),
+		UpdatedAt:   now,
+	}
+	if err := s.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "cache_key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"payload_json", "expires_at", "updated_at"}),
+		}).
+		Create(&entry).Error; err != nil {
+		s.logger.WarnContext(ctx, "callbook db cache upsert failed", "cache_key", cacheKey, "error", err)
+		return
+	}
+	s.maybeReapExpired(ctx, now)
+}
+
+func (s *Service) maybeReapExpired(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	if !s.lastReap.IsZero() && now.Sub(s.lastReap) < reapMinInterval {
+		s.mu.Unlock()
+		return
+	}
+	s.lastReap = now
+	s.mu.Unlock()
+
+	if _, err := s.ReapExpired(ctx); err != nil {
+		s.logger.WarnContext(ctx, "failed to reap expired callbook cache rows", "error", err)
+	}
+}
+
+// ReapExpired deletes expired entries from the SQL callbook_cache table.
+// When Redis/Valkey is configured, key expiry is handled natively by Redis.
+func (s *Service) ReapExpired(ctx context.Context) (int64, error) {
+	if s.redis != nil || s.db == nil {
+		return 0, nil
+	}
+	res := s.db.WithContext(ctx).
+		Where("expires_at <= ?", time.Now().UTC()).
+		Delete(&model.CallbookCache{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("callbook: reap expired cache: %w", res.Error)
+	}
+	return res.RowsAffected, nil
 }

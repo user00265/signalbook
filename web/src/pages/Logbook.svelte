@@ -176,6 +176,7 @@
   let bulkEditSubmitting = $state(false);
   let bulkQslActionValue = $state('');
   let bulkCallbookProgress = $state('');
+  let bulkCallbookModalOpen = $state(false);
 
   // Delete confirmation state
   let pendingDeleteId = $state('');
@@ -814,7 +815,18 @@
     }
   }
 
-  async function runBulkCallbookUpdate() {
+  function openBulkCallbookModal() {
+    if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
+    bulkCallbookModalOpen = true;
+  }
+
+  function closeBulkCallbookModal() {
+    if (bulkBusy) return;
+    bulkCallbookModalOpen = false;
+  }
+
+  async function runBulkCallbookUpdate(forceOverwrite = false) {
+    bulkCallbookModalOpen = false;
     if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
     bulkBusy = true;
     bulkConfirmDelete = false;
@@ -827,17 +839,35 @@
         .filter(Boolean)
     )];
 
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const lookupCache = new Map();
+    let lookupFailed = 0;
+
     for (let i = 0; i < uniqueCalls.length; i += 1) {
       const call = uniqueCalls[i];
-      bulkCallbookProgress = `Looking up ${i + 1}/${uniqueCalls.length} (${call})...`;
+      bulkCallbookProgress = `Looking up ${i + 1}/${uniqueCalls.length} unique calls (${call})...`;
+      if (i > 0) {
+        await sleep(350);
+      }
       try {
         const res = await api.get(`/callbook/${encodeURIComponent(call)}`);
         if (res && typeof res === 'object') {
           lookupCache.set(call, res);
         }
-      } catch {
-        // Skip failed or missing callbook entries and continue with remaining calls.
+      } catch (err) {
+        if (err?.status === 429) {
+          await sleep(1500);
+          try {
+            const retryRes = await api.get(`/callbook/${encodeURIComponent(call)}`);
+            if (retryRes && typeof retryRes === 'object') {
+              lookupCache.set(call, retryRes);
+              continue;
+            }
+          } catch {
+            // Fall through to failed count.
+          }
+        }
+        lookupFailed += 1;
       }
     }
 
@@ -854,20 +884,33 @@
         continue;
       }
 
+      const incomingGrid = String(info.grid || info.gridsquare || '').trim().toUpperCase();
+      const incomingName = String(info.name || '').trim();
+      const incomingQth = String(info.qth || '').trim();
+      const incomingState = String(info.state || '').trim().toUpperCase();
+      const incomingCounty = String(info.county || '').trim();
+      const incomingIota = String(info.iota || '').trim().toUpperCase();
+      const incomingCountry = String(info.country || '').trim();
+      const incomingCq = Number(info.cq_zone) > 0 ? Number(info.cq_zone) : 0;
+      const incomingItu = Number(info.itu_zone) > 0 ? Number(info.itu_zone) : 0;
+      const incomingDxcc = Number(info.dxcc) > 0 ? Number(info.dxcc) : 0;
+
       const patch = {};
-      if (!String(qso.name || '').trim() && info.name) patch.name = String(info.name).trim();
-      if (!String(qso.qth || '').trim() && info.qth) patch.qth = String(info.qth).trim();
-      if (!String(qso.gridsquare || '').trim() && info.gridsquare) {
-        patch.gridsquare = String(info.gridsquare).trim().toUpperCase();
-      }
-      if (!String(qso.state || '').trim() && info.state) {
-        patch.state = String(info.state).trim().toUpperCase();
-      }
-      if (!String(qso.county || '').trim() && info.county) patch.county = String(info.county).trim();
-      if (!Number(qso.cq_zone) && Number(info.cq_zone) > 0) patch.cq_zone = Number(info.cq_zone);
-      if (!Number(qso.itu_zone) && Number(info.itu_zone) > 0) patch.itu_zone = Number(info.itu_zone);
-      if (!String(qso.country || '').trim() && info.country) patch.country = String(info.country).trim();
-      if (!Number(qso.dxcc) && Number(info.dxcc) > 0) patch.dxcc = Number(info.dxcc);
+      const shouldSetStr = (cur, next) =>
+        Boolean(next) && (forceOverwrite ? String(cur || '').trim() !== next : !String(cur || '').trim());
+      const shouldSetNum = (cur, next) =>
+        next > 0 && (forceOverwrite ? Number(cur || 0) !== next : !Number(cur || 0));
+
+      if (shouldSetStr(qso.name, incomingName)) patch.name = incomingName;
+      if (shouldSetStr(qso.qth, incomingQth)) patch.qth = incomingQth;
+      if (shouldSetStr(qso.grid, incomingGrid)) patch.grid = incomingGrid;
+      if (shouldSetStr(qso.state, incomingState)) patch.state = incomingState;
+      if (shouldSetStr(qso.county, incomingCounty)) patch.county = incomingCounty;
+      if (shouldSetStr(qso.iota, incomingIota)) patch.iota = incomingIota;
+      if (shouldSetNum(qso.cq_zone, incomingCq)) patch.cq_zone = incomingCq;
+      if (shouldSetNum(qso.itu_zone, incomingItu)) patch.itu_zone = incomingItu;
+      if (shouldSetStr(qso.country, incomingCountry)) patch.country = incomingCountry;
+      if (shouldSetNum(qso.dxcc, incomingDxcc)) patch.dxcc = incomingDxcc;
 
       if (Object.keys(patch).length === 0) {
         skippedCount += 1;
@@ -892,12 +935,13 @@
 
     bulkCallbookProgress = '';
     bulkBusy = false;
+    const lookupFailNote = lookupFailed > 0 ? `, ${lookupFailed} callbook lookups failed` : '';
     if (failedCount > 0) {
-      actionError = `Updated ${updatedCount} contacts from callbook; ${failedCount} failed, ${skippedCount} unchanged.`;
+      actionError = `Updated ${updatedCount} contacts from callbook; ${failedCount} failed, ${skippedCount} unchanged${lookupFailNote}.`;
     } else if (updatedCount === 0) {
-      actionNotice = `No empty fields to fill across ${selectedVisibleQsos.length} selected ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}.`;
+      actionNotice = `No empty fields to fill across ${selectedVisibleQsos.length} selected ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}${lookupFailNote}.`;
     } else {
-      actionNotice = `Updated ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'} from callbook (${skippedCount} already complete or not found).`;
+      actionNotice = `Updated ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'} from callbook (${skippedCount} already complete or not found${lookupFailNote}).`;
       clearSelection();
     }
   }
@@ -1912,7 +1956,7 @@
           type="button"
           class="btn btn-sm"
           disabled={bulkBusy}
-          onclick={runBulkCallbookUpdate}
+          onclick={openBulkCallbookModal}
         >
           <RefreshCw class="w-3.5 h-3.5 {bulkCallbookProgress ? 'animate-spin' : ''}" aria-hidden="true" />
           <span>{bulkCallbookProgress || 'Update from Callbook'}</span>
@@ -2226,6 +2270,50 @@
   {/if}
 </div>
 
+{#if bulkCallbookModalOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closeBulkCallbookModal();
+    }}
+  >
+    <div
+      class="card w-full max-w-md"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="bulk-callbook-modal-title"
+    >
+      <div class="card-header">
+        <div>
+          <h2 id="bulk-callbook-modal-title" class="card-title">Update from Callbook</h2>
+        </div>
+      </div>
+      <div class="card-body flex flex-col gap-3">
+        <p class="text-sm text-ink">
+          Do you want to update {selectedVisibleQsos.length} selected {selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'} from the configured callbook(s)?
+        </p>
+        <ul class="text-xs text-muted list-disc pl-4 space-y-1 m-0">
+          <li><strong>Yes</strong> fills only empty fields and leaves existing values untouched.</li>
+          <li><strong>Force</strong> overwrites existing name, QTH, grid, state, county, IOTA, zones, and DXCC fields with callbook values.</li>
+        </ul>
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border-muted">
+          <button type="button" class="btn" onclick={closeBulkCallbookModal}>
+            Cancel
+          </button>
+          <button type="button" class="btn btn-primary" onclick={() => runBulkCallbookUpdate(false)}>
+            Yes
+          </button>
+          <button type="button" class="btn btn-danger" onclick={() => runBulkCallbookUpdate(true)}>
+            Force
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if bulkEditModalOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2250,15 +2338,6 @@
             Only fields you set below will be changed; leave anything blank to keep its current value.
           </p>
         </div>
-        <button
-          type="button"
-          class="btn btn-icon-sm"
-          aria-label="Close bulk edit modal"
-          disabled={bulkEditSubmitting}
-          onclick={closeBulkEditModal}
-        >
-          <X class="w-4 h-4" aria-hidden="true" />
-        </button>
       </div>
 
       <form class="card-body flex flex-col gap-4" onsubmit={handleBulkEditSubmit} novalidate>
@@ -2397,14 +2476,6 @@
             Historical station snapshots stay intact on each QSO after moving.
           </p>
         </div>
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon"
-          aria-label="Close move contacts dialog"
-          onclick={closeMoveModal}
-        >
-          <X class="w-4 h-4" aria-hidden="true" />
-        </button>
       </div>
 
       <div class="p-5 overflow-y-auto flex flex-col gap-4">

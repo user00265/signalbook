@@ -315,7 +315,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	lotwSvc := lotw.NewService(gormDB, a.HTTPClient, refDataSvc, qsoSvc, Version, logger)
 	a.LoTW = lotwSvc
 
-	callbookSvc := callbook.NewService(gormDB, a.HTTPClient, settingsSvc, logger)
+	callbookSvc := callbook.NewService(gormDB, a.Redis, a.HTTPClient, settingsSvc, logger)
 	a.Callbook = callbookSvc
 
 	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, cfg.ClubLogAPIKey, Version, logger)

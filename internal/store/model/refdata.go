@@ -203,3 +203,16 @@ type RefTaskState struct {
 func (RefTaskState) TableName() string {
 	return "ref_task_states"
 }
+
+// CallbookCache stores cached callbook lookup results when Redis/Valkey is not configured.
+type CallbookCache struct {
+	CacheKey    string    `gorm:"column:cache_key;type:varchar(128);primaryKey" json:"cache_key"`
+	PayloadJSON string    `gorm:"column:payload_json;type:text;not null" json:"payload_json"`
+	ExpiresAt   time.Time `gorm:"column:expires_at;not null;index" json:"expires_at"`
+	UpdatedAt   time.Time `gorm:"column:updated_at;not null" json:"updated_at"`
+}
+
+// TableName returns the database table name for CallbookCache.
+func (CallbookCache) TableName() string {
+	return "callbook_cache"
+}
