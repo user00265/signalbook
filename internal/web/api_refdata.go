@@ -978,6 +978,7 @@ func demoGridLookup(grid string, lat, lon float64) refdata.GridLookupResult {
 		Lon:         lon,
 		CQZone:      4,
 		ITUZone:     7,
+		DXCC:        291,
 		State:       "MN",
 		County:      "Hennepin",
 		CountryCode: "US",
@@ -986,13 +987,13 @@ func demoGridLookup(grid string, lat, lon float64) refdata.GridLookupResult {
 	if len(grid) >= 4 {
 		switch grid[:4] {
 		case "FN31":
-			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 5, 8, "CT", "Hartford", "US"
+			res.CQZone, res.ITUZone, res.DXCC, res.State, res.County, res.CountryCode = 5, 8, 291, "CT", "Hartford", "US"
 		case "IO91":
-			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 14, 27, "ENG", "", "GB"
+			res.CQZone, res.ITUZone, res.DXCC, res.State, res.County, res.CountryCode = 14, 27, 223, "ENG", "", "GB"
 		case "JO62":
-			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 14, 28, "BE", "", "DE"
+			res.CQZone, res.ITUZone, res.DXCC, res.State, res.County, res.CountryCode = 14, 28, 230, "BE", "", "DE"
 		case "PM95":
-			res.CQZone, res.ITUZone, res.State, res.County, res.CountryCode = 25, 45, "13", "", "JP"
+			res.CQZone, res.ITUZone, res.DXCC, res.State, res.County, res.CountryCode = 25, 45, 339, "13", "", "JP"
 		}
 	}
 	return res

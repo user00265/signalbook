@@ -371,6 +371,85 @@ func (s *server) handleDeleteProviderAccount(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+func (s *server) handleListLogbookProviders(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if logbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		now := time.Now().UTC()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"links": []model.LogbookProviderLink{
+				{
+					ID:                "01950000-0000-7000-8000-00000000b001",
+					LogbookID:         logbookID,
+					Provider:          "lotw",
+					ProviderAccountID: "01950000-0000-7000-8000-00000000a001",
+					UploadEnabled:     true,
+					DownloadEnabled:   true,
+					CreatedAt:         now,
+					UpdatedAt:         now,
+				},
+			},
+		})
+		return
+	}
+
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageCredentials); !ok {
+		return
+	}
+
+	var links []model.LogbookProviderLink
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("logbook_id = ?", logbookID).
+		Order("provider ASC").
+		Find(&links).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list logbook provider links", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load logbook provider links")
+		return
+	}
+	if links == nil {
+		links = make([]model.LogbookProviderLink, 0)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"links": links,
+	})
+}
+
+func (s *server) handleUnlinkLogbookProvider(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	provider := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "provider")))
+	if logbookID == "" || provider == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID and provider are required")
+		return
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"unlinked": true, "provider": provider})
+		return
+	}
+
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageCredentials); !ok {
+		return
+	}
+
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("logbook_id = ? AND provider = ?", logbookID, provider).
+		Delete(&model.LogbookProviderLink{}).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to unlink logbook provider", "logbook_id", logbookID, "provider", provider, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to unlink provider account")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"unlinked": true,
+		"provider": provider,
+	})
+}
+
 func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if logbookID == "" {
@@ -431,8 +510,20 @@ func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	canUseAccount := (acct.OwnerType == providerOwnerUser && acct.OwnerID == userID) ||
-		(acct.OwnerType == providerOwnerLogbook && acct.OwnerID == logbookID)
+	canUseAccount := acct.OwnerType == providerOwnerUser && acct.OwnerID == userID
+	if !canUseAccount && acct.OwnerType == providerOwnerLogbook {
+		if acct.OwnerID == logbookID {
+			canUseAccount = true
+		} else {
+			// Allow reusing a logbook-owned account across any logbook the user manages.
+			var member model.LogbookMember
+			if err := s.deps.DB.WithContext(r.Context()).
+				Where("logbook_id = ? AND user_id = ?", acct.OwnerID, userID).
+				First(&member).Error; err == nil && authz.Can(member.Role, authz.ActionManageCredentials) {
+				canUseAccount = true
+			}
+		}
+	}
 	if !canUseAccount {
 		writeError(w, http.StatusForbidden, "insufficient permissions for provider account")
 		return

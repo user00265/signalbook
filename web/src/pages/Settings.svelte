@@ -23,7 +23,6 @@
     { id: 'locations', label: 'Station Locations' },
     { id: 'radios', label: 'Radios' },
     { id: 'antennas', label: 'Antennas' },
-    { id: 'providers', label: 'Sync & Schedules' },
     { id: 'lotw-certs', label: 'LoTW Certificates' },
     { id: 'api-keys', label: 'API Keys' }
   ];
@@ -70,11 +69,11 @@
   ];
 
   function mapInitialTab(tab) {
-    if (tab === 'logbooks') return 'logbooks';
+    if (tab === 'logbooks' || tab === 'providers') return 'logbooks';
     if (tab === 'locations' || tab === 'station') return 'locations';
     if (tab === 'radios' || tab === 'equipment') return 'radios';
     if (tab === 'antennas') return 'antennas';
-    if (tab === 'profile' || tab === 'preferences' || tab === 'api-keys' || tab === 'providers' || tab === 'lotw-certs') return tab;
+    if (tab === 'profile' || tab === 'preferences' || tab === 'api-keys' || tab === 'lotw-certs') return tab;
     return 'profile';
   }
 
@@ -423,6 +422,74 @@
   let oqrsFeatureEnabled = $derived(instanceDefaults.enable_oqrs !== false);
   let dclEnabled = $derived(instanceDefaults.enable_dcl !== false);
 
+  const CALLBOOK_PROVIDERS = [
+    { value: 'qrz_xml', label: 'QRZ.com XML Callbook' },
+    { value: 'qrzru_xml', label: 'QRZ.ru XML Callbook' },
+    { value: 'hamqth', label: 'HamQTH' }
+  ];
+
+  const CALLBOOK_PROVIDER_SET = new Set(['qrz_xml', 'qrzru_xml', 'hamqth']);
+
+  const LOGBOOK_SYNC_PROVIDERS = [
+    {
+      value: 'lotw',
+      label: 'ARRL LoTW',
+      supportsDownload: true,
+      hint: 'Uploads use callsign certificates; account is used for confirmation downloads.'
+    },
+    { value: 'qrz', label: 'QRZ.com Logbook', supportsDownload: true, hint: '' },
+    { value: 'clublog', label: 'ClubLog', supportsDownload: false, hint: '' },
+    { value: 'eqsl', label: 'eQSL.cc', supportsDownload: true, hint: '' },
+    { value: 'hrdlog', label: 'HRDlog', supportsDownload: false, hint: '' },
+    { value: 'hamqth', label: 'HamQTH', supportsDownload: false, hint: '' },
+    { value: 'dxqso', label: 'DxQSO', supportsDownload: false, hint: '' },
+    { value: 'potacat', label: 'POTACAT', supportsDownload: false, hint: '' },
+    { value: 'dcl', label: 'DARC DCL', supportsDownload: false, hint: '' },
+    { value: 'webadif', label: 'WebADIF / QO-100', supportsDownload: false, hint: '' }
+  ];
+
+  let visibleLogbookSyncProviders = $derived(
+    dclEnabled ? LOGBOOK_SYNC_PROVIDERS : LOGBOOK_SYNC_PROVIDERS.filter((opt) => opt.value !== 'dcl')
+  );
+
+  // User-scoped callbook credentials (Preferences tab)
+  let newCallbookProvider = $state('qrz_xml');
+  let newCallbookLabel = $state('');
+  let newCallbookUsername = $state('');
+  let newCallbookSecret = $state('');
+
+  let callbookAccounts = $derived(
+    providerAccounts.filter(
+      (acct) =>
+        String(acct.owner_type || 'user') === 'user' &&
+        CALLBOOK_PROVIDER_SET.has(String(acct.provider || '').toLowerCase())
+    )
+  );
+
+  // Reusable logbook sync accounts (Logbooks tab)
+  let newSyncProvider = $state('lotw');
+  let newSyncLabel = $state('');
+  let newSyncUsername = $state('');
+  let newSyncSecret = $state('');
+  let logbookProviderLinks = $state([]);
+  let logbookSyncLoading = $state(false);
+  let logbookSyncDrafts = $state({});
+  let savingLogbookSyncProvider = $state('');
+
+  let reusableSyncAccounts = $derived(
+    providerAccounts.filter((acct) => {
+      const p = String(acct.provider || '').toLowerCase();
+      if (p === 'qrz_xml' || p === 'qrzru_xml') return false;
+      if (!dclEnabled && p === 'dcl') return false;
+      return true;
+    })
+  );
+
+  function syncAccountsForProvider(provider) {
+    const key = String(provider || '').toLowerCase();
+    return reusableSyncAccounts.filter((acct) => String(acct.provider || '').toLowerCase() === key);
+  }
+
   let visibleProviderOptions = $derived(
     dclEnabled ? PROVIDER_OPTIONS : PROVIDER_OPTIONS.filter((opt) => opt.value !== 'dcl')
   );
@@ -734,19 +801,22 @@
   });
 
   $effect(() => {
-    if ((activeTab === 'providers' || activeTab === 'lotw-certs') && !providersLoaded && !providersLoading) {
+    if (
+      (activeTab === 'preferences' || activeTab === 'logbooks' || activeTab === 'lotw-certs') &&
+      !providersLoaded &&
+      !providersLoading
+    ) {
       loadProvidersAndCerts();
     }
   });
 
   $effect(() => {
-    if (activeTab === 'providers' && selectedSyncLogbook?.id) {
-      loadSyncSchedules(selectedSyncLogbook.id);
-      const locIds = syncLogbookLocations.map((loc) => loc.id).filter(Boolean);
-      loadSyncLocationCredentials(selectedSyncLogbook.id, locIds);
-    } else if (!selectedSyncLogbook?.id) {
+    if (activeTab === 'logbooks' && selectedMembersLogbook?.id) {
+      loadLogbookSyncState(selectedMembersLogbook.id);
+    } else if (!selectedMembersLogbook?.id) {
+      logbookProviderLinks = [];
       syncSchedules = [];
-      syncLocationCreds = [];
+      logbookSyncDrafts = {};
     }
   });
 
@@ -891,6 +961,9 @@
     try {
       const info = await lookupGrid(trimmed);
       if (!info) return;
+      if (info.dxcc && (force || !String(locDxcc).trim())) {
+        locDxcc = String(info.dxcc);
+      }
       if (info.cq_zone && (force || !String(locCqZone).trim())) {
         locCqZone = String(info.cq_zone);
       }
@@ -1840,6 +1913,170 @@
     }
   }
 
+  async function loadLogbookSyncState(lbId) {
+    if (!lbId) return;
+    logbookSyncLoading = true;
+    try {
+      const [linksRes, schedRes] = await Promise.all([
+        api.get(`/logbooks/${encodeURIComponent(lbId)}/providers`),
+        api.get(`/logbooks/${encodeURIComponent(lbId)}/schedules`)
+      ]);
+      if (String(selectedMembersLogbook?.id) !== String(lbId)) return;
+      const links = Array.isArray(linksRes?.links) ? linksRes.links : [];
+      const schedules = Array.isArray(schedRes?.schedules) ? schedRes.schedules : [];
+      logbookProviderLinks = links;
+      syncSchedules = schedules;
+
+      const drafts = {};
+      for (const spec of LOGBOOK_SYNC_PROVIDERS) {
+        const link = links.find((l) => String(l.provider || '').toLowerCase() === spec.value);
+        const sched = schedules.find((s) => String(s.provider || '').toLowerCase() === spec.value);
+        let direction = 'none';
+        if (sched && sched.enabled) {
+          const rawDir = String(sched.direction || '').toLowerCase();
+          if (rawDir === 'upload' || rawDir === 'download' || rawDir === 'both') {
+            direction = rawDir;
+          }
+        }
+        drafts[spec.value] = {
+          accountId: link?.provider_account_id ? String(link.provider_account_id) : '',
+          direction
+        };
+      }
+      logbookSyncDrafts = drafts;
+    } catch (err) {
+      if (String(selectedMembersLogbook?.id) === String(lbId)) {
+        sectionError =
+          err instanceof ApiError
+            ? err.message
+            : 'Could not load logbook sync settings. Try again.';
+      }
+    } finally {
+      logbookSyncLoading = false;
+    }
+  }
+
+  async function handleSaveLogbookSyncRow(provider) {
+    clearFeedback();
+    const lb = selectedMembersLogbook;
+    if (!lb?.id) return;
+    const draft = logbookSyncDrafts[provider] || { accountId: '', direction: 'none' };
+    const dir = draft.direction || 'none';
+    const enabled = dir !== 'none';
+    const uploadEnabled = dir === 'upload' || dir === 'both';
+    const downloadEnabled = dir === 'download' || dir === 'both';
+
+    savingLogbookSyncProvider = provider;
+    try {
+      if (draft.accountId) {
+        await api.post(`/logbooks/${encodeURIComponent(lb.id)}/providers`, {
+          provider,
+          provider_account_id: draft.accountId,
+          upload_enabled: uploadEnabled,
+          download_enabled: downloadEnabled
+        });
+      } else {
+        await api.delete(
+          `/logbooks/${encodeURIComponent(lb.id)}/providers/${encodeURIComponent(provider)}`
+        );
+      }
+
+      await api.put(`/logbooks/${encodeURIComponent(lb.id)}/schedules`, {
+        provider,
+        enabled,
+        direction: dir
+      });
+
+      await loadLogbookSyncState(lb.id);
+      sectionMessage = `Saved ${providerLabel(provider)} sync settings for "${lb.name}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError
+          ? err.message
+          : `Could not save ${providerLabel(provider)} sync settings. Try again.`;
+    } finally {
+      savingLogbookSyncProvider = '';
+    }
+  }
+
+  async function handleCreateCallbookAccount(event) {
+    event.preventDefault();
+    clearFeedback();
+    const username = newCallbookUsername.trim();
+    const secret = newCallbookSecret;
+    if (!username && !secret) {
+      sectionError = 'Enter a username or password / API key for the callbook account.';
+      return;
+    }
+
+    savingSection = 'callbook-accounts';
+    try {
+      const res = await api.post('/provider-accounts', {
+        owner_type: 'user',
+        provider: newCallbookProvider,
+        label: newCallbookLabel.trim() || providerLabel(newCallbookProvider),
+        username,
+        secret
+      });
+      if (res?.account) {
+        providerAccounts = [...providerAccounts, res.account];
+      } else {
+        await loadProvidersAndCerts();
+      }
+      newCallbookLabel = '';
+      newCallbookUsername = '';
+      newCallbookSecret = '';
+      sectionMessage = `Saved ${providerLabel(newCallbookProvider)} callbook credentials.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not save callbook credentials. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
+  async function handleCreateLogbookSyncAccount(event) {
+    event.preventDefault();
+    clearFeedback();
+    const lb = selectedMembersLogbook;
+    if (!lb?.id) {
+      sectionError = 'Select a logbook before adding a sync account.';
+      return;
+    }
+    const username = newSyncUsername.trim();
+    const secret = newSyncSecret;
+    if (!username && !secret) {
+      sectionError = 'Enter a username or password / API key for the sync account.';
+      return;
+    }
+
+    savingSection = 'logbook-sync-accounts';
+    try {
+      const res = await api.post('/provider-accounts', {
+        owner_type: 'logbook',
+        owner_id: lb.id,
+        provider: newSyncProvider,
+        label: newSyncLabel.trim() || `${providerLabel(newSyncProvider)} (${lb.callsign || lb.name})`,
+        username,
+        secret
+      });
+      if (res?.account) {
+        providerAccounts = [...providerAccounts, res.account];
+      } else {
+        await loadProvidersAndCerts();
+      }
+      newSyncLabel = '';
+      newSyncUsername = '';
+      newSyncSecret = '';
+      sectionMessage = `Saved reusable ${providerLabel(newSyncProvider)} account.`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not save sync account. Try again.';
+    } finally {
+      savingSection = '';
+    }
+  }
+
   async function loadSyncSchedules(lbId) {
     if (!lbId) return;
     syncSchedulesLoading = true;
@@ -2695,6 +2932,127 @@
         </div>
       </div>
       </form>
+
+      <!-- Callbook credentials (user-scoped) -->
+      <section class="card mt-5">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Callbook credentials</h2>
+            <p class="card-subtitle">
+              Encrypted logins used for callsign lookups when logging QSOs.
+            </p>
+          </div>
+          <StatusBadge variant="confirmed" label="Encrypted at rest" />
+        </div>
+
+        <div class="card-body flex flex-col gap-4">
+          {#if providersLoading}
+            <p class="text-sm text-muted">Loading callbook accounts...</p>
+          {:else if callbookAccounts.length === 0}
+            <p class="text-sm text-muted">
+              No callbook logins saved yet. Callook.info is used as a keyless fallback for US calls.
+            </p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Label</th>
+                    <th>Username</th>
+                    <th>Secret</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each callbookAccounts as acct (acct.id)}
+                    <tr>
+                      <td><strong>{providerLabel(acct.provider)}</strong></td>
+                      <td>{acct.label || '--'}</td>
+                      <td class="mono">{acct.username || '--'}</td>
+                      <td>
+                        <StatusBadge
+                          variant={acct.has_secret ? 'confirmed' : 'unworked'}
+                          label={acct.has_secret ? 'Encrypted' : 'None'}
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-danger"
+                          disabled={deletingProviderId === acct.id}
+                          onclick={() => handleDeleteProviderAccount(acct)}
+                        >
+                          {deletingProviderId === acct.id ? 'Removing...' : 'Remove'}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+
+          <form
+            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+            onsubmit={handleCreateCallbookAccount}
+            novalidate
+          >
+            <h3 class="text-sm font-semibold text-ink">Add callbook login</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="field">
+                <label for="callbook-provider">Service</label>
+                <select id="callbook-provider" class="select" bind:value={newCallbookProvider}>
+                  {#each CALLBOOK_PROVIDERS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+              <div class="field">
+                <label for="callbook-label">Label</label>
+                <input
+                  id="callbook-label"
+                  type="text"
+                  class="input"
+                  bind:value={newCallbookLabel}
+                  placeholder="Personal XML"
+                />
+              </div>
+              <div class="field">
+                <label for="callbook-username">Username / Callsign</label>
+                <input
+                  id="callbook-username"
+                  type="text"
+                  class="input mono"
+                  bind:value={newCallbookUsername}
+                  placeholder="W1AW"
+                  autocomplete="username"
+                />
+              </div>
+              <div class="field">
+                <label for="callbook-secret">Password / API key</label>
+                <input
+                  id="callbook-secret"
+                  type="password"
+                  class="input"
+                  bind:value={newCallbookSecret}
+                  placeholder="Encrypted at rest"
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={savingSection === 'callbook-accounts'}
+              >
+                {savingSection === 'callbook-accounts' ? 'Saving...' : 'Add callbook login'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
     </div>
 
   {:else if activeTab === 'api-keys'}
@@ -3314,6 +3672,232 @@
           </div>
         </div>
       </section>
+
+      {#if selectedMembersLogbook}
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Logbook sync</h2>
+              <p class="card-subtitle">
+                Choose an account and sync direction for {selectedMembersLogbook.name}. Sync cadence is managed automatically by the worker.
+              </p>
+            </div>
+            <span class="callsign">
+              {selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}
+            </span>
+          </div>
+
+          <div class="card-body flex flex-col gap-5">
+            {#if logbookSyncLoading}
+              <p class="text-sm text-muted">Loading logbook sync settings...</p>
+            {:else}
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Service</th>
+                      <th>Account</th>
+                      <th>Sync direction</th>
+                      <th>Last sync</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each visibleLogbookSyncProviders as spec (spec.value)}
+                      {@const draft = logbookSyncDrafts[spec.value] || { accountId: '', direction: 'none' }}
+                      {@const accts = syncAccountsForProvider(spec.value)}
+                      {@const sched = syncSchedules.find((s) => String(s.provider || '').toLowerCase() === spec.value)}
+                      {@const link = logbookProviderLinks.find((l) => String(l.provider || '').toLowerCase() === spec.value)}
+                      <tr>
+                        <td>
+                          <strong>{spec.label}</strong>
+                          {#if spec.hint}
+                            <div class="text-xs text-muted mt-0.5">{spec.hint}</div>
+                          {/if}
+                          {#if sched?.last_result || link?.last_sync_result}
+                            <div class="text-xs text-muted mt-0.5">
+                              {sched?.last_result || link?.last_sync_result}
+                            </div>
+                          {/if}
+                        </td>
+                        <td>
+                          <select
+                            class="select min-w-[200px]"
+                            aria-label={`${spec.label} account`}
+                            value={draft.accountId}
+                            onchange={(e) => {
+                              logbookSyncDrafts = {
+                                ...logbookSyncDrafts,
+                                [spec.value]: { ...draft, accountId: e.currentTarget.value }
+                              };
+                            }}
+                          >
+                            <option value="">-- None --</option>
+                            {#each accts as acct (acct.id)}
+                              <option value={String(acct.id)}>
+                                {acct.label || spec.label}{acct.username ? ` (${acct.username})` : ''}
+                              </option>
+                            {/each}
+                          </select>
+                        </td>
+                        <td>
+                          <select
+                            class="select min-w-[180px]"
+                            aria-label={`${spec.label} sync direction`}
+                            value={draft.direction}
+                            onchange={(e) => {
+                              logbookSyncDrafts = {
+                                ...logbookSyncDrafts,
+                                [spec.value]: { ...draft, direction: e.currentTarget.value }
+                              };
+                            }}
+                          >
+                            <option value="none">None</option>
+                            <option value="upload">Sync to service (upload)</option>
+                            {#if spec.supportsDownload}
+                              <option value="download">Sync from service (download)</option>
+                              <option value="both">Both (upload &amp; download)</option>
+                            {/if}
+                          </select>
+                        </td>
+                        <td class="mono text-xs whitespace-nowrap text-muted">
+                          {formatIsoDate(sched?.last_run_at || link?.last_sync_at)}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            disabled={savingLogbookSyncProvider === spec.value}
+                            onclick={() => handleSaveLogbookSyncRow(spec.value)}
+                          >
+                            {savingLogbookSyncProvider === spec.value ? 'Saving...' : 'Save'}
+                          </button>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+
+            <div class="border-t border-border-muted pt-4 flex flex-col gap-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-ink">Sync accounts</h3>
+                  <p class="text-xs text-muted mt-0.5">
+                    Encrypted credentials stored here can be reused across any logbook you manage.
+                  </p>
+                </div>
+                <StatusBadge variant="confirmed" label="Encrypted at rest" />
+              </div>
+
+              {#if reusableSyncAccounts.length === 0}
+                <p class="text-sm text-muted">
+                  No sync accounts saved yet. Add one below, then select it for any logbook above.
+                </p>
+              {:else}
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Service</th>
+                        <th>Label</th>
+                        <th>Username / Callsign</th>
+                        <th>Secret</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each reusableSyncAccounts as acct (acct.id)}
+                        <tr>
+                          <td><strong>{providerLabel(acct.provider)}</strong></td>
+                          <td>{acct.label || '--'}</td>
+                          <td class="mono">{acct.username || '--'}</td>
+                          <td>
+                            <StatusBadge
+                              variant={acct.has_secret ? 'confirmed' : 'unworked'}
+                              label={acct.has_secret ? 'Encrypted' : 'None'}
+                            />
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-danger"
+                              disabled={deletingProviderId === acct.id}
+                              onclick={() => handleDeleteProviderAccount(acct)}
+                            >
+                              {deletingProviderId === acct.id ? 'Removing...' : 'Remove'}
+                            </button>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+
+              <form
+                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+                onsubmit={handleCreateLogbookSyncAccount}
+                novalidate
+              >
+                <h4 class="text-sm font-semibold text-ink">Add sync account</h4>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div class="field">
+                    <label for="sync-acct-provider">Service</label>
+                    <select id="sync-acct-provider" class="select" bind:value={newSyncProvider}>
+                      {#each visibleLogbookSyncProviders as opt}
+                        <option value={opt.value}>{opt.label}</option>
+                      {/each}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="sync-acct-label">Label</label>
+                    <input
+                      id="sync-acct-label"
+                      type="text"
+                      class="input"
+                      bind:value={newSyncLabel}
+                      placeholder="Primary login"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="sync-acct-username">Username / Callsign</label>
+                    <input
+                      id="sync-acct-username"
+                      type="text"
+                      class="input mono"
+                      bind:value={newSyncUsername}
+                      placeholder="W1AW"
+                      autocomplete="username"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="sync-acct-secret">Password / API key</label>
+                    <input
+                      id="sync-acct-secret"
+                      type="password"
+                      class="input"
+                      bind:value={newSyncSecret}
+                      placeholder="Encrypted at rest"
+                      autocomplete="off"
+                    />
+                  </div>
+                </div>
+                <div class="flex justify-end">
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    disabled={savingSection === 'logbook-sync-accounts'}
+                  >
+                    {savingSection === 'logbook-sync-accounts' ? 'Saving...' : 'Add sync account'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+      {/if}
     </div>
   {:else if activeTab === 'locations'}
     <div
@@ -4407,476 +4991,6 @@
           </div>
         </form>
       </section>
-    </div>
-  {:else if activeTab === 'providers'}
-    <div
-      id="panel-providers"
-      role="tabpanel"
-      aria-labelledby="tab-providers"
-      class="flex flex-col gap-4"
-    >
-      <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Accounts</h2>
-              <p class="card-subtitle">
-                Credentials are encrypted at rest and linked explicitly to each logbook.
-              </p>
-            </div>
-            <StatusBadge variant="confirmed" label="Encrypted at rest" />
-          </div>
-
-          <div class="card-body flex flex-col gap-5">
-            {#if providersLoading}
-              <p class="text-sm text-muted">Loading provider accounts...</p>
-            {:else if providerAccounts.length === 0}
-              <p class="text-sm text-muted">No provider accounts configured yet.</p>
-            {:else}
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Provider</th>
-                      <th>Label</th>
-                      <th>Username</th>
-                      <th>Secret</th>
-                      <th>Updated</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each providerAccounts as acct (acct.id)}
-                      <tr>
-                        <td>
-                          <strong>{providerLabel(acct.provider)}</strong>
-                          <span class="text-xs text-muted mono"> ({acct.provider})</span>
-                        </td>
-                        <td>{acct.label || providerLabel(acct.provider)}</td>
-                        <td class="mono">{acct.username || '-'}</td>
-                        <td>
-                          <StatusBadge
-                            variant={acct.has_secret ? 'confirmed' : 'unworked'}
-                            label={acct.has_secret ? 'Stored' : 'None'}
-                          />
-                        </td>
-                        <td class="mono whitespace-nowrap">{formatIsoDate(acct.updated_at)}</td>
-                        <td>
-                          <button
-                            type="button"
-                            class="btn btn-danger btn-sm"
-                            disabled={deletingAccountId === acct.id}
-                            onclick={() => handleDeleteProviderAccount(acct)}
-                          >
-                            {deletingAccountId === acct.id ? 'Deleting...' : 'Delete'}
-                          </button>
-                        </td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-            {/if}
-
-            <form
-              class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-              onsubmit={handleCreateProviderAccount}
-              novalidate
-            >
-              <h3 class="text-sm font-semibold text-ink">Add provider account</h3>
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div class="field">
-                  <label for="provider-type">Provider</label>
-                  <select id="provider-type" class="select" bind:value={newProviderType}>
-                    {#each visibleProviderOptions as opt}
-                      <option value={opt.value}>{opt.label}</option>
-                    {/each}
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="provider-label">Label (optional)</label>
-                  <input
-                    id="provider-label"
-                    type="text"
-                    class="input"
-                    bind:value={newProviderLabel}
-                    placeholder="Personal LoTW download"
-                  />
-                </div>
-                <div class="field">
-                  <label for="provider-username">Username / email</label>
-                  <input
-                    id="provider-username"
-                    type="text"
-                    class="input mono"
-                    bind:value={newProviderUsername}
-                    placeholder={activeCallsign || 'KF0ACN'}
-                    autocomplete="off"
-                  />
-                </div>
-                <div class="field">
-                  <label for="provider-secret">Password / API secret</label>
-                  <input
-                    id="provider-secret"
-                    type="password"
-                    class="input"
-                    bind:value={newProviderSecret}
-                    placeholder="Encrypted at rest"
-                    autocomplete="off"
-                  />
-                </div>
-              </div>
-              <div class="flex justify-end">
-                <button type="submit" class="btn btn-primary" disabled={savingSection === 'providers'}>
-                  {savingSection === 'providers' ? 'Saving...' : 'Add provider account'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </section>
-
-        {#if logbooksList.length === 0}
-            <section class="card">
-              <div class="card-body">
-                <p class="text-sm text-muted">Create a logbook before triggering sync jobs or configuring schedules.</p>
-              </div>
-            </section>
-          {:else}
-            <div class="card">
-              <div class="card-body py-3 flex flex-wrap items-center justify-between gap-3">
-                <div class="flex flex-wrap items-center gap-3">
-                  <label for="lotw-sync-logbook" class="text-sm font-medium text-ink">
-                    Target Logbook
-                  </label>
-                  <select
-                    id="lotw-sync-logbook"
-                    class="select w-auto min-w-[220px]"
-                    bind:value={syncLogbookId}
-                  >
-                    {#each logbooksList as lb}
-                      <option value={String(lb.id)}>
-                        {lb.name} ({lb.callsign || lb.station_callsign})
-                      </option>
-                    {/each}
-                  </select>
-                </div>
-                {#if selectedSyncLogbook}
-                  <span class="callsign">
-                    {selectedSyncLogbook.callsign || selectedSyncLogbook.station_callsign}
-                  </span>
-                {/if}
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-              <!-- LoTW Sync Card -->
-              <section class="card">
-                <div class="card-header">
-                  <div>
-                    <h2 class="card-title">LoTW logbook sync</h2>
-                    <p class="card-subtitle">
-                      Uploads use callsign certificates; downloads use a linked LoTW account.
-                    </p>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <StatusBadge
-                      variant={lotwCerts.some((c) => !c.expired && !isCertSuperseded(c)) ? 'confirmed' : 'unworked'}
-                      label={lotwCerts.some((c) => !c.expired && !isCertSuperseded(c)) ? 'Cert ready' : 'No active cert'}
-                    />
-                    <StatusBadge
-                      variant={lotwProviderAccounts.length > 0 ? 'confirmed' : 'unworked'}
-                      label={lotwProviderAccounts.length > 0 ? 'Account available' : 'No download login'}
-                    />
-                  </div>
-                </div>
-
-                <div class="card-body flex flex-col gap-4">
-                  <div class="p-3 border border-border-muted rounded-md bg-subtle flex flex-wrap items-end gap-3">
-                    <div class="field flex-1 min-w-[180px]">
-                      <label for="sync-download-since">Download from date (optional)</label>
-                      <input
-                        id="sync-download-since"
-                        type="date"
-                        class="input mono"
-                        bind:value={downloadSinceDate}
-                      />
-                      <span class="field-hint">
-                        Leave blank to fetch confirmations since the last download. Applies to LoTW and external provider downloads.
-                      </span>
-                    </div>
-                    {#if downloadSinceDate}
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onclick={() => {
-                          downloadSinceDate = '';
-                        }}
-                      >
-                        Reset to last sync
-                      </button>
-                    {/if}
-                  </div>
-
-                  <div class="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      class="btn btn-primary"
-                      disabled={syncingLoTWAction !== ''}
-                      onclick={handleTriggerLoTWUpload}
-                    >
-                      {syncingLoTWAction === 'upload' ? 'Queuing upload...' : 'Upload QSOs to LoTW'}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn"
-                      disabled={syncingLoTWAction !== ''}
-                      onclick={handleTriggerLoTWDownload}
-                    >
-                      {syncingLoTWAction === 'download'
-                        ? 'Queuing download...'
-                        : downloadSinceDate
-                          ? `Download confirmations from ${downloadSinceDate}`
-                          : 'Download LoTW confirmations'}
-                    </button>
-                  </div>
-
-                  {#if lotwProviderAccounts.length > 0}
-                    <form
-                      class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-                      onsubmit={handleLinkLoTWAccount}
-                      novalidate
-                    >
-                      <h3 class="text-sm font-semibold text-ink">Link LoTW download account</h3>
-                      <div class="flex flex-wrap gap-2">
-                        <select
-                          id="lotw-link-account"
-                          class="select flex-1 min-w-[200px]"
-                          aria-label="LoTW provider account"
-                          bind:value={linkAccountId}
-                        >
-                          {#each lotwProviderAccounts as acct (acct.id)}
-                            <option value={String(acct.id)}>
-                              {acct.label || 'ARRL LoTW'} ({acct.username || acct.id})
-                            </option>
-                          {/each}
-                        </select>
-                        <button type="submit" class="btn" disabled={syncingLoTWAction !== ''}>
-                          {syncingLoTWAction === 'link' ? 'Linking...' : 'Link to logbook'}
-                        </button>
-                      </div>
-                    </form>
-                  {/if}
-                </div>
-              </section>
-
-              <!-- Scheduled Exports & Sync Card -->
-              <section class="card">
-                <div class="card-header">
-                  <div>
-                    <h2 class="card-title">Scheduled exports and sync</h2>
-                    <p class="card-subtitle">
-                      Configure periodic background uploads and confirmation downloads.
-                    </p>
-                  </div>
-                </div>
-
-                <div class="card-body flex flex-col gap-4">
-                  {#if syncSchedulesLoading}
-                    <p class="text-sm text-muted">Loading sync schedules...</p>
-                  {:else if syncSchedules.length === 0}
-                    <p class="text-sm text-muted">No scheduled sync rules configured for this logbook yet.</p>
-                  {:else}
-                    <div class="table-wrap">
-                      <table class="data-table">
-                        <thead>
-                          <tr>
-                            <th>Provider</th>
-                            <th>Status</th>
-                            <th>Direction</th>
-                            <th>Interval</th>
-                            <th>Last run</th>
-                            <th>Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {#each syncSchedules as sched (sched.id || sched.provider)}
-                            <tr>
-                              <td>
-                                <strong>{providerLabel(sched.provider)}</strong>
-                                {#if sched.last_result}
-                                  <div class="text-xs text-muted">{sched.last_result}</div>
-                                {/if}
-                              </td>
-                              <td>
-                                <StatusBadge
-                                  variant={sched.enabled ? 'confirmed' : 'unworked'}
-                                  label={sched.enabled ? 'Enabled' : 'Paused'}
-                                />
-                              </td>
-                              <td class="mono">{sched.direction || 'upload'}</td>
-                              <td class="mono whitespace-nowrap">{formatIntervalMinutes(sched.interval_minutes)}</td>
-                              <td class="mono whitespace-nowrap">{formatIsoDate(sched.last_run_at)}</td>
-                              <td>
-                                <button
-                                  type="button"
-                                  class="btn btn-sm"
-                                  onclick={() => populateScheduleForm(sched)}
-                                >
-                                  Edit
-                                </button>
-                              </td>
-                            </tr>
-                          {/each}
-                        </tbody>
-                      </table>
-                    </div>
-                  {/if}
-
-                  <form
-                    class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-                    onsubmit={handleSaveSyncSchedule}
-                    novalidate
-                  >
-                    <h3 class="text-sm font-semibold text-ink">Save sync schedule</h3>
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div class="field">
-                        <label for="sched-provider">Provider</label>
-                        <select id="sched-provider" class="select" bind:value={schedProvider}>
-                          {#each visibleScheduleProviders as opt}
-                            <option value={opt.value}>{opt.label}</option>
-                          {/each}
-                        </select>
-                      </div>
-                      <div class="field">
-                        <label for="sched-direction">Direction</label>
-                        <select id="sched-direction" class="select" bind:value={schedDirection}>
-                          <option value="upload">Upload QSOs</option>
-                          <option value="download">Download confirmations</option>
-                          <option value="both">Upload and download</option>
-                        </select>
-                      </div>
-                      <div class="field">
-                        <label for="sched-interval">Interval (min)</label>
-                        <input
-                          id="sched-interval"
-                          type="number"
-                          min="5"
-                          max="10080"
-                          step="5"
-                          class="input mono"
-                          bind:value={schedIntervalMinutes}
-                          required
-                        />
-                        <span class="field-hint">5 to 10080 (7 days).</span>
-                      </div>
-                    </div>
-
-                    <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
-                      <input type="checkbox" class="accent-[var(--accent)]" bind:checked={schedEnabled} />
-                      <span>Enable automatic background sync for this provider</span>
-                    </label>
-
-                    <div class="flex justify-end">
-                      <button
-                        type="submit"
-                        class="btn btn-primary"
-                        disabled={savingSection === 'sync-schedules'}
-                      >
-                        {savingSection === 'sync-schedules' ? 'Saving...' : 'Save schedule'}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </section>
-            </div>
-
-            <!-- External Logbook Sync (9 providers) -->
-            <section class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">External logbook sync</h2>
-                  <p class="card-subtitle">
-                    Queue background uploads or confirmation downloads for the selected logbook across external services.
-                  </p>
-                </div>
-              </div>
-
-              <div class="card-body">
-                {#if configuredExternalSyncProviders.length === 0}
-                  <p class="text-sm text-muted">
-                    No external logbook services have saved credentials yet. Add an account under
-                    <strong>Accounts</strong> or a station-location key under <strong>Station setup</strong>
-                    to enable sync here.
-                  </p>
-                {:else}
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>Provider</th>
-                        <th>Credential scope</th>
-                        <th>Schedule</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {#each configuredExternalSyncProviders as svc (svc.value)}
-                        {@const sched = syncSchedules.find((s) => String(s.provider).toLowerCase() === svc.value)}
-                        <tr>
-                          <td>
-                            <strong>{svc.label}</strong>
-                            <span class="text-xs text-muted mono"> ({svc.value})</span>
-                          </td>
-                          <td class="text-muted">{svc.scope}</td>
-                          <td>
-                            {#if sched?.enabled}
-                              <StatusBadge
-                                variant="confirmed"
-                                label={`Auto (${formatIntervalMinutes(sched.interval_minutes)})`}
-                              />
-                            {:else if sched}
-                              <StatusBadge variant="unworked" label="Paused" />
-                            {:else}
-                              <StatusBadge variant="unworked" label="Manual" />
-                            {/if}
-                          </td>
-                          <td>
-                            <div class="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                class="btn btn-sm"
-                                disabled={syncingProviderAction !== ''}
-                                onclick={() => handleTriggerProviderSync(svc.value, 'upload')}
-                              >
-                                {syncingProviderAction === `${svc.value}:upload`
-                                  ? 'Queuing upload...'
-                                  : 'Upload'}
-                              </button>
-                              {#if svc.supportsDownload}
-                                <button
-                                  type="button"
-                                  class="btn btn-sm"
-                                  disabled={syncingProviderAction !== ''}
-                                  title={downloadSinceDate ? `Download confirmations from ${downloadSinceDate}` : 'Download confirmations since last sync'}
-                                  onclick={() => handleTriggerProviderSync(svc.value, 'download')}
-                                >
-                                  {syncingProviderAction === `${svc.value}:download`
-                                    ? 'Queuing download...'
-                                    : downloadSinceDate
-                                      ? `Download (${downloadSinceDate})`
-                                      : 'Download'}
-                                </button>
-                              {/if}
-                            </div>
-                          </td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-                {/if}
-              </div>
-            </section>
-          {/if}
     </div>
   {:else if activeTab === 'lotw-certs'}
     <div

@@ -66,7 +66,7 @@ export async function lookupAwardRefs(program, q, options = {}) {
  *
  * @param {string} grid
  * @param {{ signal?: AbortSignal }} [options]
- * @returns {Promise<{ grid: string, lat: number, lon: number, cq_zone: number, itu_zone: number, state: string, county: string, country_code: string, source: string } | null>}
+ * @returns {Promise<{ grid: string, lat: number, lon: number, cq_zone: number, itu_zone: number, dxcc: number, state: string, county: string, country_code: string, source: string } | null>}
  */
 export async function lookupGrid(grid, options = {}) {
   const trimmed = String(grid ?? '').trim().toUpperCase();

@@ -1018,6 +1018,7 @@
     if (trimmed.length < 4) return;
     const info = await lookupGrid(trimmed);
     if (!info) return;
+    if (info.dxcc && !String(dxcc).trim()) dxcc = String(info.dxcc);
     if (info.cq_zone && !String(cqZone).trim()) cqZone = String(info.cq_zone);
     if (info.itu_zone && !String(ituZone).trim()) ituZone = String(info.itu_zone);
     if (info.state && !stateCode.trim()) stateCode = info.state;

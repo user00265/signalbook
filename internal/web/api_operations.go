@@ -736,22 +736,20 @@ func (s *server) handleUpsertSyncSchedule(w http.ResponseWriter, r *http.Request
 	}
 
 	direction := strings.ToLower(strings.TrimSpace(req.Direction))
-	if direction == "" {
-		direction = "upload"
-	}
-	if direction != "upload" && direction != "download" && direction != "both" {
-		writeError(w, http.StatusBadRequest, "direction must be upload, download, or both")
+	enabled := req.Enabled
+	switch direction {
+	case "", "none":
+		direction = "none"
+		enabled = false
+	case "upload", "download", "both":
+		// Valid sync directions.
+	default:
+		writeError(w, http.StatusBadRequest, "direction must be none, upload, download, or both")
 		return
 	}
 
-	interval := req.IntervalMinutes
-	if interval == 0 {
-		interval = defaultScheduleIntMin
-	}
-	if interval < minScheduleIntervalMin || interval > maxScheduleIntervalMin {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("interval_minutes must be between %d and %d", minScheduleIntervalMin, maxScheduleIntervalMin))
-		return
-	}
+	// Sync cadence is fixed by the server rather than user-configurable.
+	interval := defaultScheduleIntMin
 
 	now := time.Now().UTC()
 	if s.deps.DB == nil {
@@ -761,7 +759,7 @@ func (s *server) handleUpsertSyncSchedule(w http.ResponseWriter, r *http.Request
 				UserID:          demoUserID,
 				LogbookID:       logbookID,
 				Provider:        provider,
-				Enabled:         req.Enabled,
+				Enabled:         enabled,
 				IntervalMinutes: interval,
 				Direction:       direction,
 				CreatedAt:       now,
@@ -783,7 +781,7 @@ func (s *server) handleUpsertSyncSchedule(w http.ResponseWriter, r *http.Request
 	switch {
 	case err == nil:
 		sched.UserID = userID
-		sched.Enabled = req.Enabled
+		sched.Enabled = enabled
 		sched.IntervalMinutes = interval
 		sched.Direction = direction
 		sched.UpdatedAt = now
@@ -804,7 +802,7 @@ func (s *server) handleUpsertSyncSchedule(w http.ResponseWriter, r *http.Request
 			UserID:          userID,
 			LogbookID:       logbookID,
 			Provider:        provider,
-			Enabled:         req.Enabled,
+			Enabled:         enabled,
 			IntervalMinutes: interval,
 			Direction:       direction,
 			CreatedAt:       now,

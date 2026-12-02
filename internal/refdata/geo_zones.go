@@ -44,6 +44,7 @@ type GridLookupResult struct {
 	Lon         float64 `json:"lon"`
 	CQZone      int     `json:"cq_zone"`
 	ITUZone     int     `json:"itu_zone"`
+	DXCC        int     `json:"dxcc"`
 	State       string  `json:"state"`
 	County      string  `json:"county"`
 	CountryCode string  `json:"country_code"`
@@ -174,6 +175,10 @@ func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupRes
 
 	if res.Source == "zones_only" && nomErr == nil && (res.CountryCode != "" || res.County != "") {
 		res.Source = "nominatim"
+	}
+
+	if res.CountryCode != "" {
+		res.DXCC = radio.DXCCFromCountryCode(res.CountryCode, res.State, lat, lon)
 	}
 
 	if ctx.Err() == nil {

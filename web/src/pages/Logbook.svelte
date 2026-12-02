@@ -1121,6 +1121,9 @@
     if (trimmed.length < 4) return;
     const info = await lookupGrid(trimmed);
     if (!info || !editDraft) return;
+    if (info.dxcc && !String(editDraft.dxcc || '').trim()) {
+      editDraft.dxcc = String(info.dxcc);
+    }
     if (info.cq_zone && !String(editDraft.cq_zone || '').trim()) {
       editDraft.cq_zone = String(info.cq_zone);
     }

@@ -55,7 +55,6 @@
     { tab: 'locations', label: 'Station Locations' },
     { tab: 'radios', label: 'Radios' },
     { tab: 'antennas', label: 'Antennas' },
-    { tab: 'providers', label: 'Sync & Schedules' },
     { tab: 'lotw-certs', label: 'LoTW Certificates' },
     { tab: 'api-keys', label: 'API Keys' }
   ];

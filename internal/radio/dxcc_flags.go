@@ -1,5 +1,7 @@
 package radio
 
+import "strings"
+
 // dxccFlagCodes maps ADIF DXCC entity numbers to lowercase ISO 3166-1 alpha-2
 // or ISO 3166-2 subdivision codes supported by the bundled flag-icons SVG set.
 // Adapted from Wavelog's DxccFlag table (MIT) and extended with territories
@@ -381,4 +383,145 @@ func DXCCCountryCode(adif int) string {
 		return ""
 	}
 	return dxccFlagCodes[adif]
+}
+
+// primaryDXCCByISO maps ISO 3166-1 alpha-2 codes that have multiple DXCC
+// entities (mainland + islands/territories) to their primary mainland entity.
+var primaryDXCCByISO = map[string]int{
+	"as": 9,   // American Samoa
+	"au": 150, // Australia
+	"bq": 520, // Bonaire
+	"br": 108, // Brazil
+	"ca": 1,   // Canada
+	"cl": 112, // Chile
+	"cn": 318, // China
+	"co": 116, // Colombia
+	"cr": 308, // Costa Rica
+	"cz": 503, // Czech Republic
+	"de": 230, // Federal Republic of Germany
+	"ec": 120, // Ecuador
+	"es": 281, // Spain
+	"fi": 224, // Finland
+	"fj": 176, // Fiji
+	"fr": 227, // France
+	"gb": 223, // England
+	"gr": 236, // Greece
+	"hn": 80,  // Honduras
+	"in": 324, // India
+	"it": 248, // Italy
+	"jp": 339, // Japan
+	"ki": 301, // Western Kiribati
+	"mu": 165, // Mauritius
+	"mx": 50,  // Mexico
+	"my": 299, // West Malaysia
+	"na": 464, // Namibia
+	"nc": 162, // New Caledonia
+	"no": 266, // Norway
+	"nz": 170, // New Zealand
+	"pf": 175, // French Polynesia
+	"pn": 172, // Pitcairn Island
+	"pr": 202, // Puerto Rico
+	"ps": 510, // Palestine
+	"pt": 272, // Portugal
+	"ru": 54,  // European Russia
+	"sb": 185, // Solomon Islands
+	"sc": 379, // Seychelles
+	"tw": 386, // Taiwan
+	"tz": 470, // Tanzania
+	"us": 291, // United States
+	"ve": 148, // Venezuela
+	"ye": 492, // Yemen
+	"za": 462, // South Africa
+}
+
+var isoToSingleDXCC = func() map[string]int {
+	m := make(map[string]int, len(dxccFlagCodes))
+	for adif, code := range dxccFlagCodes {
+		if _, multi := primaryDXCCByISO[code]; multi {
+			continue
+		}
+		if prev, exists := m[code]; !exists || adif < prev {
+			m[code] = adif
+		}
+	}
+	return m
+}()
+
+// DXCCFromCountryCode resolves an ADIF DXCC entity number from an ISO 3166-1
+// alpha-2 country code, optional state/subdivision code, and coordinates.
+func DXCCFromCountryCode(countryCode, state string, lat, lon float64) int {
+	cc := strings.ToLower(strings.TrimSpace(countryCode))
+	if cc == "" {
+		return 0
+	}
+	st := strings.ToUpper(strings.TrimSpace(state))
+
+	switch cc {
+	case "us":
+		if st == "AK" || (lat > 51 && lon < -125) {
+			return 6 // Alaska
+		}
+		if st == "HI" || (lat < 25 && lon < -150) {
+			return 110 // Hawaii
+		}
+		return 291
+	case "ru":
+		if lat >= 54.0 && lat <= 55.5 && lon >= 19.5 && lon <= 23.0 {
+			return 126 // Kaliningrad
+		}
+		if lon >= 60.0 {
+			return 15 // Asiatic Russia
+		}
+		return 54 // European Russia
+	case "gb":
+		switch st {
+		case "SCT":
+			return 279 // Scotland
+		case "WLS":
+			return 294 // Wales
+		case "NIR":
+			return 265 // Northern Ireland
+		default:
+			return 223 // England
+		}
+	case "es":
+		if st == "CN" || (lat < 30 && lon < -13) {
+			return 29 // Canary Islands
+		}
+		if st == "IB" {
+			return 21 // Balearic Islands
+		}
+		if st == "CE" || st == "ML" {
+			return 32 // Ceuta & Melilla
+		}
+		return 281
+	case "pt":
+		if lon < -24.0 {
+			return 149 // Azores
+		}
+		if lat < 34.0 {
+			return 256 // Madeira Islands
+		}
+		return 272
+	case "my":
+		if lon > 108.0 {
+			return 46 // East Malaysia
+		}
+		return 299 // West Malaysia
+	case "it":
+		if lon >= 8.0 && lon <= 10.0 && lat >= 38.8 && lat <= 41.4 {
+			return 225 // Sardinia
+		}
+		return 248
+	case "fr":
+		if lon >= 8.4 && lon <= 9.6 && lat >= 41.3 && lat <= 43.1 {
+			return 214 // Corsica
+		}
+		return 227
+	}
+
+	if adif, ok := primaryDXCCByISO[cc]; ok {
+		return adif
+	}
+	return isoToSingleDXCC[cc]
 }
