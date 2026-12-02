@@ -360,6 +360,8 @@
   let lookingUpLocGrid = $state(false);
   let showReapplyConfirm = $state(false);
   let reapplyConfirmed = $state(false);
+  let confirmingDeleteLocation = $state(false);
+  let deletingLocation = $state(false);
 
   // Radios & Antennas state
   let radiosList = $state([]);
@@ -942,6 +944,7 @@
     locTagPickerValue = '';
     showReapplyConfirm = false;
     reapplyConfirmed = false;
+    confirmingDeleteLocation = false;
   }
 
   function selectLocation(loc) {
@@ -980,6 +983,7 @@
     locTagPickerValue = '';
     showReapplyConfirm = false;
     reapplyConfirmed = false;
+    confirmingDeleteLocation = false;
     clearFeedback();
   }
 
@@ -1487,6 +1491,29 @@
         err instanceof ApiError ? err.message : 'Could not save station location. Try again.';
     } finally {
       savingSection = '';
+    }
+  }
+
+  async function handleDeleteLocation() {
+    clearFeedback();
+    const locId = selectedLocationId;
+    const deletedName = locName.trim() || 'station location';
+    if (!locId) return;
+
+    deletingLocation = true;
+    try {
+      await api.delete(`/locations/${encodeURIComponent(locId)}`);
+      confirmingDeleteLocation = false;
+      selectedLocationId = '';
+      creatingLocation = false;
+      await loadAllLocations();
+      await refreshParent();
+      sectionMessage = `Deleted station location "${deletedName}".`;
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not delete station location. Try again.';
+    } finally {
+      deletingLocation = false;
     }
   }
 
@@ -4402,7 +4429,7 @@
                 </div>
               </div>
 
-              <div class="flex justify-end gap-2">
+              <div class="flex flex-wrap items-center justify-end gap-2">
                 {#if creatingLocation && unifiedLocations.length > 0}
                   <button
                     type="button"
@@ -4412,7 +4439,11 @@
                     Cancel
                   </button>
                 {/if}
-                <button type="submit" class="btn btn-primary" disabled={savingSection === 'locations'}>
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  disabled={savingSection === 'locations' || deletingLocation}
+                >
                   {#if savingSection === 'locations'}
                     Saving...
                   {:else if creatingLocation || !selectedLocationId}
@@ -4421,7 +4452,48 @@
                     Save station location
                   {/if}
                 </button>
+                {#if !creatingLocation && selectedLocationId}
+                  <button
+                    type="button"
+                    class="btn btn-danger"
+                    disabled={savingSection === 'locations' || deletingLocation}
+                    onclick={() => {
+                      confirmingDeleteLocation = !confirmingDeleteLocation;
+                      clearFeedback();
+                    }}
+                  >
+                    <Trash2 class="w-4 h-4" aria-hidden="true" />
+                    <span>Delete location</span>
+                  </button>
+                {/if}
               </div>
+
+              {#if confirmingDeleteLocation && !creatingLocation && selectedLocationId}
+                <div class="p-3 border border-alert/40 bg-alert/10 rounded-md flex flex-wrap items-center justify-between gap-3">
+                  <p class="text-xs text-ink">
+                    Delete <strong>{locName || 'this location'}</strong> and any stored location sync credentials? Existing QSOs keep their snapshotted station details.
+                  </p>
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={deletingLocation}
+                      onclick={() => (confirmingDeleteLocation = false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      disabled={deletingLocation}
+                      onclick={handleDeleteLocation}
+                    >
+                      <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{deletingLocation ? 'Deleting...' : 'Confirm delete'}</span>
+                    </button>
+                  </div>
+                </div>
+              {/if}
             </form>
 
             {#if !creatingLocation && selectedLocationId}

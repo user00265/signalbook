@@ -1251,6 +1251,73 @@ func (s *server) handleUpdateTopLevelLocation(w http.ResponseWriter, r *http.Req
 	})
 }
 
+func (s *server) handleDeleteTopLevelLocation(w http.ResponseWriter, r *http.Request) {
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	locID := strings.TrimSpace(chi.URLParam(r, "locId"))
+	if locID == "" {
+		writeError(w, http.StatusBadRequest, "location ID is required")
+		return
+	}
+
+	var loc model.StationLocation
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", locID).First(&loc).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "station location not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load station location for delete", "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station location")
+		return
+	}
+
+	if loc.OwnerType == "logbook" {
+		clubOwnerID := strings.TrimSpace(loc.OwnerID)
+		if _, _, allowed := s.requireLogbookRole(w, r, clubOwnerID, authz.ActionManageLocations); !allowed {
+			return
+		}
+	} else if strings.TrimSpace(loc.OwnerID) != userID {
+		writeError(w, http.StatusForbidden, "you do not own this station location")
+		return
+	}
+
+	var qsoCount int64
+	if err := s.deps.DB.WithContext(r.Context()).
+		Model(&model.QSO{}).
+		Where("station_location_id = ?", locID).
+		Count(&qsoCount).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to count QSOs for station location delete", "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete station location")
+		return
+	}
+
+	if err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("station_location_id = ?", locID).
+			Delete(&model.StationLocationCredential{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("station_location_id = ?", locID).
+			Delete(&model.LogbookStationLocation{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", locID).Delete(&model.StationLocation{}).Error
+	}); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to delete station location", "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete station location")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":        locID,
+		"deleted":   true,
+		"qso_count": qsoCount,
+	})
+}
+
 func (s *server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	if !s.requireDB(w) {
 		return
