@@ -1,4 +1,5 @@
 <script>
+  import { RefreshCw } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDate, formatNumber } from '../lib/format.js';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
@@ -86,7 +87,8 @@
         bind:value={searchQuery}
       />
       <button type="button" class="btn btn-sm" onclick={() => loadDXpeditions()}>
-        Refresh
+        <RefreshCw class="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Refresh</span>
       </button>
     </div>
   </div>

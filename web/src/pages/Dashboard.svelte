@@ -1,4 +1,5 @@
 <script>
+  import { Plus } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDate, formatDateTime, formatNumber } from '../lib/format.js';
   import { formatHzToMHz } from '../lib/rst.js';
@@ -346,7 +347,8 @@
     {#if onNavigate}
       <div class="flex items-center gap-2">
         <button type="button" class="btn btn-primary btn-sm" onclick={() => goTo('log-qso')}>
-          Log QSO
+          <Plus class="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Log QSO</span>
         </button>
       </div>
     {/if}

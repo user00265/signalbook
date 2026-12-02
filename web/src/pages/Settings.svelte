@@ -1,5 +1,5 @@
 <script>
-  import { Pencil, Trash2 } from '@lucide/svelte';
+  import { Copy, Pencil, Plus, RefreshCw, Save, Trash2 } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import { formatNumbersInText } from '../lib/format.js';
   import { lookupGrid } from '../lib/refdata.js';
@@ -2982,11 +2982,13 @@
                       <td>
                         <button
                           type="button"
-                          class="btn btn-sm btn-danger"
+                          class="btn btn-sm btn-danger btn-icon-sm"
                           disabled={deletingProviderId === acct.id}
+                          title={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                          aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
                           onclick={() => handleDeleteProviderAccount(acct)}
                         >
-                          {deletingProviderId === acct.id ? 'Removing...' : 'Remove'}
+                          <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       </td>
                     </tr>
@@ -3773,7 +3775,8 @@
                             disabled={savingLogbookSyncProvider === spec.value}
                             onclick={() => handleSaveLogbookSyncRow(spec.value)}
                           >
-                            {savingLogbookSyncProvider === spec.value ? 'Saving...' : 'Save'}
+                            <Save class="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{savingLogbookSyncProvider === spec.value ? 'Saving...' : 'Save'}</span>
                           </button>
                         </td>
                       </tr>
@@ -3918,7 +3921,8 @@
             </p>
           </div>
           <button type="button" class="btn btn-sm" onclick={startNewLocation}>
-            New location
+            <Plus class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>New location</span>
           </button>
         </div>
 
@@ -4017,7 +4021,8 @@
                         class="btn btn-sm"
                         onclick={() => copyLocation(loc)}
                       >
-                        Copy location
+                        <Copy class="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copy location</span>
                       </button>
                     </div>
                   </div>
@@ -5114,15 +5119,18 @@
                               title={superseded ? 'Superseded certificates cannot be renewed' : cert.expired ? 'Expired certificates cannot be renewed' : 'Request certificate renewal'}
                               onclick={() => startRenewalConfirm(cert)}
                             >
-                              Renew (.tq5)
+                              <RefreshCw class="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Renew (.tq5)</span>
                             </button>
                             <button
                               type="button"
-                              class="btn btn-danger btn-sm"
+                              class="btn btn-danger btn-sm btn-icon-sm"
                               disabled={deletingCertId === cert.id}
+                              title={`Delete certificate for ${cert.callsign}`}
+                              aria-label={`Delete certificate for ${cert.callsign}`}
                               onclick={() => handleDeleteLoTWCert(cert)}
                             >
-                              {deletingCertId === cert.id ? 'Deleting...' : 'Delete'}
+                              <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           </div>
                         </td>

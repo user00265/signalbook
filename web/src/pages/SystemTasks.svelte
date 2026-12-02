@@ -1,4 +1,5 @@
 <script>
+  import { Play, Power, RefreshCw } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import { formatNumbersInText } from '../lib/format.js';
   import StateBox from '../lib/components/StateBox.svelte';
@@ -333,7 +334,8 @@
         />
       {/if}
       <button type="button" class="btn btn-sm" disabled={loading} onclick={() => loadSystem()}>
-        {loading ? 'Refreshing...' : 'Refresh'}
+        <RefreshCw class="w-3.5 h-3.5" aria-hidden="true" />
+        <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
       </button>
     </div>
   </div>
@@ -488,11 +490,14 @@
                           aria-pressed={task.enabled}
                           onclick={() => handleToggleTask(task)}
                         >
-                          {togglingTask === task.name
-                            ? 'Saving...'
-                            : task.enabled
-                              ? 'Disable'
-                              : 'Enable'}
+                          <Power class="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {togglingTask === task.name
+                              ? 'Saving...'
+                              : task.enabled
+                                ? 'Disable'
+                                : 'Enable'}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -501,7 +506,8 @@
                           title={task.enabled ? `Queue ${task.label} now` : 'Enable this task before running it'}
                           onclick={() => handleRunTask(task)}
                         >
-                          {runningTask === task.name ? 'Queuing...' : 'Run now'}
+                          <Play class="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{runningTask === task.name ? 'Queuing...' : 'Run now'}</span>
                         </button>
                       </div>
                     </td>

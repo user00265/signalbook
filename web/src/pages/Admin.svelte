@@ -1,5 +1,5 @@
 <script>
-  import { Pencil, Trash2 } from '@lucide/svelte';
+  import { LockOpen, Pencil, Send, Trash2 } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
@@ -837,10 +837,16 @@
                   <td class="text-right">
                     <div class="inline-flex flex-wrap gap-1 justify-end">
                       {#if u.invite_pending}
-                        <button type="button" class="btn btn-sm" onclick={() => handleResendInvite(u)}>Resend invite</button>
+                        <button type="button" class="btn btn-sm" onclick={() => handleResendInvite(u)}>
+                          <Send class="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Resend invite</span>
+                        </button>
                       {:else}
                         {#if u.locked_until || u.failed_login_count > 0}
-                          <button type="button" class="btn btn-sm" onclick={() => handleUnlockUser(u)}>Unlock</button>
+                          <button type="button" class="btn btn-sm" onclick={() => handleUnlockUser(u)}>
+                            <LockOpen class="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Unlock</span>
+                          </button>
                         {/if}
                         <button
                           type="button"

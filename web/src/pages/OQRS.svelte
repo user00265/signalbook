@@ -1,5 +1,5 @@
 <script>
-  import { X } from '@lucide/svelte';
+  import { RefreshCw, X } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
@@ -403,7 +403,8 @@
 
     <div class="flex items-center gap-2">
       <button type="button" class="btn btn-sm" onclick={loadRequests} disabled={loading || !logbookId}>
-        {loading ? 'Refreshing...' : 'Refresh'}
+        <RefreshCw class="w-3.5 h-3.5" aria-hidden="true" />
+        <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
       </button>
     </div>
   </div>
