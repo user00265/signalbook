@@ -2848,9 +2848,9 @@
           <div class="field">
             <label for="pref-units">Measurement units</label>
             <select id="pref-units" class="select" bind:value={prefUnits}>
-              <option value="">Instance default ({instanceDefaults.default_units || 'km'})</option>
-              <option value="km">Kilometers (km)</option>
-              <option value="mi">Miles (mi)</option>
+              <option value="">Instance default: {instanceDefaults.default_units === 'mi' ? 'Imperial' : 'Metric'}</option>
+              <option value="km">Metric (km / kmh)</option>
+              <option value="mi">Imperial (mi / mph)</option>
             </select>
           </div>
           <div class="field">

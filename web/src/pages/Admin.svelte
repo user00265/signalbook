@@ -532,8 +532,8 @@
           <div class="field">
             <label for="admin-units">Default measurement units</label>
             <select id="admin-units" bind:value={settings.default_units}>
-              <option value="km">Kilometers (km)</option>
-              <option value="mi">Miles (mi)</option>
+              <option value="km">Metric (km / kmh)</option>
+              <option value="mi">Imperial (mi / mph)</option>
             </select>
           </div>
           <div class="field">
