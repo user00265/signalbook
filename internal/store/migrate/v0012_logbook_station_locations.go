@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -93,13 +94,14 @@ func v0012LogbookStationLocationsMigration(gormDB *gorm.DB) *goose.Migration {
 
 			now := time.Now().UTC()
 			for _, loc := range locs {
-				if loc.OwnerID == "" && loc.LogbookID != "" {
-					if lb, ok := lbByID[loc.LogbookID]; ok {
+				lbID := strings.TrimSpace(loc.LogbookID)
+				if strings.TrimSpace(loc.OwnerID) == "" && lbID != "" {
+					if lb, ok := lbByID[lbID]; ok {
 						ownerType := "user"
-						ownerID := lb.CreatedBy
+						ownerID := strings.TrimSpace(lb.CreatedBy)
 						if lb.IsClub {
 							ownerType = "logbook"
-							ownerID = lb.ID
+							ownerID = strings.TrimSpace(lb.ID)
 						}
 						if err := db.Table("station_locations").
 							Where("id = ?", loc.ID).
@@ -112,7 +114,7 @@ func v0012LogbookStationLocationsMigration(gormDB *gorm.DB) *goose.Migration {
 					}
 				}
 
-				if loc.LogbookID != "" {
+				if lbID != "" {
 					linkID, err := id.New()
 					if err != nil {
 						return err
@@ -123,7 +125,7 @@ func v0012LogbookStationLocationsMigration(gormDB *gorm.DB) *goose.Migration {
 					}
 					link := v0012LogbookStationLocation{
 						ID:                linkID,
-						LogbookID:         loc.LogbookID,
+						LogbookID:         lbID,
 						StationLocationID: loc.ID,
 						IsDefault:         loc.IsDefault,
 						CreatedAt:         createdAt,

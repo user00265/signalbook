@@ -1148,17 +1148,18 @@ func (s *server) handleUpdateTopLevelLocation(w http.ResponseWriter, r *http.Req
 	var primaryLB model.Logbook
 	var targetLBIDs []string
 	if loc.OwnerType == "logbook" {
-		if _, _, allowed := s.requireLogbookRole(w, r, loc.OwnerID, authz.ActionManageLocations); !allowed {
+		clubOwnerID := strings.TrimSpace(loc.OwnerID)
+		if _, _, allowed := s.requireLogbookRole(w, r, clubOwnerID, authz.ActionManageLocations); !allowed {
 			return
 		}
-		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", loc.OwnerID).First(&primaryLB).Error; err != nil {
-			s.deps.Logger.ErrorContext(r.Context(), "failed to load club logbook for location update", "logbook_id", loc.OwnerID, "error", err)
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", clubOwnerID).First(&primaryLB).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load club logbook for location update", "logbook_id", clubOwnerID, "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to load club logbook")
 			return
 		}
 		targetLBIDs = []string{primaryLB.ID}
 	} else {
-		if loc.OwnerID != userID {
+		if strings.TrimSpace(loc.OwnerID) != userID {
 			writeError(w, http.StatusForbidden, "you do not own this station location")
 			return
 		}
@@ -1922,14 +1923,33 @@ func (s *server) handleListAllLocations(w http.ResponseWriter, r *http.Request) 
 		memberLBIDs = append(memberLBIDs, m.LogbookID)
 	}
 
+	var linkedLocIDs []string
+	if len(memberLBIDs) > 0 {
+		if err := s.deps.DB.WithContext(r.Context()).
+			Model(&model.LogbookStationLocation{}).
+			Where("logbook_id IN ?", memberLBIDs).
+			Distinct("station_location_id").
+			Pluck("station_location_id", &linkedLocIDs).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load linked station location ids", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load station locations")
+			return
+		}
+	}
+
 	var locations []model.StationLocation
 	q := s.deps.DB.WithContext(r.Context()).Model(&model.StationLocation{})
-	if len(memberLBIDs) > 0 {
+	switch {
+	case len(memberLBIDs) > 0 && len(linkedLocIDs) > 0:
+		q = q.Where(
+			"(owner_type = ? AND owner_id = ?) OR (owner_type = ? AND owner_id IN ?) OR id IN ?",
+			"user", userID, "logbook", memberLBIDs, linkedLocIDs,
+		)
+	case len(memberLBIDs) > 0:
 		q = q.Where(
 			"(owner_type = ? AND owner_id = ?) OR (owner_type = ? AND owner_id IN ?)",
 			"user", userID, "logbook", memberLBIDs,
 		)
-	} else {
+	default:
 		q = q.Where("owner_type = ? AND owner_id = ?", "user", userID)
 	}
 	if err := q.Order("name ASC, created_at ASC").Find(&locations).Error; err != nil {
