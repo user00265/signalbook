@@ -167,8 +167,10 @@ func (s *Service) resolveObserverCoords(ctx context.Context, logbookIDs []string
 	}
 	var loc model.StationLocation
 	if err := s.db.WithContext(ctx).
-		Where("logbook_id IN ? AND gridsquare <> ''", logbookIDs).
-		Order("is_default DESC, created_at ASC").
+		Model(&model.StationLocation{}).
+		Joins("JOIN logbook_station_locations lsl ON lsl.station_location_id = station_locations.id").
+		Where("lsl.logbook_id IN ? AND station_locations.gridsquare <> ''", logbookIDs).
+		Order("lsl.is_default DESC, station_locations.created_at ASC").
 		First(&loc).Error; err == nil {
 		if lat, lon, ok := radio.GridToLatLon(loc.Gridsquare); ok {
 			return lat, lon, true
