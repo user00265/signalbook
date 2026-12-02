@@ -29,7 +29,7 @@
     { id: 'statistics', path: '/statistics', label: 'Statistics', description: 'Contact totals by band, mode, year, and DXCC entity.' },
     { id: 'awards', path: '/awards', label: 'Awards', description: 'Progress toward DXCC, WAS, VUCC, IOTA, SOTA, POTA, and other awards.' },
     { id: 'satellites', path: '/satellites', label: 'Satellites', description: 'Pass predictions, TLE freshness, and AMSAT transponder reports.' },
-    { id: 'dxpeditions', path: '/dxpeditions', label: 'Active DXpeditions', description: 'Active and upcoming DXpeditions from NG3K.' },
+    { id: 'dxpeditions', path: '/dxpeditions', label: 'DXpeditions', description: 'Ongoing and upcoming DXpeditions from NG3K.' },
     { id: 'contests', path: '/contests', label: 'Contests', description: 'Ongoing and upcoming contests from WA7BNM Contest Calendar.' },
     { id: 'import-export', path: '/import-export', label: 'Import & export', description: 'ADIF and SimpleFLE imports, exports, and QSL card batches.' },
     { id: 'settings', path: '/settings', label: 'Settings', description: 'Callsigns, preferences, station locations, logbook members, and sync providers.' },
@@ -1693,7 +1693,7 @@
                     class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
                     onclick={() => navigateToRoute('dxpeditions')}
                   >
-                    Active DXpeditions
+                    DXpeditions
                   </button>
                   <button
                     type="button"
@@ -2028,7 +2028,7 @@
             <div class="flex flex-col gap-1">
               <div class="px-2 text-xs font-semibold text-muted">Tools</div>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('satellites')}>Satellites & passes</button>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('dxpeditions')}>Active DXpeditions</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('dxpeditions')}>DXpeditions</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('contests')}>Contests</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}>Import & export</button>
               {#if currentUser?.is_admin}

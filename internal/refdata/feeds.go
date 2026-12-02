@@ -118,6 +118,67 @@ type DXpeditionItem struct {
 	Link        string `json:"link"`
 	Description string `json:"description"`
 	PubDate     string `json:"pub_date,omitempty"`
+	StartDate   string `json:"start_date,omitempty"`
+	EndDate     string `json:"end_date,omitempty"`
+	InProgress  bool   `json:"in_progress,omitempty"`
+	Ended       bool   `json:"-"`
+}
+
+var (
+	// Cross-year: "Nov 26, 2026-Jan 6, 2027"
+	reDXPCrossYear = regexp.MustCompile(`(?i)\b([A-Za-z]{3}\s+\d{1,2},\s*\d{4})\s*-\s*([A-Za-z]{3}\s+\d{1,2},\s*\d{4})\b`)
+	// Cross-month: "Oct 22-Dec 2, 2026"
+	reDXPCrossMonth = regexp.MustCompile(`(?i)\b([A-Za-z]{3})\s+(\d{1,2})\s*-\s*([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})\b`)
+	// Same-month: "Dec 5-15, 2026"
+	reDXPSameMonth = regexp.MustCompile(`(?i)\b([A-Za-z]{3})\s+(\d{1,2})\s*-\s*(\d{1,2}),\s*(\d{4})\b`)
+	// Single-day: "Dec 5, 2026"
+	reDXPSingleDay = regexp.MustCompile(`(?i)\b([A-Za-z]{3}\s+\d{1,2},\s*\d{4})\b`)
+)
+
+// EnrichDXpeditionWindow parses NG3K ADXO date ranges into StartDate, EndDate,
+// InProgress, and Ended relative to today's UTC date.
+func EnrichDXpeditionWindow(item *DXpeditionItem, now time.Time) {
+	if item == nil {
+		return
+	}
+	today := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+
+	var startTime, endTime *time.Time
+	if item.StartDate != "" && item.EndDate != "" {
+		startTime = ParseFlexibleTime(item.StartDate)
+		endTime = ParseFlexibleTime(item.EndDate)
+	}
+	if startTime == nil || endTime == nil {
+		text := item.Title + " " + item.Description
+		switch {
+		case reDXPCrossYear.MatchString(text):
+			m := reDXPCrossYear.FindStringSubmatch(text)
+			startTime = ParseFlexibleTime(m[1])
+			endTime = ParseFlexibleTime(m[2])
+		case reDXPCrossMonth.MatchString(text):
+			m := reDXPCrossMonth.FindStringSubmatch(text)
+			startTime = ParseFlexibleTime(fmt.Sprintf("%s %s, %s", m[1], m[2], m[5]))
+			endTime = ParseFlexibleTime(fmt.Sprintf("%s %s, %s", m[3], m[4], m[5]))
+		case reDXPSameMonth.MatchString(text):
+			m := reDXPSameMonth.FindStringSubmatch(text)
+			startTime = ParseFlexibleTime(fmt.Sprintf("%s %s, %s", m[1], m[2], m[4]))
+			endTime = ParseFlexibleTime(fmt.Sprintf("%s %s, %s", m[1], m[3], m[4]))
+		case reDXPSingleDay.MatchString(text):
+			m := reDXPSingleDay.FindStringSubmatch(text)
+			startTime = ParseFlexibleTime(m[1])
+			endTime = startTime
+		}
+	}
+
+	if startTime == nil || endTime == nil {
+		return
+	}
+	startDay := time.Date(startTime.Year(), startTime.Month(), startTime.Day(), 0, 0, 0, 0, time.UTC)
+	endDay := time.Date(endTime.Year(), endTime.Month(), endTime.Day(), 0, 0, 0, 0, time.UTC)
+	item.StartDate = startDay.Format("2006-01-02")
+	item.EndDate = endDay.Format("2006-01-02")
+	item.InProgress = !today.Before(startDay) && !today.After(endDay)
+	item.Ended = today.After(endDay)
 }
 
 type rssFeed struct {

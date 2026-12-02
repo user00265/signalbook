@@ -133,7 +133,20 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	solar := s.loadDashboardSolar(ctx)
-	dxpeditions := s.loadCachedDXpeditions(ctx)
+	allDXP := s.loadCachedDXpeditions(ctx)
+	dxpeditions := make([]refdata.DXpeditionItem, 0, len(allDXP))
+	for _, d := range allDXP {
+		if d.InProgress {
+			dxpeditions = append(dxpeditions, d)
+		}
+	}
+	if len(dxpeditions) == 0 {
+		for _, d := range allDXP {
+			if !d.Ended {
+				dxpeditions = append(dxpeditions, d)
+			}
+		}
+	}
 	allContests := s.loadCachedContests(ctx)
 	now := time.Now().UTC()
 	upcomingContests := make([]refdata.ContestItem, 0, len(allContests))
@@ -358,6 +371,10 @@ func (s *server) loadCachedDXpeditions(ctx context.Context) []refdata.DXpedition
 		s.deps.Logger.WarnContext(ctx, "failed to decode cached DXpeditions feed", "error", err)
 		return make([]refdata.DXpeditionItem, 0)
 	}
+	now := time.Now().UTC()
+	for i := range items {
+		refdata.EnrichDXpeditionWindow(&items[i], now)
+	}
 	return items
 }
 
@@ -386,19 +403,39 @@ func (s *server) loadCachedContests(ctx context.Context) []refdata.ContestItem {
 
 func (s *server) handleRefdataDXpeditions(w http.ResponseWriter, r *http.Request) {
 	if s.deps.DB == nil {
+		ongoing := []map[string]any{
+			{"call": "3Y0K", "entity": "Bouvet Island", "country_code": "bv", "start_date": "2026-12-01", "end_date": "2026-12-14", "modes": "CW, SSB, FT8", "qsl_via": "M0OXO", "in_progress": true},
+			{"call": "VP6G", "entity": "Pitcairn Island", "country_code": "pn", "start_date": "2026-11-26", "end_date": "2026-12-05", "modes": "CW, FT8", "qsl_via": "LoTW", "in_progress": true},
+		}
+		upcoming := []map[string]any{
+			{"call": "XR0Z", "entity": "Juan Fernandez Islands", "country_code": "cl", "start_date": "2026-12-05", "end_date": "2026-12-15", "modes": "CW, SSB, FT8", "qsl_via": "LoTW", "in_progress": false},
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"items": []map[string]any{
-				{"call": "3Y0K", "entity": "Bouvet Island", "country_code": "bv", "start_date": "2026-12-01", "end_date": "2026-12-14", "modes": "CW, SSB, FT8", "qsl_via": "M0OXO"},
-				{"call": "VP6G", "entity": "Pitcairn Island", "country_code": "pn", "start_date": "2026-11-26", "end_date": "2026-12-05", "modes": "CW, FT8", "qsl_via": "LoTW"},
-				{"call": "FT4YM", "entity": "Antarctica", "country_code": "aq", "start_date": "2026-11-20", "end_date": "2026-12-20", "modes": "SSB, FT8", "qsl_via": "F5PFP"},
-			},
+			"ongoing":  ongoing,
+			"upcoming": upcoming,
+			"items":    append(append([]map[string]any{}, ongoing...), upcoming...),
 		})
 		return
 	}
 
-	items := s.loadCachedDXpeditions(r.Context())
+	all := s.loadCachedDXpeditions(r.Context())
+	ongoing := make([]refdata.DXpeditionItem, 0)
+	upcoming := make([]refdata.DXpeditionItem, 0)
+	for _, item := range all {
+		if item.Ended {
+			continue
+		}
+		if item.InProgress {
+			ongoing = append(ongoing, item)
+		} else {
+			upcoming = append(upcoming, item)
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items,
+		"ongoing":  ongoing,
+		"upcoming": upcoming,
+		"items":    append(append([]refdata.DXpeditionItem{}, ongoing...), upcoming...),
 	})
 }
 
