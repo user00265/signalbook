@@ -843,6 +843,15 @@
     const lookupCache = new Map();
     let lookupFailed = 0;
 
+    const lookupWarnings = new Set();
+    const recordWarnings = (res) => {
+      if (Array.isArray(res?.warnings)) {
+        for (const w of res.warnings) {
+          if (w) lookupWarnings.add(String(w));
+        }
+      }
+    };
+
     for (let i = 0; i < uniqueCalls.length; i += 1) {
       const call = uniqueCalls[i];
       bulkCallbookProgress = `Looking up ${i + 1}/${uniqueCalls.length} unique calls (${call})...`;
@@ -853,6 +862,7 @@
         const res = await api.get(`/callbook/${encodeURIComponent(call)}`);
         if (res && typeof res === 'object') {
           lookupCache.set(call, res);
+          recordWarnings(res);
         }
       } catch (err) {
         if (err?.status === 429) {
@@ -861,6 +871,7 @@
             const retryRes = await api.get(`/callbook/${encodeURIComponent(call)}`);
             if (retryRes && typeof retryRes === 'object') {
               lookupCache.set(call, retryRes);
+              recordWarnings(retryRes);
               continue;
             }
           } catch {
@@ -936,13 +947,19 @@
     bulkCallbookProgress = '';
     bulkBusy = false;
     const lookupFailNote = lookupFailed > 0 ? `, ${lookupFailed} callbook lookups failed` : '';
+    const warningNote = lookupWarnings.size > 0 ? Array.from(lookupWarnings).join(' ') : '';
     if (failedCount > 0) {
-      actionError = `Updated ${updatedCount} contacts from callbook; ${failedCount} failed, ${skippedCount} unchanged${lookupFailNote}.`;
-    } else if (updatedCount === 0) {
-      actionNotice = `No empty fields to fill across ${selectedVisibleQsos.length} selected ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}${lookupFailNote}.`;
+      actionError = `Updated ${updatedCount} contacts from callbook; ${failedCount} failed, ${skippedCount} unchanged${lookupFailNote}.${warningNote ? ` ${warningNote}` : ''}`;
     } else {
-      actionNotice = `Updated ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'} from callbook (${skippedCount} already complete or not found${lookupFailNote}).`;
-      clearSelection();
+      if (warningNote) {
+        actionError = warningNote;
+      }
+      if (updatedCount === 0) {
+        actionNotice = `No ${forceOverwrite ? 'fields changed' : 'empty fields to fill'} across ${selectedVisibleQsos.length} selected ${selectedVisibleQsos.length === 1 ? 'contact' : 'contacts'}${lookupFailNote}.`;
+      } else {
+        actionNotice = `Updated ${updatedCount} ${updatedCount === 1 ? 'contact' : 'contacts'} from callbook (${skippedCount} already complete or not found${lookupFailNote}).`;
+        clearSelection();
+      }
     }
   }
 
@@ -1498,6 +1515,7 @@
     editModalError = '';
     callbookUndoMap = {};
     callbookUpdateNotice = '';
+    callbookUpdateWarnings = [];
     callbookUpdating = false;
     if (editDialogEl && !editDialogEl.open) {
       editDialogEl.showModal();
@@ -1506,6 +1524,7 @@
 
   let callbookUpdating = $state(false);
   let callbookUpdateNotice = $state('');
+  let callbookUpdateWarnings = $state([]);
   let callbookUndoMap = $state({}); // fieldKey -> previous value before callbook update
 
   function isCallbookChanged(field) {
@@ -1530,10 +1549,12 @@
 
     editModalError = '';
     callbookUpdateNotice = '';
+    callbookUpdateWarnings = [];
     callbookUpdating = true;
     try {
       const data = await api.get(`/callbook/${encodeURIComponent(call)}`);
       if (!editDraft) return;
+      callbookUpdateWarnings = Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : [];
 
       const candidates = {
         name: String(data?.name || '').trim(),
@@ -1588,6 +1609,7 @@
     editModalError = '';
     callbookUndoMap = {};
     callbookUpdateNotice = '';
+    callbookUpdateWarnings = [];
     callbookUpdating = false;
   }
 
@@ -2954,6 +2976,13 @@
         {#if callbookUpdateNotice}
           <div class="px-3 py-2 rounded-md border border-worked/40 bg-worked-bg text-ink text-xs" role="status">
             {callbookUpdateNotice}
+          </div>
+        {/if}
+        {#if callbookUpdateWarnings.length > 0}
+          <div class="alert alert-error text-xs flex flex-col gap-1" role="alert">
+            {#each callbookUpdateWarnings as warn}
+              <p class="m-0">{warn}</p>
+            {/each}
           </div>
         {/if}
 

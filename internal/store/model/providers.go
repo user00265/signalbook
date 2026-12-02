@@ -11,10 +11,14 @@ type ProviderAccount struct {
 	Provider  string    `gorm:"type:varchar(32);not null;index" json:"provider"`
 	Label     string    `gorm:"type:varchar(128);not null" json:"label"`
 	Username  string    `gorm:"type:varchar(128)" json:"username"`
-	Secret    string    `gorm:"type:text" encrypt:"true" json:"-"`
-	ExtraJSON string    `gorm:"type:text" encrypt:"true" json:"-"`
-	CreatedAt time.Time `gorm:"not null" json:"created_at"`
-	UpdatedAt time.Time `gorm:"not null" json:"updated_at"`
+	Secret         string     `gorm:"type:text" encrypt:"true" json:"-"`
+	ExtraJSON      string     `gorm:"type:text" encrypt:"true" json:"-"`
+	Disabled       bool       `gorm:"not null;default:false" json:"disabled"`
+	DisabledReason string     `gorm:"type:text" json:"disabled_reason"`
+	DisabledAt     *time.Time `gorm:"" json:"disabled_at"`
+	BlockedUntil   *time.Time `gorm:"" json:"blocked_until"`
+	CreatedAt      time.Time  `gorm:"not null" json:"created_at"`
+	UpdatedAt      time.Time  `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for ProviderAccount.

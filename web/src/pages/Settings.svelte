@@ -2583,6 +2583,114 @@
     }
   }
 
+  let editingProviderAccount = $state(null);
+  let editProviderLabel = $state('');
+  let editProviderUsername = $state('');
+  let editProviderSecret = $state('');
+  let editProviderSaving = $state(false);
+  let editProviderError = $state('');
+  let reenablingAccountId = $state('');
+
+  function openEditProviderAccount(account) {
+    editingProviderAccount = account;
+    editProviderLabel = account.label || '';
+    editProviderUsername = account.username || '';
+    editProviderSecret = '';
+    editProviderError = '';
+  }
+
+  function closeEditProviderAccount() {
+    editingProviderAccount = null;
+    editProviderLabel = '';
+    editProviderUsername = '';
+    editProviderSecret = '';
+    editProviderError = '';
+  }
+
+  async function handleSaveProviderAccountEdit(event) {
+    event.preventDefault();
+    if (!editingProviderAccount) return;
+    editProviderError = '';
+
+    const label = editProviderLabel.trim() || providerLabel(editingProviderAccount.provider);
+    const username = editProviderUsername.trim();
+    if (!username) {
+      editProviderError = 'Username / callsign is required.';
+      return;
+    }
+
+    const payload = {
+      label,
+      username
+    };
+    if (editProviderSecret.trim()) {
+      payload.secret = editProviderSecret;
+    }
+    if (editingProviderAccount.disabled) {
+      payload.disabled = false;
+    }
+
+    editProviderSaving = true;
+    try {
+      const res = await api.put(
+        `/provider-accounts/${encodeURIComponent(editingProviderAccount.id)}`,
+        payload
+      );
+      const updated = res?.account;
+      if (updated) {
+        providerAccounts = providerAccounts.map((item) =>
+          item.id === updated.id ? updated : item
+        );
+      }
+      const msg = `Updated ${providerLabel(editingProviderAccount.provider)} account.`;
+      if (CALLBOOK_PROVIDER_SET.has(editingProviderAccount.provider)) {
+        callbookFeedback = msg;
+      } else {
+        sectionMessage = msg;
+      }
+      closeEditProviderAccount();
+    } catch (err) {
+      editProviderError =
+        err instanceof ApiError ? err.message : 'Could not update provider account. Try again.';
+    } finally {
+      editProviderSaving = false;
+    }
+  }
+
+  async function handleReenableProviderAccount(account) {
+    clearFeedback();
+    callbookError = '';
+    callbookFeedback = '';
+    reenablingAccountId = account.id;
+    try {
+      const res = await api.put(`/provider-accounts/${encodeURIComponent(account.id)}`, {
+        disabled: false
+      });
+      const updated = res?.account;
+      if (updated) {
+        providerAccounts = providerAccounts.map((item) =>
+          item.id === updated.id ? updated : item
+        );
+      }
+      const msg = `Re-enabled ${providerLabel(account.provider)} account.`;
+      if (CALLBOOK_PROVIDER_SET.has(account.provider)) {
+        callbookFeedback = msg;
+      } else {
+        sectionMessage = msg;
+      }
+    } catch (err) {
+      const errMsg =
+        err instanceof ApiError ? err.message : 'Could not re-enable provider account. Try again.';
+      if (CALLBOOK_PROVIDER_SET.has(account.provider)) {
+        callbookError = errMsg;
+      } else {
+        sectionError = errMsg;
+      }
+    } finally {
+      reenablingAccountId = '';
+    }
+  }
+
   async function handleDeleteProviderAccount(account) {
     clearFeedback();
     deletingAccountId = account.id;
@@ -3355,6 +3463,7 @@
                     <th>Provider</th>
                     <th>Label</th>
                     <th>Username</th>
+                    <th>Status</th>
                     <th>Secret</th>
                     <th>Actions</th>
                   </tr>
@@ -3366,22 +3475,58 @@
                       <td>{acct.label || '--'}</td>
                       <td class="mono">{acct.username || '--'}</td>
                       <td>
+                        <div class="flex flex-col gap-1">
+                          <div>
+                            <StatusBadge
+                              variant={acct.disabled ? 'alert' : 'confirmed'}
+                              label={acct.disabled ? 'Disabled' : 'Active'}
+                            />
+                          </div>
+                          {#if acct.disabled && acct.disabled_reason}
+                            <span class="text-xs text-alert max-w-xs break-words">
+                              {acct.disabled_reason}
+                            </span>
+                          {/if}
+                        </div>
+                      </td>
+                      <td>
                         <StatusBadge
                           variant={acct.has_secret ? 'confirmed' : 'unworked'}
                           label={acct.has_secret ? 'Encrypted' : 'None'}
                         />
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-danger btn-icon-sm"
-                          disabled={deletingAccountId === acct.id}
-                          title={`Remove ${acct.label || providerLabel(acct.provider)}`}
-                          aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
-                          onclick={() => handleDeleteProviderAccount(acct)}
-                        >
-                          <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                        <div class="flex items-center gap-1.5">
+                          {#if acct.disabled}
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              disabled={reenablingAccountId === acct.id}
+                              onclick={() => handleReenableProviderAccount(acct)}
+                            >
+                              {reenablingAccountId === acct.id ? 'Enabling...' : 'Re-enable'}
+                            </button>
+                          {/if}
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-icon-sm"
+                            title={`Edit ${acct.label || providerLabel(acct.provider)}`}
+                            aria-label={`Edit ${acct.label || providerLabel(acct.provider)}`}
+                            onclick={() => openEditProviderAccount(acct)}
+                          >
+                            <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-danger btn-icon-sm"
+                            disabled={deletingAccountId === acct.id}
+                            title={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                            aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                            onclick={() => handleDeleteProviderAccount(acct)}
+                          >
+                            <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   {/each}
@@ -4210,6 +4355,7 @@
                         <th>Service</th>
                         <th>Label</th>
                         <th>Username / Callsign</th>
+                        <th>Status</th>
                         <th>Secret</th>
                         <th>Actions</th>
                       </tr>
@@ -4221,20 +4367,58 @@
                           <td>{acct.label || '--'}</td>
                           <td class="mono">{acct.username || '--'}</td>
                           <td>
+                            <div class="flex flex-col gap-1">
+                              <div>
+                                <StatusBadge
+                                  variant={acct.disabled ? 'alert' : 'confirmed'}
+                                  label={acct.disabled ? 'Disabled' : 'Active'}
+                                />
+                              </div>
+                              {#if acct.disabled && acct.disabled_reason}
+                                <span class="text-xs text-alert max-w-xs break-words">
+                                  {acct.disabled_reason}
+                                </span>
+                              {/if}
+                            </div>
+                          </td>
+                          <td>
                             <StatusBadge
                               variant={acct.has_secret ? 'confirmed' : 'unworked'}
                               label={acct.has_secret ? 'Encrypted' : 'None'}
                             />
                           </td>
                           <td>
-                            <button
-                              type="button"
-                              class="btn btn-sm btn-danger"
-                              disabled={deletingAccountId === acct.id}
-                              onclick={() => handleDeleteProviderAccount(acct)}
-                            >
-                              {deletingAccountId === acct.id ? 'Removing...' : 'Remove'}
-                            </button>
+                            <div class="flex items-center gap-1.5">
+                              {#if acct.disabled}
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  disabled={reenablingAccountId === acct.id}
+                                  onclick={() => handleReenableProviderAccount(acct)}
+                                >
+                                  {reenablingAccountId === acct.id ? 'Enabling...' : 'Re-enable'}
+                                </button>
+                              {/if}
+                              <button
+                                type="button"
+                                class="btn btn-sm btn-icon-sm"
+                                title={`Edit ${acct.label || providerLabel(acct.provider)}`}
+                                aria-label={`Edit ${acct.label || providerLabel(acct.provider)}`}
+                                onclick={() => openEditProviderAccount(acct)}
+                              >
+                                <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                class="btn btn-sm btn-danger btn-icon-sm"
+                                disabled={deletingAccountId === acct.id}
+                                title={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                                aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                                onclick={() => handleDeleteProviderAccount(acct)}
+                              >
+                                <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       {/each}
@@ -5862,5 +6046,86 @@
           </div>
           </section>
         </div>
+  {/if}
+
+  {#if editingProviderAccount}
+    <div
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="edit-provider-account-title"
+    >
+      <div class="modal-panel max-w-md w-full">
+        <div class="modal-head">
+          <h2 id="edit-provider-account-title" class="card-title">
+            Edit {providerLabel(editingProviderAccount.provider)} account
+          </h2>
+        </div>
+        <form class="p-4 flex flex-col gap-3" onsubmit={handleSaveProviderAccountEdit} novalidate>
+          {#if editingProviderAccount.disabled}
+            <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+              <p class="font-semibold">Account disabled after authentication failure</p>
+              {#if editingProviderAccount.disabled_reason}
+                <p class="mt-1 break-words">{editingProviderAccount.disabled_reason}</p>
+              {/if}
+              <p class="mt-1 text-muted">Saving changes will clear the disabled flag and re-enable this account.</p>
+            </div>
+          {/if}
+          {#if editProviderError}
+            <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-alert" role="alert">
+              {editProviderError}
+            </div>
+          {/if}
+          <div class="field">
+            <label for="edit-provider-label">Label</label>
+            <input
+              id="edit-provider-label"
+              type="text"
+              class="input"
+              bind:value={editProviderLabel}
+              placeholder={providerLabel(editingProviderAccount.provider)}
+            />
+          </div>
+          <div class="field">
+            <label for="edit-provider-username">Username / Callsign</label>
+            <input
+              id="edit-provider-username"
+              type="text"
+              class="input mono"
+              bind:value={editProviderUsername}
+              autocomplete="username"
+            />
+          </div>
+          <div class="field">
+            <label for="edit-provider-secret">Password / API key</label>
+            <input
+              id="edit-provider-secret"
+              type="password"
+              class="input"
+              bind:value={editProviderSecret}
+              placeholder="Leave empty to keep current password"
+              autocomplete="new-password"
+            />
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              class="btn"
+              disabled={editProviderSaving}
+              onclick={closeEditProviderAccount}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={editProviderSaving}
+            >
+              {editProviderSaving ? 'Saving...' : editingProviderAccount.disabled ? 'Save & re-enable' : 'Save changes'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   {/if}
 </div>

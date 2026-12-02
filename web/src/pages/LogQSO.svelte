@@ -1069,7 +1069,8 @@
         cq_zone: Number(data?.cq_zone) || 0,
         itu_zone: Number(data?.itu_zone) || 0,
         qsl_info: data?.qsl_info || '',
-        source: data?.source || 'callbook'
+        source: data?.source || 'callbook',
+        warnings: Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : []
       };
       liveCallbook = record;
       if (populate) {
@@ -2696,6 +2697,14 @@
                   />
                 </div>
               </div>
+
+              {#if liveCallbook.warnings?.length > 0}
+                <div class="p-2.5 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink flex flex-col gap-1" role="alert">
+                  {#each liveCallbook.warnings as warn}
+                    <p class="m-0">{warn}</p>
+                  {/each}
+                </div>
+              {/if}
 
               <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
                 <div>

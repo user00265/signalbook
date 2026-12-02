@@ -28,15 +28,19 @@ const (
 )
 
 type providerAccountResponse struct {
-	ID        string    `json:"id"`
-	OwnerType string    `json:"owner_type"`
-	OwnerID   string    `json:"owner_id"`
-	Provider  string    `json:"provider"`
-	Label     string    `json:"label"`
-	Username  string    `json:"username"`
-	HasSecret bool      `json:"has_secret"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID             string     `json:"id"`
+	OwnerType      string     `json:"owner_type"`
+	OwnerID        string     `json:"owner_id"`
+	Provider       string     `json:"provider"`
+	Label          string     `json:"label"`
+	Username       string     `json:"username"`
+	HasSecret      bool       `json:"has_secret"`
+	Disabled       bool       `json:"disabled"`
+	DisabledReason string     `json:"disabled_reason,omitempty"`
+	DisabledAt     *time.Time `json:"disabled_at,omitempty"`
+	BlockedUntil   *time.Time `json:"blocked_until,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type createProviderAccountRequest struct {
@@ -47,6 +51,14 @@ type createProviderAccountRequest struct {
 	Username  string `json:"username"`
 	Secret    string `json:"secret"`
 	ExtraJSON string `json:"extra_json"`
+}
+
+type updateProviderAccountRequest struct {
+	Label     *string `json:"label"`
+	Username  *string `json:"username"`
+	Secret    *string `json:"secret"`
+	ExtraJSON *string `json:"extra_json"`
+	Disabled  *bool   `json:"disabled"`
 }
 
 type linkLogbookProviderRequest struct {
@@ -63,15 +75,19 @@ type renewLoTWCertRequest struct {
 
 func toProviderAccountResponse(a model.ProviderAccount) providerAccountResponse {
 	return providerAccountResponse{
-		ID:        a.ID,
-		OwnerType: a.OwnerType,
-		OwnerID:   a.OwnerID,
-		Provider:  a.Provider,
-		Label:     a.Label,
-		Username:  a.Username,
-		HasSecret: a.Secret != "",
-		CreatedAt: a.CreatedAt,
-		UpdatedAt: a.UpdatedAt,
+		ID:             a.ID,
+		OwnerType:      a.OwnerType,
+		OwnerID:        a.OwnerID,
+		Provider:       a.Provider,
+		Label:          a.Label,
+		Username:       a.Username,
+		HasSecret:      a.Secret != "",
+		Disabled:       a.Disabled,
+		DisabledReason: a.DisabledReason,
+		DisabledAt:     a.DisabledAt,
+		BlockedUntil:   a.BlockedUntil,
+		CreatedAt:      a.CreatedAt,
+		UpdatedAt:      a.UpdatedAt,
 	}
 }
 
@@ -302,6 +318,137 @@ func (s *server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
+		"account": toProviderAccountResponse(acct),
+	})
+}
+
+func (s *server) handleUpdateProviderAccount(w http.ResponseWriter, r *http.Request) {
+	accountID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if accountID == "" {
+		writeError(w, http.StatusBadRequest, "provider account ID is required")
+		return
+	}
+
+	var req updateProviderAccountRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if s.deps.DB == nil {
+		now := time.Now().UTC()
+		label := "Updated Account"
+		if req.Label != nil && strings.TrimSpace(*req.Label) != "" {
+			label = strings.TrimSpace(*req.Label)
+		}
+		username := ""
+		if req.Username != nil {
+			username = strings.TrimSpace(*req.Username)
+		}
+		disabled := false
+		if req.Disabled != nil {
+			disabled = *req.Disabled
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"account": providerAccountResponse{
+				ID:        accountID,
+				OwnerType: providerOwnerUser,
+				OwnerID:   "demo-user",
+				Provider:  "qrz_xml",
+				Label:     label,
+				Username:  username,
+				HasSecret: true,
+				Disabled:  disabled,
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		})
+		return
+	}
+
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var acct model.ProviderAccount
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", accountID).First(&acct).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "provider account not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load provider account for update", "account_id", accountID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update provider account")
+		return
+	}
+
+	switch acct.OwnerType {
+	case providerOwnerUser:
+		if strings.TrimSpace(acct.OwnerID) != userID {
+			writeError(w, http.StatusNotFound, "provider account not found")
+			return
+		}
+	case providerOwnerLogbook:
+		if _, _, ok := s.requireLogbookRole(w, r, strings.TrimSpace(acct.OwnerID), authz.ActionManageCredentials); !ok {
+			return
+		}
+	default:
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return
+	}
+
+	oldUsername := acct.Username
+	credsChanged := false
+
+	if req.Label != nil {
+		if v := strings.TrimSpace(*req.Label); v != "" {
+			acct.Label = v
+		}
+	}
+	if req.Username != nil {
+		v := strings.TrimSpace(*req.Username)
+		if v != acct.Username {
+			acct.Username = v
+			credsChanged = true
+		}
+	}
+	if req.Secret != nil && *req.Secret != "" {
+		acct.Secret = *req.Secret
+		credsChanged = true
+	}
+	if req.ExtraJSON != nil {
+		acct.ExtraJSON = *req.ExtraJSON
+	}
+
+	if req.Disabled != nil {
+		acct.Disabled = *req.Disabled
+		if !acct.Disabled {
+			acct.DisabledReason = ""
+			acct.DisabledAt = nil
+			acct.BlockedUntil = nil
+		}
+	} else if credsChanged {
+		// Updating credentials automatically clears any prior auth-failure disable flag.
+		acct.Disabled = false
+		acct.DisabledReason = ""
+		acct.DisabledAt = nil
+		acct.BlockedUntil = nil
+	}
+
+	acct.UpdatedAt = time.Now().UTC()
+	if err := s.deps.DB.WithContext(r.Context()).Save(&acct).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to update provider account", "account_id", accountID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update provider account")
+		return
+	}
+
+	if s.deps.Callbook != nil {
+		s.deps.Callbook.ClearSession(acct.Provider, oldUsername)
+		s.deps.Callbook.ClearSession(acct.Provider, acct.Username)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
 		"account": toProviderAccountResponse(acct),
 	})
 }

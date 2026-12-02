@@ -59,10 +59,11 @@ type Result struct {
 	DXCC     int    `json:"dxcc"`
 	CQZone   int    `json:"cq_zone"`
 	ITUZone  int    `json:"itu_zone"`
-	Email    string `json:"email"`
-	QSLInfo  string `json:"qsl_info"`
-	ImageURL string `json:"image_url"`
-	Source   string `json:"source"`
+	Email    string   `json:"email"`
+	QSLInfo  string   `json:"qsl_info"`
+	ImageURL string   `json:"image_url"`
+	Source   string   `json:"source"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type sessionKey struct {
@@ -139,15 +140,6 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		}
 	}
 
-	cacheKey := userID + ":" + strings.Join(order, ",") + ":" + call
-	if ttlSec > 0 {
-		if cached, ok := s.getCached(ctx, cacheKey); ok {
-			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", cached.Source)
-			return cached, nil
-		}
-		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", call)
-	}
-
 	accounts, err := s.loadUserAccounts(ctx, userID)
 	if err != nil {
 		return Result{}, err
@@ -163,44 +155,85 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		}
 	}
 
-	storeCache := func(r Result) Result {
-		if ttlSec > 0 {
-			s.setCached(ctx, cacheKey, r, time.Duration(ttlSec)*time.Second)
+	activeOrder := make([]string, 0, len(order))
+	for _, name := range order {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "callook":
+			activeOrder = append(activeOrder, "callook")
+		case "qrz", "qrz_xml", "hamqth", "qrzru", "qrzru_xml":
+			provKey := normalizeProviderKey(name)
+			if acct, ok := byProvider[provKey]; ok && !acct.Disabled {
+				activeOrder = append(activeOrder, provKey)
+			}
 		}
+	}
+
+	cacheKey := userID + ":" + strings.Join(activeOrder, ",") + ":" + call
+	if ttlSec > 0 {
+		if cached, ok := s.getCached(ctx, cacheKey); ok {
+			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", cached.Source)
+			cached.Warnings = disabledWarningsBeforeSource(order, byProvider, cached.Source)
+			return cached, nil
+		}
+		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", call)
+	}
+
+	storeCache := func(r Result, warnings []string) Result {
+		if ttlSec > 0 {
+			toStore := r
+			toStore.Warnings = nil
+			s.setCached(ctx, cacheKey, toStore, time.Duration(ttlSec)*time.Second)
+		}
+		r.Warnings = warnings
 		return r
 	}
 
+	var warnings []string
 	for _, name := range order {
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "callook":
 			res, err := s.lookupCallook(ctx, call)
 			if err == nil {
-				return storeCache(res), nil
+				return storeCache(res, warnings), nil
 			}
 			if !errors.Is(err, ErrNotFound) && ctx.Err() == nil {
 				s.logger.WarnContext(ctx, "callook fallback lookup failed", "callsign", call, "error", err)
 			}
 		case "qrz", "qrz_xml", "hamqth", "qrzru", "qrzru_xml":
-			provKey := providerQRZCom
-			switch strings.ToLower(strings.TrimSpace(name)) {
-			case "hamqth":
-				provKey = providerHamQTH
-			case "qrzru", "qrzru_xml":
-				provKey = providerQRZRu
-			}
+			provKey := normalizeProviderKey(name)
 			acct, ok := byProvider[provKey]
 			if !ok {
 				continue
 			}
+			if acct.Disabled {
+				warnings = append(warnings, formatDisabledWarning(acct))
+				continue
+			}
 			res, err := s.lookupProvider(ctx, acct, call)
 			if err == nil {
-				return storeCache(res), nil
+				return storeCache(res, warnings), nil
 			}
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
+			}
+			var authErr *authError
+			if errors.As(err, &authErr) {
+				s.clearSession(provKey, acct.Username)
+				s.disableAccount(ctx, acct, authErr)
+				acct.Disabled = true
+				acct.DisabledReason = authErr.Message
+				acct.BlockedUntil = authErr.BlockedUntil
+				warnings = append(warnings, formatDisabledWarning(acct))
+				s.logger.WarnContext(ctx, "callbook account disabled after auth rejection",
+					"provider", provKey,
+					"account_id", acct.ID,
+					"callsign", call,
+					"reason", authErr.Message,
+				)
+				continue
 			}
 			s.logger.WarnContext(ctx, "callbook provider lookup failed",
 				"provider", provKey,
@@ -211,6 +244,90 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 	}
 
 	return Result{}, ErrNotFound
+}
+
+// ClearSession removes any cached upstream session token for a callbook account.
+func (s *Service) ClearSession(provider, username string) {
+	s.clearSession(provider, username)
+}
+
+func (s *Service) disableAccount(ctx context.Context, acct model.ProviderAccount, ae *authError) {
+	if s.db == nil || acct.ID == "" || ae == nil {
+		return
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"disabled":        true,
+		"disabled_reason": ae.Message,
+		"disabled_at":     &now,
+		"blocked_until":   ae.BlockedUntil,
+		"updated_at":      now,
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.ProviderAccount{}).
+		Where("id = ?", acct.ID).
+		Select("disabled", "disabled_reason", "disabled_at", "blocked_until", "updated_at").
+		Updates(updates).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to persist callbook account disable state",
+			"account_id", acct.ID,
+			"provider", acct.Provider,
+			"error", err,
+		)
+	}
+}
+
+func normalizeProviderKey(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "hamqth":
+		return providerHamQTH
+	case "qrzru", "qrzru_xml":
+		return providerQRZRu
+	default:
+		return providerQRZCom
+	}
+}
+
+func providerDisplayName(provider string) string {
+	switch provider {
+	case providerQRZCom:
+		return sourceQRZCom
+	case providerHamQTH:
+		return sourceHamQTH
+	case providerQRZRu:
+		return sourceQRZRu
+	default:
+		return provider
+	}
+}
+
+func formatDisabledWarning(acct model.ProviderAccount) string {
+	name := providerDisplayName(acct.Provider)
+	reason := strings.TrimSpace(acct.DisabledReason)
+	if reason != "" {
+		return fmt.Sprintf("%s login disabled (%s). Update credentials in Settings → Callbook & Preferences.", name, reason)
+	}
+	return fmt.Sprintf("%s login is disabled. Re-enable or update credentials in Settings → Callbook & Preferences.", name)
+}
+
+func disabledWarningsBeforeSource(order []string, byProvider map[string]model.ProviderAccount, source string) []string {
+	var out []string
+	for _, name := range order {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "callook" {
+			if source == sourceCallook {
+				break
+			}
+			continue
+		}
+		provKey := normalizeProviderKey(lower)
+		if providerDisplayName(provKey) == source {
+			break
+		}
+		if acct, ok := byProvider[provKey]; ok && acct.Disabled {
+			out = append(out, formatDisabledWarning(acct))
+		}
+	}
+	return out
 }
 
 func (s *Service) loadUserAccounts(ctx context.Context, userID string) ([]model.ProviderAccount, error) {

@@ -269,6 +269,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 			authed.Get("/provider-accounts", s.handleListProviderAccounts)
 			authed.Post("/provider-accounts", s.handleCreateProviderAccount)
+			authed.Put("/provider-accounts/{id}", s.handleUpdateProviderAccount)
 			authed.Delete("/provider-accounts/{id}", s.handleDeleteProviderAccount)
 			authed.Get("/logbooks/{id}/providers", s.handleListLogbookProviders)
 			authed.Post("/logbooks/{id}/providers", s.handleLinkLogbookProvider)

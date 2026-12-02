@@ -10,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/user00265/signalbook/internal/radio"
@@ -28,7 +30,53 @@ const (
 	maxResponseBytes = 1 << 20 // 1 MiB
 )
 
-var errSessionExpired = errors.New("callbook: session expired")
+var (
+	errSessionExpired = errors.New("callbook: session expired")
+	blockedUntilRe    = regexp.MustCompile(`(?i)blocked\s+until\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s*UTC`)
+)
+
+// authError indicates an upstream callbook provider rejected credentials,
+// subscription access, or temporarily blocked the account.
+type authError struct {
+	Provider     string
+	Message      string
+	BlockedUntil *time.Time
+}
+
+func (e *authError) Error() string {
+	return fmt.Sprintf("%s auth failed: %s", e.Provider, e.Message)
+}
+
+func newAuthError(provider, msg string) *authError {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		msg = "authentication rejected"
+	}
+	blockedUntil := parseBlockedUntil(msg)
+	if blockedUntil == nil && strings.Contains(strings.ToLower(msg), "connection refused") {
+		// Per QRZ XML spec 1.34: "Connection refused" means login will not succeed for at least 24 hours.
+		t := time.Now().UTC().Add(24 * time.Hour)
+		blockedUntil = &t
+	}
+	return &authError{
+		Provider:     provider,
+		Message:      msg,
+		BlockedUntil: blockedUntil,
+	}
+}
+
+func parseBlockedUntil(msg string) *time.Time {
+	m := blockedUntilRe.FindStringSubmatch(msg)
+	if len(m) < 2 {
+		return nil
+	}
+	t, err := time.Parse("2006-01-02 15:04:05", m[1])
+	if err != nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
+}
 
 func (s *Service) fetchBody(ctx context.Context, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -178,7 +226,7 @@ func (s *Service) lookupQRZCom(ctx context.Context, username, password, call str
 			if msg == "" {
 				msg = "empty session key"
 			}
-			return "", fmt.Errorf("qrz.com auth failed: %s", msg)
+			return "", newAuthError(sourceQRZCom, msg)
 		}
 		return key, nil
 	}
@@ -204,6 +252,9 @@ func (s *Service) lookupQRZCom(ctx context.Context, username, password, call str
 			}
 			if isNotFoundError(errMsg) {
 				return Result{}, ErrNotFound
+			}
+			if isAuthError(errMsg) {
+				return Result{}, newAuthError(sourceQRZCom, errMsg)
 			}
 			return Result{}, fmt.Errorf("qrz.com error: %s", errMsg)
 		}
@@ -244,16 +295,35 @@ func (s *Service) lookupQRZCom(ctx context.Context, username, password, call str
 }
 
 // --- QRZ.ru XML API ---
+// Per https://m.qrz.ru/help/api/xml:
+//   - Login returns <Session><session_id>...</session_id> or <session><errorcode>403</errorcode><error>...</error></session>.
+//   - Callsign query uses id=<session_id>&callsign=<callsign>.
 
 type qrzRuResponse struct {
-	XMLName  xml.Name      `xml:"QRZDatabase"`
-	Session  qrzRuSession  `xml:"Session"`
-	Callsign qrzRuCallsign `xml:"Callsign"`
+	XMLName      xml.Name      `xml:"QRZDatabase"`
+	Session      qrzRuSession  `xml:"Session"`
+	LowerSession qrzRuSession  `xml:"session"`
+	Callsign     qrzRuCallsign `xml:"Callsign"`
 }
 
 type qrzRuSession struct {
-	Key   string `xml:"Key"`
-	Error string `xml:"Error"`
+	SessionID string `xml:"session_id"`
+	Key       string `xml:"Key"`
+	ErrorCode string `xml:"errorcode"`
+	Error     string `xml:"Error"`
+	LowerErr  string `xml:"error"`
+}
+
+func (r qrzRuResponse) sessionKey() string {
+	return firstNonEmpty(r.Session.SessionID, r.LowerSession.SessionID, r.Session.Key, r.LowerSession.Key)
+}
+
+func (r qrzRuResponse) sessionError() string {
+	return firstNonEmpty(r.Session.Error, r.Session.LowerErr, r.LowerSession.Error, r.LowerSession.LowerErr)
+}
+
+func (r qrzRuResponse) sessionErrorCode() string {
+	return firstNonEmpty(r.Session.ErrorCode, r.LowerSession.ErrorCode)
 }
 
 type qrzRuCallsign struct {
@@ -294,20 +364,20 @@ func (s *Service) lookupQRZRu(ctx context.Context, username, password, call stri
 		if err := decodeXML(body, &doc); err != nil {
 			return "", fmt.Errorf("qrz.ru auth decode: %w", err)
 		}
-		key := strings.TrimSpace(doc.Session.Key)
+		key := doc.sessionKey()
 		if key == "" {
-			msg := strings.TrimSpace(doc.Session.Error)
+			msg := doc.sessionError()
 			if msg == "" {
 				msg = "empty session key"
 			}
-			return "", fmt.Errorf("qrz.ru auth failed: %s", msg)
+			return "", newAuthError(sourceQRZRu, msg)
 		}
 		return key, nil
 	}
 
 	queryFn := func(ctx context.Context, key string) (Result, error) {
 		params := url.Values{}
-		params.Set("s", key)
+		params.Set("id", key)
 		params.Set("callsign", call)
 		endpoint := qrzRuCallURL + "?" + params.Encode()
 
@@ -320,12 +390,15 @@ func (s *Service) lookupQRZRu(ctx context.Context, username, password, call stri
 			return Result{}, fmt.Errorf("qrz.ru query decode: %w", err)
 		}
 
-		if errMsg := strings.TrimSpace(doc.Session.Error); errMsg != "" {
+		if errMsg := doc.sessionError(); errMsg != "" {
 			if isSessionError(errMsg) {
 				return Result{}, errSessionExpired
 			}
-			if isNotFoundError(errMsg) {
+			if doc.sessionErrorCode() == "404" || isNotFoundError(errMsg) {
 				return Result{}, ErrNotFound
+			}
+			if doc.sessionErrorCode() == "403" || isAuthError(errMsg) {
+				return Result{}, newAuthError(sourceQRZRu, errMsg)
 			}
 			return Result{}, fmt.Errorf("qrz.ru error: %s", errMsg)
 		}
@@ -415,7 +488,7 @@ func (s *Service) lookupHamQTH(ctx context.Context, username, password, call str
 			if msg == "" {
 				msg = "empty session id"
 			}
-			return "", fmt.Errorf("hamqth auth failed: %s", msg)
+			return "", newAuthError(sourceHamQTH, msg)
 		}
 		return key, nil
 	}
@@ -442,6 +515,9 @@ func (s *Service) lookupHamQTH(ctx context.Context, username, password, call str
 			}
 			if isNotFoundError(errMsg) {
 				return Result{}, ErrNotFound
+			}
+			if isAuthError(errMsg) {
+				return Result{}, newAuthError(sourceHamQTH, errMsg)
 			}
 			return Result{}, fmt.Errorf("hamqth error: %s", errMsg)
 		}
@@ -561,6 +637,22 @@ func isNotFoundError(msg string) bool {
 	lower := strings.ToLower(msg)
 	return strings.Contains(lower, "not found") ||
 		strings.Contains(lower, "no callsign")
+}
+
+func isAuthError(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "username") ||
+		strings.Contains(lower, "password") ||
+		strings.Contains(lower, "incorrect") ||
+		strings.Contains(lower, "wrong user") ||
+		strings.Contains(lower, "non-subscriber") ||
+		strings.Contains(lower, "subscription") ||
+		strings.Contains(lower, "blocked") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "access denied") ||
+		strings.Contains(lower, "disabled") ||
+		strings.Contains(lower, "invalid api") ||
+		strings.Contains(lower, "banned")
 }
 
 func joinName(first, last string) string {

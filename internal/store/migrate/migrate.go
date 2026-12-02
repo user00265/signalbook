@@ -61,6 +61,7 @@ func NewProvider(gormDB *gorm.DB, driver string, logger *slog.Logger) (*goose.Pr
 		v0012LogbookStationLocationsMigration(gormDB),
 		v0013BackfillStationLocationOwnerMigration(gormDB),
 		v0014CallbookCacheMigration(gormDB),
+		v0015ProviderAccountHealthMigration(gormDB),
 	}
 
 	opts := []goose.ProviderOption{
