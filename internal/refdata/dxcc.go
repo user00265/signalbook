@@ -171,8 +171,8 @@ func buildDXCCEntities(raw []clubLogEntity) []model.DXCCEntity {
 			ITUZone:   parseIntDefault(item.ITUZone),
 			Lat:       parseFloatDefault(item.Lat),
 			Lon:       parseFloatDefault(item.Lon),
-			StartDate: parseFlexibleTime(item.Start),
-			EndDate:   parseFlexibleTime(item.End),
+			StartDate: ParseFlexibleTime(item.Start),
+			EndDate:   ParseFlexibleTime(item.End),
 		})
 	}
 	return out
@@ -212,8 +212,8 @@ func buildDXCCPrefixes(raw []clubLogPrefix) []model.DXCCPrefix {
 			Continent: truncateString(strings.ToUpper(strings.TrimSpace(item.Continent)), 8),
 			Lat:       parseFloatDefault(item.Lat),
 			Lon:       parseFloatDefault(item.Lon),
-			StartDate: parseFlexibleTime(item.Start),
-			EndDate:   parseFlexibleTime(item.End),
+			StartDate: ParseFlexibleTime(item.Start),
+			EndDate:   ParseFlexibleTime(item.End),
 		})
 	}
 	return out
@@ -253,8 +253,8 @@ func buildDXCCExceptions(raw []clubLogException) []model.DXCCException {
 			Continent: truncateString(strings.ToUpper(strings.TrimSpace(item.Continent)), 8),
 			Lat:       parseFloatDefault(item.Lat),
 			Lon:       parseFloatDefault(item.Lon),
-			StartDate: parseFlexibleTime(item.Start),
-			EndDate:   parseFlexibleTime(item.End),
+			StartDate: ParseFlexibleTime(item.Start),
+			EndDate:   ParseFlexibleTime(item.End),
 		})
 	}
 	return out

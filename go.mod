@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/anthdm/hollywood v1.0.5
+	github.com/dromara/carbon/v2 v2.7.2
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/hibiken/asynq v0.26.0

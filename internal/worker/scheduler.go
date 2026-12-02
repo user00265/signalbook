@@ -17,6 +17,7 @@ type ScheduledTask struct {
 	Name          string
 	TaskType      string
 	Interval      time.Duration
+	CheckInterval time.Duration
 	LeaseTTL      time.Duration
 	Payload       []byte
 	RunOnStartup  bool
@@ -73,7 +74,11 @@ func (r *Runtime) runScheduledTask(ctx context.Context, task ScheduledTask) {
 		r.tryEnqueueScheduledTask(ctx, task, leaseName, leaseTTL)
 	}
 
-	ticker := time.NewTicker(task.Interval)
+	tickInterval := task.CheckInterval
+	if tickInterval <= 0 {
+		tickInterval = task.Interval
+	}
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 
 	for {

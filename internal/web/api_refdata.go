@@ -280,7 +280,10 @@ func (s *server) loadDashboardSolar(ctx context.Context) dashboardSolarResponse 
 		return resp
 	}
 
-	updated := strings.TrimSpace(snap.SourceUpdated)
+	updated := ""
+	if parsed := refdata.ParseFlexibleTime(snap.SourceUpdated); parsed != nil {
+		updated = parsed.UTC().Format(time.RFC3339)
+	}
 	if updated == "" && !snap.FetchedAt.IsZero() {
 		updated = snap.FetchedAt.UTC().Format(time.RFC3339)
 	}

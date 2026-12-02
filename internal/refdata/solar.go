@@ -120,6 +120,10 @@ func (s *Service) SyncSolar(ctx context.Context) (string, error) {
 	}
 
 	now := time.Now().UTC()
+	sourceUpdated := truncateString(strings.TrimSpace(parsed.SolarData.Updated), 64)
+	if parsedUpdated := ParseFlexibleTime(sourceUpdated); parsedUpdated != nil {
+		sourceUpdated = parsedUpdated.UTC().Format(time.RFC3339)
+	}
 	snap := model.SolarSnapshot{
 		ID:               solarSnapshotID,
 		RawXML:           string(raw),
@@ -132,7 +136,7 @@ func (s *Service) SyncSolar(ctx context.Context) (string, error) {
 		GeomagneticField: truncateString(strings.TrimSpace(parsed.SolarData.Geomag), 32),
 		SignalNoise:      truncateString(strings.TrimSpace(parsed.SolarData.SigNoise), 32),
 		ConditionsJSON:   string(condJSON),
-		SourceUpdated:    truncateString(strings.TrimSpace(parsed.SolarData.Updated), 64),
+		SourceUpdated:    sourceUpdated,
 		FetchedAt:        now,
 		Stale:            false,
 		LastError:        "",

@@ -59,7 +59,7 @@ func (s *Service) SyncLoTWActivity(ctx context.Context) (string, error) {
 		if timePart != "" {
 			tsStr = datePart + " " + timePart
 		}
-		lastAct := parseFlexibleTime(tsStr)
+		lastAct := ParseFlexibleTime(tsStr)
 
 		entry := model.UserActivity{
 			Service:        serviceLoTW,
@@ -132,7 +132,7 @@ func (s *Service) SyncEQSLActivity(ctx context.Context) (string, error) {
 
 		grid := truncateString(strings.ToUpper(strings.TrimSpace(fieldAt(rec, gridIdx))), 12)
 		ag := parseAGFlag(fieldAt(rec, agIdx))
-		lastAct := parseFlexibleTime(fieldAt(rec, dateIdx))
+		lastAct := ParseFlexibleTime(fieldAt(rec, dateIdx))
 
 		entry := model.UserActivity{
 			Service:        serviceEQSL,

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dromara/carbon/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -135,7 +136,9 @@ func (s *Service) RecordTaskRun(ctx context.Context, taskName, cadence, result s
 	if runErr != nil {
 		state.LastError = runErr.Error()
 	} else {
-		state.LastSuccessAt = &now
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skipped:") {
+			state.LastSuccessAt = &now
+		}
 		state.LastError = ""
 	}
 
@@ -190,11 +193,7 @@ func (s *Service) IsTaskDue(ctx context.Context, taskName string, interval time.
 	if state.LastSuccessAt == nil {
 		return true, nil
 	}
-	threshold := interval
-	if threshold > 2*time.Minute {
-		threshold -= time.Minute
-	}
-	return time.Since(*state.LastSuccessAt) >= threshold, nil
+	return time.Since(*state.LastSuccessAt) >= interval, nil
 }
 
 // SetTaskEnabled upserts the enabled flag for a reference data task while
@@ -251,24 +250,32 @@ func gunzipIfNeeded(data []byte) ([]byte, error) {
 	return plain, nil
 }
 
-func parseFlexibleTime(raw string) *time.Time {
+// ParseFlexibleTime parses feed timestamps in RFC3339, ISO, RFC1123/822,
+// HamQSL colonless GMT ("02 Dec 2026 1127 GMT"), or compact ADIF/eQSL
+// date formats into UTC using github.com/dromara/carbon/v2.
+func ParseFlexibleTime(raw string) *time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil
 	}
 
-	layouts := []string{
-		time.RFC3339,
-		"2006-01-02T15:04:05Z",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
+	if c := carbon.Parse(s, carbon.UTC); c.Error == nil && !c.IsZero() {
+		utc := c.StdTime().UTC()
+		return &utc
+	}
+
+	extraLayouts := []string{
+		"02 Jan 2006 1504 MST",
+		"2 Jan 2006 1504 MST",
+		"02 Jan 2006 15:04 MST",
+		"2 Jan 2006 15:04 MST",
 		"20060102",
 		"2006/01/02",
 		"01/02/2006",
 	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			utc := t.UTC()
+	for _, layout := range extraLayouts {
+		if c := carbon.ParseByLayout(s, layout, carbon.UTC); c.Error == nil && !c.IsZero() {
+			utc := c.StdTime().UTC()
 			return &utc
 		}
 	}

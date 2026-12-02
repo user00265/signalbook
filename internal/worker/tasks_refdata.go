@@ -290,12 +290,13 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 			leaseTTL = taskDef.Interval
 		}
 		rt.RegisterSchedule(ScheduledTask{
-			Name:         taskDef.Name,
-			TaskType:     taskDef.Name,
-			Interval:     taskDef.Interval,
-			LeaseTTL:     leaseTTL,
-			RunOnStartup: true,
-			StartupDelay: startupDelay,
+			Name:          taskDef.Name,
+			TaskType:      taskDef.Name,
+			Interval:      taskDef.Interval,
+			CheckInterval: time.Minute,
+			LeaseTTL:      leaseTTL,
+			RunOnStartup:  true,
+			StartupDelay:  startupDelay,
 			ShouldEnqueue: func(ctx context.Context) bool {
 				due, err := svc.IsTaskDue(ctx, taskDef.Name, taskDef.Interval)
 				if err != nil {
