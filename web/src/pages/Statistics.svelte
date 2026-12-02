@@ -459,7 +459,7 @@
                     <div class="flex items-center justify-between gap-2 text-sm">
                       <span class="mono">{item.label}</span>
                       <span class="mono text-muted">
-                        {item.fmtNum(count)} ({item.pct.toFixed(1)}%)
+                        {fmtNum(item.count)} ({item.pct.toFixed(1)}%)
                       </span>
                     </div>
                     <div class="h-2 rounded-full bg-subtle overflow-hidden" aria-hidden="true">
@@ -810,7 +810,7 @@
                     {@const rate = row.total > 0 ? ((row.confirmed / row.total) * 100).toFixed(1) : '0.0'}
                     <tr>
                       <th scope="row" class="mono font-semibold">{row.label}</th>
-                      <td class="num mono">{row.fmtNum(total)}</td>
+                      <td class="num mono">{fmtNum(row.total)}</td>
                       <td class="num mono">{formatQslMetric(row.lotw, row.total)}</td>
                       <td class="num mono">{formatQslMetric(row.qrz, row.total)}</td>
                       <td class="num mono">{formatQslMetric(row.eqsl, row.total)}</td>
@@ -826,7 +826,7 @@
                 <tfoot>
                   <tr class="bg-subtle font-semibold">
                     <th scope="row" class="border-t border-border">Total</th>
-                    <td class="num mono border-t border-border">{qslTotals.fmtNum(total)}</td>
+                    <td class="num mono border-t border-border">{fmtNum(qslTotals.total)}</td>
                     <td class="num mono border-t border-border">{formatQslMetric(qslTotals.lotw, qslTotals.total)}</td>
                     <td class="num mono border-t border-border">{formatQslMetric(qslTotals.qrz, qslTotals.total)}</td>
                     <td class="num mono border-t border-border">{formatQslMetric(qslTotals.eqsl, qslTotals.total)}</td>
