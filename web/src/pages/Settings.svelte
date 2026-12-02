@@ -3338,7 +3338,7 @@
                         <button
                           type="button"
                           class="btn btn-sm btn-danger btn-icon-sm"
-                          disabled={deletingProviderId === acct.id}
+                          disabled={deletingAccountId === acct.id}
                           title={`Remove ${acct.label || providerLabel(acct.provider)}`}
                           aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
                           onclick={() => handleDeleteProviderAccount(acct)}
@@ -4179,10 +4179,10 @@
                             <button
                               type="button"
                               class="btn btn-sm btn-danger"
-                              disabled={deletingProviderId === acct.id}
+                              disabled={deletingAccountId === acct.id}
                               onclick={() => handleDeleteProviderAccount(acct)}
                             >
-                              {deletingProviderId === acct.id ? 'Removing...' : 'Remove'}
+                              {deletingAccountId === acct.id ? 'Removing...' : 'Remove'}
                             </button>
                           </td>
                         </tr>
