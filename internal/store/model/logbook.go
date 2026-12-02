@@ -144,6 +144,14 @@ func (StationLocation) TableName() string {
 	return "station_locations"
 }
 
+// QSOActivity holds computed LoTW and eQSL user activity timestamps attached
+// to QSO API responses from the user_activities reference table.
+type QSOActivity struct {
+	LoTWLastUpload string `json:"lotw_last_upload"`
+	EQSLLastUpload string `json:"eqsl_last_upload"`
+	EQSLAG         bool   `json:"eqsl_ag"`
+}
+
 // QSO represents a logged amateur radio contact with station location snapshots and QSL tracking.
 type QSO struct {
 	ID                  string     `gorm:"type:char(36);primaryKey" json:"id"`
@@ -226,9 +234,10 @@ type QSO struct {
 	DCLQSLRcvd          string     `gorm:"column:dcl_qsl_rcvd;type:varchar(4);not null;default:'N'" json:"dcl_qsl_rcvd"`
 	DCLQSLSentDate      *time.Time `gorm:"column:dcl_qsl_sent_date" json:"dcl_qsl_sent_date"`
 	DCLQSLRcvdDate      *time.Time `gorm:"column:dcl_qsl_rcvd_date" json:"dcl_qsl_rcvd_date"`
-	ExtraADIF           string     `gorm:"type:text" json:"extra_adif"`
-	CreatedAt           time.Time  `gorm:"not null" json:"created_at"`
-	UpdatedAt           time.Time  `gorm:"not null" json:"updated_at"`
+	ExtraADIF           string       `gorm:"type:text" json:"extra_adif"`
+	Activity            *QSOActivity `gorm:"-" json:"activity,omitempty"`
+	CreatedAt           time.Time    `gorm:"not null" json:"created_at"`
+	UpdatedAt           time.Time    `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for QSO.

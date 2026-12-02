@@ -1660,7 +1660,7 @@
                   </div>
                   <div class="inline-flex items-center gap-1.5 shrink-0">
                     <ActivityIndicator service="LoTW" lastSeen={activityForCall.lotw_last_upload} />
-                    <ActivityIndicator service="eQSL" lastSeen={activityForCall.eqsl_last_upload} />
+                    <ActivityIndicator service="eQSL" lastSeen={activityForCall.eqsl_last_upload} ag={Boolean(activityForCall.eqsl_ag)} />
                   </div>
                 {:else}
                   <span class="text-muted">
@@ -2680,6 +2680,7 @@
                   <ActivityIndicator
                     service="eQSL"
                     lastSeen={activityForCall.eqsl_last_upload}
+                    ag={Boolean(activityForCall.eqsl_ag)}
                     showDate={true}
                   />
                 </div>

@@ -239,6 +239,7 @@ func (s *server) computeDashboardMetrics(
 			recentQSOs[i].CountryCode = radio.DXCCCountryCode(recentQSOs[i].DXCC)
 		}
 	}
+	s.attachQSOActivity(ctx, recentQSOs)
 
 	return summary, byBand, byMode, recentQSOs, nil
 }

@@ -12,6 +12,7 @@ import (
 
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -161,6 +162,7 @@ func (s *Service) SyncEQSLActivity(ctx context.Context) (string, error) {
 }
 
 // LookupActivity returns all known service activity records for a callsign keyed by service name.
+// If an exact portable/prefixed callsign is not found for a service, it falls back to the base callsign.
 func (s *Service) LookupActivity(ctx context.Context, callsign string) (map[string]model.UserActivity, error) {
 	call := strings.ToUpper(strings.TrimSpace(callsign))
 	result := make(map[string]model.UserActivity)
@@ -168,14 +170,108 @@ func (s *Service) LookupActivity(ctx context.Context, callsign string) (map[stri
 		return result, nil
 	}
 
+	base := radio.ParseCallsign(call).Base
+	candidates := []string{call}
+	if base != "" && base != call {
+		candidates = append(candidates, base)
+	}
+
 	var rows []model.UserActivity
-	if err := s.db.WithContext(ctx).Where("callsign = ?", call).Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("callsign IN ?", candidates).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("lookup user activity for %s: %w", call, err)
 	}
+	// Apply base callsign first so exact callsign matches always take precedence.
 	for _, row := range rows {
-		result[row.Service] = row
+		if row.Callsign == base && base != call {
+			result[row.Service] = row
+		}
+	}
+	for _, row := range rows {
+		if row.Callsign == call {
+			result[row.Service] = row
+		}
 	}
 	return result, nil
+}
+
+// LookupActivities batch-loads LoTW and eQSL activity for a slice of callsigns
+// in a single query, falling back to each callsign's base callsign when an exact
+// portable/prefixed callsign is not present.
+func (s *Service) LookupActivities(ctx context.Context, callsigns []string) (map[string]*model.QSOActivity, error) {
+	out := make(map[string]*model.QSOActivity)
+	if len(callsigns) == 0 {
+		return out, nil
+	}
+
+	seen := make(map[string]struct{}, len(callsigns)*2)
+	lookupSet := make([]string, 0, len(callsigns)*2)
+	bases := make(map[string]string, len(callsigns))
+
+	for _, raw := range callsigns {
+		call := strings.ToUpper(strings.TrimSpace(raw))
+		if call == "" {
+			continue
+		}
+		if _, ok := seen[call]; !ok {
+			seen[call] = struct{}{}
+			lookupSet = append(lookupSet, call)
+		}
+		base := radio.ParseCallsign(call).Base
+		bases[call] = base
+		if base != "" && base != call {
+			if _, ok := seen[base]; !ok {
+				seen[base] = struct{}{}
+				lookupSet = append(lookupSet, base)
+			}
+		}
+	}
+	if len(lookupSet) == 0 {
+		return out, nil
+	}
+
+	var rows []model.UserActivity
+	if err := s.db.WithContext(ctx).Where("callsign IN ?", lookupSet).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("batch lookup user activities: %w", err)
+	}
+
+	byCallSvc := make(map[string]map[string]model.UserActivity, len(rows))
+	for _, row := range rows {
+		m, ok := byCallSvc[row.Callsign]
+		if !ok {
+			m = make(map[string]model.UserActivity, 2)
+			byCallSvc[row.Callsign] = m
+		}
+		m[row.Service] = row
+	}
+
+	for call, base := range bases {
+		exact := byCallSvc[call]
+		fallback := byCallSvc[base]
+
+		act := &model.QSOActivity{}
+		if rec, ok := exact[serviceLoTW]; ok && rec.LastActivityAt != nil {
+			act.LoTWLastUpload = rec.LastActivityAt.UTC().Format(time.RFC3339)
+		} else if rec, ok := fallback[serviceLoTW]; ok && rec.LastActivityAt != nil {
+			act.LoTWLastUpload = rec.LastActivityAt.UTC().Format(time.RFC3339)
+		}
+
+		if rec, ok := exact[serviceEQSL]; ok {
+			act.EQSLAG = rec.EQSLAG
+			if rec.LastActivityAt != nil {
+				act.EQSLLastUpload = rec.LastActivityAt.UTC().Format(time.RFC3339)
+			}
+		} else if rec, ok := fallback[serviceEQSL]; ok {
+			act.EQSLAG = rec.EQSLAG
+			if rec.LastActivityAt != nil {
+				act.EQSLLastUpload = rec.LastActivityAt.UTC().Format(time.RFC3339)
+			}
+		}
+
+		if act.LoTWLastUpload != "" || act.EQSLLastUpload != "" || act.EQSLAG {
+			out[call] = act
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) upsertUserActivities(ctx context.Context, rows []model.UserActivity) error {

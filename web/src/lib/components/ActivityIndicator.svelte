@@ -25,7 +25,8 @@
   let {
     service = 'LoTW',
     lastSeen = null,
-    showDate = false
+    showDate = false,
+    ag = false
   } = $props();
 
   let letter = $derived.by(() => {
@@ -36,12 +37,13 @@
   });
 
   let parsed = $derived.by(() => {
+    const agSuffix = ag ? ', AG (Authenticity Guaranteed)' : '';
     if (!lastSeen) {
       return {
         tier: 'never',
         isoDate: '',
         ageDays: null,
-        summary: `${service}: never seen`
+        summary: `${service}: never seen${agSuffix}`
       };
     }
     const date = lastSeen instanceof Date ? lastSeen : new Date(lastSeen);
@@ -50,7 +52,7 @@
         tier: 'never',
         isoDate: '',
         ageDays: null,
-        summary: `${service}: never seen`
+        summary: `${service}: never seen${agSuffix}`
       };
     }
     const isoDate = date.toISOString().slice(0, 10);
@@ -71,7 +73,7 @@
       tier,
       isoDate,
       ageDays,
-      summary: `${service} last upload ${isoDate} (${daysText}, ${TIER_STYLES[tier].label})`
+      summary: `${service} last upload ${isoDate} (${daysText}, ${TIER_STYLES[tier].label})${agSuffix}`
     };
   });
 </script>
@@ -82,10 +84,25 @@
   aria-label={parsed.summary}
 >
   <span
-    class="inline-flex items-center justify-center w-5 h-5 rounded-[4px] border text-[11px] font-bold font-mono leading-none select-none shadow-2xs {TIER_STYLES[parsed.tier].bg}"
+    class="relative inline-flex items-center justify-center w-5 h-5 rounded-[4px] border text-[11px] font-bold font-mono leading-none select-none shadow-2xs {TIER_STYLES[parsed.tier].bg}"
     aria-hidden="true"
   >
     {letter}
+    {#if ag}
+      <svg
+        class="absolute -top-1 -right-1 w-2.5 h-2.5 pointer-events-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]"
+        viewBox="0 0 12 12"
+        aria-hidden="true"
+      >
+        <path
+          d="M6 0.6l1.55 3.14 3.47.5-2.51 2.45.59 3.45L6 8.51 2.9 10.14l.59-3.45L.98 4.24l3.47-.5L6 0.6z"
+          fill="#FACC15"
+          stroke="#1B2430"
+          stroke-width="0.9"
+          stroke-linejoin="round"
+        />
+      </svg>
+    {/if}
   </span>
   {#if showDate}
     <span class="text-xs font-mono tabular-nums text-muted">

@@ -1659,7 +1659,7 @@
                 <td class="hidden xl:table-cell">
                   <div class="inline-flex items-center gap-1.5">
                     <ActivityIndicator service="LoTW" lastSeen={qso.activity?.lotw_last_upload} />
-                    <ActivityIndicator service="eQSL" lastSeen={qso.activity?.eqsl_last_upload} />
+                    <ActivityIndicator service="eQSL" lastSeen={qso.activity?.eqsl_last_upload} ag={Boolean(qso.activity?.eqsl_ag)} />
                   </div>
                 </td>
                 <td>

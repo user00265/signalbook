@@ -103,6 +103,7 @@ func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = make([]model.QSO, 0)
 	}
+	s.attachQSOActivity(r.Context(), items)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":            items,
@@ -110,6 +111,32 @@ func (s *server) handleListQSOs(w http.ResponseWriter, r *http.Request) {
 		"next_cursor_time": res.NextCursorTime,
 		"next_cursor_id":   res.NextCursorID,
 	})
+}
+
+func (s *server) attachQSOActivity(ctx context.Context, items []model.QSO) {
+	if s.deps.RefData == nil || len(items) == 0 {
+		return
+	}
+	calls := make([]string, 0, len(items))
+	for i := range items {
+		if c := strings.TrimSpace(items[i].Call); c != "" {
+			calls = append(calls, c)
+		}
+	}
+	if len(calls) == 0 {
+		return
+	}
+	actMap, err := s.deps.RefData.LookupActivities(ctx, calls)
+	if err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to load QSO service activity", "error", err)
+		return
+	}
+	for i := range items {
+		key := strings.ToUpper(strings.TrimSpace(items[i].Call))
+		if act, ok := actMap[key]; ok {
+			items[i].Activity = act
+		}
+	}
 }
 
 type qsoRequest struct {
@@ -212,6 +239,10 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	savedSlice := []model.QSO{saved}
+	s.attachQSOActivity(r.Context(), savedSlice)
+	saved = savedSlice[0]
+
 	status := http.StatusOK
 	if action == qso.ActionAdded {
 		status = http.StatusCreated
@@ -262,6 +293,10 @@ func (s *server) handleGetQSO(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load QSO")
 		return
 	}
+
+	itemSlice := []model.QSO{item}
+	s.attachQSOActivity(r.Context(), itemSlice)
+	item = itemSlice[0]
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"qso": item,
@@ -368,6 +403,10 @@ func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+
+	updatedSlice := []model.QSO{updated}
+	s.attachQSOActivity(r.Context(), updatedSlice)
+	updated = updatedSlice[0]
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"qso": updated,
