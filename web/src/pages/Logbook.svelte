@@ -1,5 +1,5 @@
 <script>
-  import { FolderInput, ListFilter, Mail, Pencil, Plus, Trash2, X } from '@lucide/svelte';
+  import { BookOpen, FolderInput, ListFilter, Mail, Pencil, Plus, Trash2, Undo2, X } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
@@ -1212,8 +1212,86 @@
     }
     editTxPwr = Number(qso.tx_pwr) > 0 ? String(qso.tx_pwr) : '';
     editModalError = '';
+    callbookUndoMap = {};
+    callbookUpdateNotice = '';
+    callbookUpdating = false;
     if (editDialogEl && !editDialogEl.open) {
       editDialogEl.showModal();
+    }
+  }
+
+  let callbookUpdating = $state(false);
+  let callbookUpdateNotice = $state('');
+  let callbookUndoMap = $state({}); // fieldKey -> previous value before callbook update
+
+  function isCallbookChanged(field) {
+    return Object.prototype.hasOwnProperty.call(callbookUndoMap, field);
+  }
+
+  function undoCallbookField(field) {
+    if (!editDraft || !isCallbookChanged(field)) return;
+    editDraft[field] = callbookUndoMap[field];
+    const next = { ...callbookUndoMap };
+    delete next[field];
+    callbookUndoMap = next;
+  }
+
+  async function handleUpdateEditFromCallbook() {
+    if (!editDraft) return;
+    const call = String(editDraft.call || editTarget?.call || '').trim().toUpperCase();
+    if (call.length < 3) {
+      editModalError = 'Enter a valid callsign before looking up the callbook.';
+      return;
+    }
+
+    editModalError = '';
+    callbookUpdateNotice = '';
+    callbookUpdating = true;
+    try {
+      const data = await api.get(`/callbook/${encodeURIComponent(call)}`);
+      if (!editDraft) return;
+
+      const candidates = {
+        name: String(data?.name || '').trim(),
+        qth: String(data?.qth || '').trim(),
+        grid: String(data?.grid || data?.gridsquare || '').trim().toUpperCase(),
+        dxcc: Number(data?.dxcc) > 0 ? String(data.dxcc) : '',
+        country: String(data?.country || '').trim(),
+        cq_zone: Number(data?.cq_zone) > 0 ? String(data.cq_zone) : '',
+        itu_zone: Number(data?.itu_zone) > 0 ? String(data.itu_zone) : '',
+        state: String(data?.state || '').trim().toUpperCase(),
+        county: String(data?.county || '').trim(),
+        iota: String(data?.iota || '').trim().toUpperCase()
+      };
+
+      const nextUndo = { ...callbookUndoMap };
+      let changedCount = 0;
+
+      for (const [field, incoming] of Object.entries(candidates)) {
+        if (!incoming) continue;
+        const current = String(editDraft[field] ?? '').trim();
+        if (current !== incoming) {
+          if (!Object.prototype.hasOwnProperty.call(nextUndo, field)) {
+            nextUndo[field] = editDraft[field] ?? '';
+          }
+          editDraft[field] = incoming;
+          changedCount += 1;
+        }
+      }
+
+      callbookUndoMap = nextUndo;
+      const source = data?.provider || data?.source ? ` (${data.provider || data.source})` : '';
+      if (changedCount > 0) {
+        editActiveTab = 'edit-awards';
+        callbookUpdateNotice = `Updated ${changedCount} ${changedCount === 1 ? 'field' : 'fields'} from callbook${source}. Highlighted fields can be undone individually.`;
+      } else {
+        callbookUpdateNotice = `Callbook${source} matched existing contact details (no fields changed).`;
+      }
+    } catch (err) {
+      editModalError =
+        err instanceof Error ? err.message : 'Unable to look up callsign from callbook.';
+    } finally {
+      callbookUpdating = false;
     }
   }
 
@@ -1224,6 +1302,9 @@
     editTarget = null;
     editDraft = null;
     editModalError = '';
+    callbookUndoMap = {};
+    callbookUpdateNotice = '';
+    callbookUpdating = false;
   }
 
   function handleEditBackdropClick(event) {
@@ -2353,14 +2434,25 @@
             Logged {formatUtc(editTarget.qso_start)}
           </p>
         </div>
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon"
-          aria-label="Close edit dialog"
-          onclick={closeEditModal}
-        >
-          <X class="w-4 h-4" aria-hidden="true" />
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={callbookUpdating || editSaving}
+            onclick={handleUpdateEditFromCallbook}
+          >
+            <BookOpen class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{callbookUpdating ? 'Looking up...' : 'Update from Callbook'}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-icon"
+            aria-label="Close edit dialog"
+            onclick={closeEditModal}
+          >
+            <X class="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div class="px-5 pt-2 bg-subtle border-b border-border-muted">
@@ -2377,6 +2469,11 @@
         {#if editModalError}
           <div class="alert alert-error" role="alert">
             <p>{editModalError}</p>
+          </div>
+        {/if}
+        {#if callbookUpdateNotice}
+          <div class="px-3 py-2 rounded-md border border-worked/40 bg-worked-bg text-ink text-xs" role="status">
+            {callbookUpdateNotice}
           </div>
         {/if}
 
@@ -2580,18 +2677,42 @@
         {:else if editActiveTab === 'edit-awards'}
           <div id="panel-edit-awards" role="tabpanel" aria-labelledby="tab-edit-awards" class="form-grid">
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="field">
-                <label for="edit-name">Operator name</label>
+              <div class="field {isCallbookChanged('name') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-name">Operator name</label>
+                  {#if isCallbookChanged('name')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.name || '(empty)'}"`} onclick={() => undoCallbookField('name')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-name" type="text" class="input" bind:value={editDraft.name} />
               </div>
 
-              <div class="field">
-                <label for="edit-qth">QTH</label>
+              <div class="field {isCallbookChanged('qth') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-qth">QTH</label>
+                  {#if isCallbookChanged('qth')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.qth || '(empty)'}"`} onclick={() => undoCallbookField('qth')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-qth" type="text" class="input" bind:value={editDraft.qth} />
               </div>
 
-              <div class="field">
-                <label for="edit-grid">Grid square</label>
+              <div class="field {isCallbookChanged('grid') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-grid">Grid square</label>
+                  {#if isCallbookChanged('grid')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.grid || '(empty)'}"`} onclick={() => undoCallbookField('grid')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input
                   id="edit-grid"
                   type="text"
@@ -2603,8 +2724,16 @@
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div class="field sm:col-span-2">
-                <label for="edit-dxcc">DXCC</label>
+              <div class="field sm:col-span-2 {isCallbookChanged('dxcc') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-dxcc">DXCC</label>
+                  {#if isCallbookChanged('dxcc')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.dxcc || '(empty)'}"`} onclick={() => undoCallbookField('dxcc')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <DxccSelect
                   id="edit-dxcc"
                   bind:value={editDraft.dxcc}
@@ -2613,37 +2742,85 @@
                 />
               </div>
 
-              <div class="field">
-                <label for="edit-cq">CQ zone</label>
+              <div class="field {isCallbookChanged('cq_zone') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-cq">CQ zone</label>
+                  {#if isCallbookChanged('cq_zone')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.cq_zone || '(empty)'}"`} onclick={() => undoCallbookField('cq_zone')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-cq" type="text" inputmode="numeric" class="input mono" bind:value={editDraft.cq_zone} />
               </div>
 
-              <div class="field">
-                <label for="edit-itu">ITU zone</label>
+              <div class="field {isCallbookChanged('itu_zone') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-itu">ITU zone</label>
+                  {#if isCallbookChanged('itu_zone')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.itu_zone || '(empty)'}"`} onclick={() => undoCallbookField('itu_zone')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-itu" type="text" inputmode="numeric" class="input mono" bind:value={editDraft.itu_zone} />
               </div>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="field">
-                <label for="edit-country">Country</label>
+              <div class="field {isCallbookChanged('country') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-country">Country</label>
+                  {#if isCallbookChanged('country')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.country || '(empty)'}"`} onclick={() => undoCallbookField('country')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-country" type="text" class="input" bind:value={editDraft.country} />
               </div>
 
-              <div class="field">
-                <label for="edit-state">State</label>
+              <div class="field {isCallbookChanged('state') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-state">State</label>
+                  {#if isCallbookChanged('state')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.state || '(empty)'}"`} onclick={() => undoCallbookField('state')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-state" type="text" class="input mono uppercase" bind:value={editDraft.state} />
               </div>
 
-              <div class="field">
-                <label for="edit-county">County</label>
+              <div class="field {isCallbookChanged('county') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-county">County</label>
+                  {#if isCallbookChanged('county')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.county || '(empty)'}"`} onclick={() => undoCallbookField('county')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <input id="edit-county" type="text" class="input" bind:value={editDraft.county} />
               </div>
             </div>
 
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div class="field">
-                <label for="edit-iota">IOTA</label>
+              <div class="field {isCallbookChanged('iota') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
+                <div class="flex items-center justify-between gap-1">
+                  <label for="edit-iota">IOTA</label>
+                  {#if isCallbookChanged('iota')}
+                    <button type="button" class="btn btn-ghost btn-sm h-6 min-h-0 px-1.5 text-xs text-worked" title={`Revert to "${callbookUndoMap.iota || '(empty)'}"`} onclick={() => undoCallbookField('iota')}>
+                      <Undo2 class="w-3 h-3" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  {/if}
+                </div>
                 <AwardRefInput id="edit-iota" program="iota" bind:value={editDraft.iota} placeholder="NA-099" />
               </div>
 
