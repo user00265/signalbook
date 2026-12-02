@@ -866,7 +866,7 @@
               </div>
             {:else}
               <ul class="list-none m-0 p-2 flex flex-col gap-0.5 max-h-80 overflow-y-auto">
-                {#each filteredPaths as item, idx (item.call + '|' + item.band + '|' + (item.qso_start || idx))}
+                {#each filteredPaths as item, idx (`${item.call}|${item.band}|${item.qso_start || ''}|${idx}`)}
                   {@const isSelected = selectedPath?.call === item.call}
                   <li>
                     <button

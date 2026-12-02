@@ -921,7 +921,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each filteredDistanceRecords as rec (rec.call + rec.band + rec.qso_start)}
+                  {#each filteredDistanceRecords as rec, idx (`${rec.call}|${rec.band}|${rec.qso_start || ''}|${idx}`)}
                     {@const isSelected = highlightedDistanceRecord?.call === rec.call && highlightedDistanceRecord?.band === rec.band}
                     <tr class={isSelected ? 'bg-confirmed-bg/35' : ''}>
                       <td class="mono">{rec.band}</td>

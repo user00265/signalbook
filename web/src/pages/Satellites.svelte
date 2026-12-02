@@ -581,7 +581,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each filteredPasses as pass (pass.sat_name + pass.aos_utc)}
+                  {#each filteredPasses as pass, idx (`${pass.sat_name}|${pass.aos_utc}|${idx}`)}
                     <tr>
                       <td>
                         <div class="flex flex-col gap-0.5">
@@ -770,7 +770,7 @@
             />
           {:else}
             <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {#each visibleHamsatAlerts as alert (alert.call + alert.aos_utc)}
+              {#each visibleHamsatAlerts as alert, idx (`${alert.call}|${alert.aos_utc}|${idx}`)}
                 <article class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="inline-flex flex-wrap items-center gap-2">
