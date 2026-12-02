@@ -1,4 +1,5 @@
 <script>
+  import { ChevronDown, Menu, Moon, Search, Sun, User, X } from '@lucide/svelte';
   import { api, ApiError, subscribeProxyWarning, subscribeUnauthorized } from './lib/api.js';
   import { resolveDisplayPrefs } from './lib/format.js';
   import ProxyWarningBanner from './lib/components/ProxyWarningBanner.svelte';
@@ -1521,9 +1522,7 @@
                 onclick={() => toggleMenu('logbook')}
               >
                 <span>Logbook</span>
-                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-                </svg>
+                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
               {#if openMenu === 'logbook'}
@@ -1560,9 +1559,7 @@
                 onclick={() => toggleMenu('qso')}
               >
                 <span>QSO</span>
-                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-                </svg>
+                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
               {#if openMenu === 'qso'}
@@ -1599,9 +1596,7 @@
                 onclick={() => toggleMenu('analytics')}
               >
                 <span>Analytics</span>
-                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-                </svg>
+                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
               {#if openMenu === 'analytics'}
@@ -1645,9 +1640,7 @@
                 onclick={() => toggleMenu('awards')}
               >
                 <span>Awards</span>
-                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-                </svg>
+                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
               {#if openMenu === 'awards'}
@@ -1681,9 +1674,7 @@
                 onclick={() => toggleMenu('tools')}
               >
                 <span>Tools</span>
-                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-                </svg>
+                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
               {#if openMenu === 'tools'}
@@ -1765,17 +1756,7 @@
           <form class="hidden md:flex items-center" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
             <label for="nav-callsign-search" class="sr-only">Search callsign in logbook</label>
             <div class="relative flex items-center">
-              <svg
-                class="w-3.5 h-3.5 text-muted absolute left-2.5 pointer-events-none"
-                viewBox="0 0 16 16"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <path
-                  fill="currentColor"
-                  d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"
-                />
-              </svg>
+              <Search class="w-3.5 h-3.5 text-muted absolute left-2.5 pointer-events-none" aria-hidden="true" />
               <input
                 id="nav-callsign-search"
                 type="search"
@@ -1805,19 +1786,9 @@
             title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           >
             {#if theme === 'dark'}
-              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path
-                  fill="currentColor"
-                  d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.06 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Zm3.536-1.464a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 0 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061ZM2.343 2.343a.75.75 0 0 1 1.061 0l1.06 1.061a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-1.06-1.06a.75.75 0 0 1 0-1.06Z"
-                />
-              </svg>
+              <Sun class="w-4 h-4" aria-hidden="true" />
             {:else}
-              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path
-                  fill="currentColor"
-                  d="M9.598 1.591a.749.749 0 0 1 .785-.175 7.001 7.001 0 1 1-8.967 8.967.75.75 0 0 1 .961-.96 5.5 5.5 0 0 0 7.046-7.046.75.75 0 0 1 .175-.786Zm1.616 1.945a7 7 0 0 1-7.678 7.678 5.499 5.499 0 1 0 7.678-7.678Z"
-                />
-              </svg>
+              <Moon class="w-4 h-4" aria-hidden="true" />
             {/if}
           </button>
 
@@ -1841,9 +1812,7 @@
               {:else}
                 <span class="truncate text-muted">All logbooks</span>
               {/if}
-              <svg class="w-3.5 h-3.5 opacity-70 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-              </svg>
+              <ChevronDown class="w-3.5 h-3.5 opacity-70 shrink-0" aria-hidden="true" />
             </button>
 
             {#if openMenu === 'active-logbook'}
@@ -1935,13 +1904,8 @@
               title={`${operatorDisplayName}${operatorDisplayName !== operatorCallsign ? ` (${operatorCallsign})` : ''}`}
               onclick={() => toggleMenu('operator')}
             >
-              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
-              </svg>
-              <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
-              </svg>
+              <User class="w-4 h-4" aria-hidden="true" />
+              <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
             </button>
 
             {#if openMenu === 'operator'}
@@ -1990,19 +1954,9 @@
             }}
           >
             {#if mobileNavOpen}
-              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path
-                  fill="currentColor"
-                  d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
-                />
-              </svg>
+              <X class="w-4 h-4" aria-hidden="true" />
             {:else}
-              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path
-                  fill="currentColor"
-                  d="M1 2.75A.75.75 0 0 1 1.75 2h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 2.75Zm0 5A.75.75 0 0 1 1.75 7h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 7.75ZM1.75 12h12.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Z"
-                />
-              </svg>
+              <Menu class="w-4 h-4" aria-hidden="true" />
             {/if}
           </button>
         </div>

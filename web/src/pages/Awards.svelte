@@ -1,4 +1,5 @@
 <script>
+  import { Check, CircleDot } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatNumber } from '../lib/format.js';
   import FlagIcon from '../lib/components/FlagIcon.svelte';
@@ -714,16 +715,7 @@
               class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border border-confirmed/35 bg-confirmed-bg text-confirmed font-mono text-xs font-semibold leading-tight"
               aria-hidden="true"
             >
-              <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
-                <path
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M2.2 6.2 4.8 8.8 9.8 3.2"
-                />
-              </svg>
+              <Check class="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>C</span>
             </span>
             <span>Confirmed</span>
@@ -734,9 +726,7 @@
               class="inline-flex items-center justify-center gap-1 min-w-9 px-1.5 py-0.5 rounded-sm border border-worked/35 bg-worked-bg text-worked font-mono text-xs font-semibold leading-tight"
               aria-hidden="true"
             >
-              <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" focusable="false">
-                <circle cx="6" cy="6" r="3" fill="currentColor" />
-              </svg>
+              <CircleDot class="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>W</span>
             </span>
             <span>Worked</span>
@@ -794,16 +784,7 @@
                             title={`${row.entity} ${band}: Confirmed`}
                             aria-label={`${row.entity} ${band}: Confirmed`}
                           >
-                            <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                              <path
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                d="M2.2 6.2 4.8 8.8 9.8 3.2"
-                              />
-                            </svg>
+                            <Check class="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>C</span>
                           </span>
                         {:else if state === 'worked'}
@@ -812,9 +793,7 @@
                             title={`${row.entity} ${band}: Worked`}
                             aria-label={`${row.entity} ${band}: Worked`}
                           >
-                            <svg class="w-3 h-3 shrink-0" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                              <circle cx="6" cy="6" r="3" fill="currentColor" />
-                            </svg>
+                            <CircleDot class="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>W</span>
                           </span>
                         {:else}

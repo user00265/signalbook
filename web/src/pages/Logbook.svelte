@@ -1,4 +1,5 @@
 <script>
+  import { ListFilter, X } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
@@ -1343,12 +1344,7 @@
           aria-controls="logbook-filters-panel"
           onclick={() => (filtersOpen = !filtersOpen)}
         >
-          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <path
-              fill="currentColor"
-              d="M.75 3h14.5a.75.75 0 0 1 0 1.5H.75a.75.75 0 0 1 0-1.5ZM3 7.75A.75.75 0 0 1 3.75 7h8.5a.75.75 0 0 1 0 1.5h-8.5A.75.75 0 0 1 3 7.75Zm3 4a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z"
-            />
-          </svg>
+          <ListFilter class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>Filters</span>
           {#if activeFilterCount > 0}
             <span class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-accent-contrast text-[11px] font-bold mono leading-none">
@@ -1786,12 +1782,7 @@
           aria-label="Close QSL dialog"
           onclick={closeQslModal}
         >
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-            <path
-              fill="currentColor"
-              d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
-            />
-          </svg>
+          <X class="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -2083,12 +2074,7 @@
           aria-label="Close edit dialog"
           onclick={closeEditModal}
         >
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-            <path
-              fill="currentColor"
-              d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
-            />
-          </svg>
+          <X class="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -2537,12 +2523,7 @@
           aria-label="Close QSO detail dialog"
           onclick={closeDetailModal}
         >
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-            <path
-              fill="currentColor"
-              d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"
-            />
-          </svg>
+          <X class="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 

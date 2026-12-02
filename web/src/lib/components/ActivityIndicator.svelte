@@ -1,4 +1,6 @@
 <script>
+  import { Star } from '@lucide/svelte';
+
   const TIER_STYLES = {
     fresh: {
       bg: 'bg-[#0969DA] text-white border-[#0969DA]',
@@ -89,19 +91,13 @@
   >
     {letter}
     {#if ag}
-      <svg
+      <Star
         class="absolute -top-1 -right-1 w-2.5 h-2.5 pointer-events-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]"
-        viewBox="0 0 12 12"
+        fill="#FACC15"
+        color="#1B2430"
+        strokeWidth={2}
         aria-hidden="true"
-      >
-        <path
-          d="M6 0.6l1.55 3.14 3.47.5-2.51 2.45.59 3.45L6 8.51 2.9 10.14l.59-3.45L.98 4.24l3.47-.5L6 0.6z"
-          fill="#FACC15"
-          stroke="#1B2430"
-          stroke-width="0.9"
-          stroke-linejoin="round"
-        />
-      </svg>
+      />
     {/if}
   </span>
   {#if showDate}

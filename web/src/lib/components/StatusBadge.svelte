@@ -1,4 +1,6 @@
 <script>
+  import { Circle, CircleCheck, CircleDot, Clock, TriangleAlert } from '@lucide/svelte';
+
   const VARIANT_META = {
     confirmed: {
       defaultLabel: 'Confirmed',
@@ -38,44 +40,15 @@
   title={title || text}
 >
   {#if safeVariant === 'confirmed'}
-    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm3.28 4.78-3.9 4.2a.75.75 0 0 1-1.08.02L4.72 8.92a.75.75 0 1 1 1.06-1.06l1.03 1.03 3.37-3.63a.75.75 0 1 1 1.1 1.02Z"
-      />
-    </svg>
+    <CircleCheck class="w-3 h-3 shrink-0" aria-hidden="true" />
   {:else if safeVariant === 'worked'}
-    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM8 3a5 5 0 0 1 0 10V3Z"
-      />
-    </svg>
+    <CircleDot class="w-3 h-3 shrink-0" aria-hidden="true" />
   {:else if safeVariant === 'queued'}
-    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm.75 3.25a.75.75 0 0 0-1.5 0v3.5c0 .2.08.39.22.53l2.15 2.15a.75.75 0 1 0 1.06-1.06L8.75 7.94V4.75Z"
-      />
-    </svg>
+    <Clock class="w-3 h-3 shrink-0" aria-hidden="true" />
   {:else if safeVariant === 'alert'}
-    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575L6.457 1.047ZM8 5a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 8 5Zm0 7.75a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
-      />
-    </svg>
+    <TriangleAlert class="w-3 h-3 shrink-0" aria-hidden="true" />
   {:else}
-    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <circle
-        cx="8"
-        cy="8"
-        r="5.25"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-      />
-    </svg>
+    <Circle class="w-3 h-3 shrink-0" aria-hidden="true" />
   {/if}
   <span>{text}</span>
 </span>

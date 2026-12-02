@@ -1,4 +1,6 @@
 <script>
+  import { TriangleAlert } from '@lucide/svelte';
+
   let {
     visible = false,
     docsUrl = '/documentation/reverse-proxy.md'
@@ -11,12 +13,7 @@
     role="alert"
     aria-live="polite"
   >
-    <svg class="w-4 h-4 mt-0.5 text-alert shrink-0" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575L6.457 1.047ZM8 5a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 8 5Zm0 7.75a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
-      />
-    </svg>
+    <TriangleAlert class="w-4 h-4 mt-0.5 text-alert shrink-0" aria-hidden="true" />
     <p class="m-0">
       <strong>Untrusted reverse proxy detected.</strong>
       Signal Book received forwarded client headers from a peer outside

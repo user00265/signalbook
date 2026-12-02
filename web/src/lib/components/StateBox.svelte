@@ -1,4 +1,6 @@
 <script>
+  import { Inbox, LoaderCircle, TriangleAlert } from '@lucide/svelte';
+
   let {
     state = 'empty',
     title = '',
@@ -32,29 +34,11 @@
     aria-hidden="true"
   >
     {#if state === 'loading'}
-      <span class="w-6 h-6 rounded-full border-2 border-border border-t-accent animate-spin"></span>
+      <LoaderCircle class="w-6 h-6 text-accent animate-spin" aria-hidden="true" />
     {:else if state === 'error'}
-      <svg class="w-7 h-7" viewBox="0 0 24 24" focusable="false">
-        <path
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"
-        />
-      </svg>
+      <TriangleAlert class="w-7 h-7" aria-hidden="true" />
     {:else}
-      <svg class="w-7 h-7" viewBox="0 0 24 24" focusable="false">
-        <path
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          d="M4 7h16M4 12h16M4 17h10"
-        />
-      </svg>
+      <Inbox class="w-7 h-7" aria-hidden="true" />
     {/if}
   </div>
 
