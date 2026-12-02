@@ -6,6 +6,8 @@
   import TabBar from './lib/components/TabBar.svelte';
   import Admin from './pages/Admin.svelte';
   import Awards from './pages/Awards.svelte';
+  import Contests from './pages/Contests.svelte';
+  import DXpeditions from './pages/DXpeditions.svelte';
   import Dashboard from './pages/Dashboard.svelte';
   import ImportExport from './pages/ImportExport.svelte';
   import LogQSO from './pages/LogQSO.svelte';
@@ -26,6 +28,8 @@
     { id: 'statistics', path: '/statistics', label: 'Statistics', description: 'Contact totals by band, mode, year, and DXCC entity.' },
     { id: 'awards', path: '/awards', label: 'Awards', description: 'Progress toward DXCC, WAS, VUCC, IOTA, SOTA, POTA, and other awards.' },
     { id: 'satellites', path: '/satellites', label: 'Satellites', description: 'Pass predictions, TLE freshness, and AMSAT transponder reports.' },
+    { id: 'dxpeditions', path: '/dxpeditions', label: 'Active DXpeditions', description: 'Active and upcoming DXpeditions from NG3K.' },
+    { id: 'contests', path: '/contests', label: 'Contests', description: 'Ongoing and upcoming contests from WA7BNM Contest Calendar.' },
     { id: 'import-export', path: '/import-export', label: 'Import & export', description: 'ADIF and SimpleFLE imports, exports, and QSL card batches.' },
     { id: 'settings', path: '/settings', label: 'Settings', description: 'Callsigns, preferences, station locations, logbook members, and sync providers.' },
     { id: 'admin', path: '/admin', label: 'Application settings', description: 'Instance-wide configuration, email, map tiles, users, modes, contests, and scheduled tasks.' },
@@ -332,7 +336,14 @@
     if (groupId === 'qso') return currentRoute === 'log-qso' || (currentRoute === 'import-export' && importInitialTab === 'simplefle');
     if (groupId === 'analytics') return currentRoute === 'statistics' || currentRoute === 'maps';
     if (groupId === 'awards') return currentRoute === 'awards';
-    if (groupId === 'tools') return currentRoute === 'satellites' || currentRoute === 'import-export';
+    if (groupId === 'tools') {
+      return (
+        currentRoute === 'satellites' ||
+        currentRoute === 'dxpeditions' ||
+        currentRoute === 'contests' ||
+        currentRoute === 'import-export'
+      );
+    }
     if (groupId === 'admin') return currentRoute === 'admin' || currentRoute === 'system-tasks';
     if (groupId === 'operator') return currentRoute === 'settings';
     return false;
@@ -1689,6 +1700,20 @@
                   <button
                     type="button"
                     class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('dxpeditions')}
+                  >
+                    Active DXpeditions
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('contests')}
+                  >
+                    Contests
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
                     onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}
                   >
                     Import & export
@@ -1760,6 +1785,41 @@
               />
             </div>
           </form>
+
+          <!-- Live UTC clock -->
+          <div
+            class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-subtle text-xs mono tabular-nums whitespace-nowrap"
+            aria-label="Current UTC time"
+            title={utcNow.date}
+          >
+            <span class="hidden 2xl:inline text-muted">{utcNow.date}</span>
+            <span class="font-medium text-ink">{utcNow.time}</span>
+          </div>
+
+          <!-- Theme toggle button -->
+          <button
+            type="button"
+            class="inline-flex items-center justify-center w-8 h-8 rounded-md border border-border bg-surface hover:bg-subtle text-ink cursor-pointer transition-colors shrink-0"
+            onclick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {#if theme === 'dark'}
+              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  fill="currentColor"
+                  d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.06 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Zm3.536-1.464a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 0 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061ZM2.343 2.343a.75.75 0 0 1 1.061 0l1.06 1.061a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-1.06-1.06a.75.75 0 0 1 0-1.06Z"
+                />
+              </svg>
+            {:else}
+              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  fill="currentColor"
+                  d="M9.598 1.591a.749.749 0 0 1 .785-.175 7.001 7.001 0 1 1-8.967 8.967.75.75 0 0 1 .961-.96 5.5 5.5 0 0 0 7.046-7.046.75.75 0 0 1 .175-.786Zm1.616 1.945a7 7 0 0 1-7.678 7.678 5.499 5.499 0 1 0 7.678-7.678Z"
+                />
+              </svg>
+            {/if}
+          </button>
 
           <!-- Active Logbook / Station / Radio context selector -->
           <div class="relative hidden sm:block">
@@ -1862,59 +1922,23 @@
             {/if}
           </div>
 
-          <!-- Live UTC clock -->
-          <div
-            class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-subtle text-xs mono tabular-nums whitespace-nowrap"
-            aria-label="Current UTC time"
-            title={utcNow.date}
-          >
-            <span class="hidden 2xl:inline text-muted">{utcNow.date}</span>
-            <span class="font-medium text-ink">{utcNow.time}</span>
-          </div>
-
-          <!-- Theme toggle button -->
-          <button
-            type="button"
-            class="inline-flex items-center justify-center w-8 h-8 rounded-md border border-border bg-surface hover:bg-subtle text-ink cursor-pointer transition-colors shrink-0"
-            onclick={toggleTheme}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          >
-            {#if theme === 'dark'}
-              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path
-                  fill="currentColor"
-                  d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.06 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Zm3.536-1.464a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 0 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061ZM2.343 2.343a.75.75 0 0 1 1.061 0l1.06 1.061a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-1.06-1.06a.75.75 0 0 1 0-1.06Z"
-                />
-              </svg>
-            {:else}
-              <svg class="w-4 h-4" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path
-                  fill="currentColor"
-                  d="M9.598 1.591a.749.749 0 0 1 .785-.175 7.001 7.001 0 1 1-8.967 8.967.75.75 0 0 1 .961-.96 5.5 5.5 0 0 0 7.046-7.046.75.75 0 0 1 .175-.786Zm1.616 1.945a7 7 0 0 1-7.678 7.678 5.499 5.499 0 1 0 7.678-7.678Z"
-                />
-              </svg>
-            {/if}
-          </button>
-
           <!-- Operator menu -->
           <div class="relative hidden lg:block">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
+              class="inline-flex items-center gap-1 h-8 px-2 rounded-md border border-border text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
                 ? 'bg-confirmed-bg border-confirmed text-confirmed font-semibold'
                 : 'bg-surface hover:bg-subtle text-ink'}"
               aria-expanded={openMenu === 'operator'}
               aria-haspopup="true"
               aria-label="Operator account menu"
+              title={`${operatorDisplayName}${operatorDisplayName !== operatorCallsign ? ` (${operatorCallsign})` : ''}`}
               onclick={() => toggleMenu('operator')}
             >
-              {#if operatorDisplayName !== operatorCallsign}
-                <span class="font-medium truncate max-w-[120px]">{operatorDisplayName}</span>
-                <span class="mono font-semibold text-muted">{operatorCallsign}</span>
-              {:else}
-                <span class="mono font-semibold">{operatorCallsign}</span>
-              {/if}
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
               <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                 <path fill="currentColor" d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.043a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z" />
               </svg>
@@ -2050,6 +2074,8 @@
             <div class="flex flex-col gap-1">
               <div class="px-2 text-xs font-semibold text-muted">Tools</div>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('satellites')}>Satellites & passes</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('dxpeditions')}>Active DXpeditions</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('contests')}>Contests</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}>Import & export</button>
               {#if currentUser?.is_admin}
                 <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('system-tasks')}>System tasks</button>
@@ -2179,6 +2205,10 @@
         />
       {:else if currentRoute === 'satellites'}
         <Satellites {activeLogbook} demoMode={isDemoMode} />
+      {:else if currentRoute === 'dxpeditions'}
+        <DXpeditions {displayPrefs} />
+      {:else if currentRoute === 'contests'}
+        <Contests {displayPrefs} />
       {:else if currentRoute === 'import-export'}
         <ImportExport
           {activeLogbook}

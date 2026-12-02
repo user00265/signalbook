@@ -716,6 +716,71 @@
             </div>
           </div>
         </section>
+
+        <section class="card" aria-labelledby="dxpeditions-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="dxpeditions-heading" class="card-title">Active DXpeditions</h2>
+              <p class="card-subtitle">Current operations matched against your DXCC status.</p>
+            </div>
+            {#if onNavigate}
+              <button type="button" class="btn btn-sm" onclick={() => goTo('dxpeditions')}>
+                See more...
+              </button>
+            {/if}
+          </div>
+
+          <div class="card-body">
+            {#if dxpeditions.length === 0}
+              <StateBox
+                state="empty"
+                title="No active DXpeditions listed"
+                message="Scheduled DXpedition updates from NG3K will appear here."
+              />
+            {:else}
+              <ul class="list-none m-0 p-0 divide-y divide-border-muted">
+                {#each dxpeditions.slice(0, 5) as dxp}
+                  {@const badge = dxpeditionBadge(dxp)}
+                  <li class="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <div class="flex flex-col gap-1 min-w-0">
+                      <div class="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
+                        {#if dxp.country_code}
+                          <FlagIcon code={dxp.country_code} name={dxp.entity || dxp.title} />
+                        {/if}
+                        {#if dxp.call}
+                          <span class="callsign">{dxp.call}</span>
+                          <span>{dxp.entity}</span>
+                        {:else if dxp.link}
+                          <a href={dxp.link} target="_blank" rel="noopener noreferrer">{dxp.title}</a>
+                        {:else}
+                          <span>{dxp.title}</span>
+                        {/if}
+                      </div>
+                      <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted">
+                        {#if dxp.start_date || dxp.end_date}
+                          <span class="mono">{formatDate(dxp.start_date, displayPrefs)} to {formatDate(dxp.end_date, displayPrefs)}</span>
+                        {:else if dxp.pub_date}
+                          <span class="mono">{dxp.pub_date}</span>
+                        {/if}
+                        {#if dxp.modes}
+                          <span>Modes: {dxp.modes}</span>
+                        {/if}
+                        {#if dxp.qsl_via}
+                          <span>QSL via <span class="mono">{dxp.qsl_via}</span></span>
+                        {:else if dxp.description}
+                          <span>{dxp.description}</span>
+                        {/if}
+                      </div>
+                    </div>
+                    {#if dxp.call}
+                      <StatusBadge variant={badge.variant} label={badge.label} />
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </section>
       </div>
 
       <aside class="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-4 min-w-0 items-start" aria-label="Propagation, awards, and operating schedule">
@@ -946,72 +1011,17 @@
           </div>
         </section>
 
-        <section class="card" aria-labelledby="dxpeditions-heading">
-          <div class="card-header">
-            <div>
-              <h2 id="dxpeditions-heading" class="card-title">Active DXpeditions</h2>
-              <p class="card-subtitle">Current operations matched against your DXCC status.</p>
-            </div>
-          </div>
-
-          <div class="card-body">
-            {#if dxpeditions.length === 0}
-              <StateBox
-                state="empty"
-                title="No active DXpeditions listed"
-                message="Scheduled DXpedition updates from NG3K will appear here."
-              />
-            {:else}
-              <ul class="list-none m-0 p-0 divide-y divide-border-muted">
-                {#each dxpeditions as dxp}
-                  {@const badge = dxpeditionBadge(dxp)}
-                  <li class="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                    <div class="flex flex-col gap-1 min-w-0">
-                      <div class="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
-                        {#if dxp.country_code}
-                          <FlagIcon code={dxp.country_code} name={dxp.entity || dxp.title} />
-                        {/if}
-                        {#if dxp.call}
-                          <span class="callsign">{dxp.call}</span>
-                          <span>{dxp.entity}</span>
-                        {:else if dxp.link}
-                          <a href={dxp.link} target="_blank" rel="noopener noreferrer">{dxp.title}</a>
-                        {:else}
-                          <span>{dxp.title}</span>
-                        {/if}
-                      </div>
-                      <div class="flex flex-wrap items-center gap-3 text-[13px] text-muted">
-                        {#if dxp.start_date || dxp.end_date}
-                          <span class="mono">{formatDate(dxp.start_date, displayPrefs)} to {formatDate(dxp.end_date, displayPrefs)}</span>
-                        {:else if dxp.pub_date}
-                          <span class="mono">{dxp.pub_date}</span>
-                        {/if}
-                        {#if dxp.modes}
-                          <span>Modes: {dxp.modes}</span>
-                        {/if}
-                        {#if dxp.qsl_via}
-                          <span>QSL via <span class="mono">{dxp.qsl_via}</span></span>
-                        {:else if dxp.description}
-                          <span>{dxp.description}</span>
-                        {/if}
-                      </div>
-                    </div>
-                    {#if dxp.call}
-                      <StatusBadge variant={badge.variant} label={badge.label} />
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
-        </section>
-
         <section class="card" aria-labelledby="contests-heading">
           <div class="card-header">
             <div>
               <h2 id="contests-heading" class="card-title">Upcoming contests</h2>
               <p class="card-subtitle">Calendar schedule in UTC.</p>
             </div>
+            {#if onNavigate}
+              <button type="button" class="btn btn-sm" onclick={() => goTo('contests')}>
+                See more...
+              </button>
+            {/if}
           </div>
 
           <div class="card-body">
@@ -1023,7 +1033,7 @@
               />
             {:else}
               <ul class="list-none m-0 p-0 divide-y divide-border-muted">
-                {#each contests as contest}
+                {#each contests.slice(0, 5) as contest}
                   {@const contestName = contest.name || contest.title}
                   {@const contestUrl = contest.url || contest.link}
                   <li class="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
@@ -1052,11 +1062,7 @@
                         {/if}
                       </div>
                     </div>
-                    {#if contest.in_progress}
-                      <StatusBadge variant="confirmed" label="In progress" />
-                    {:else}
-                      <StatusBadge variant="queued" label="Upcoming" />
-                    {/if}
+                    <StatusBadge variant="queued" label="Upcoming" />
                   </li>
                 {/each}
               </ul>

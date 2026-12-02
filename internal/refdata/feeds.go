@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -32,11 +33,83 @@ const (
 
 // ContestItem is a normalized entry from the WA7BNM Contest Calendar RSS feed.
 type ContestItem struct {
-	Title       string `json:"title"`
-	Link        string `json:"link"`
-	Description string `json:"description"`
-	GUID        string `json:"guid,omitempty"`
-	PubDate     string `json:"pub_date,omitempty"`
+	Title       string     `json:"title"`
+	Link        string     `json:"link"`
+	Description string     `json:"description"`
+	GUID        string     `json:"guid,omitempty"`
+	PubDate     string     `json:"pub_date,omitempty"`
+	StartUTC    *time.Time `json:"start_utc,omitempty"`
+	EndUTC      *time.Time `json:"end_utc,omitempty"`
+	InProgress  bool       `json:"in_progress,omitempty"`
+}
+
+var (
+	// Matches single-day WA7BNM format: "0200Z-0330Z, Dec 2"
+	reContestSameDay = regexp.MustCompile(`(?i)(\d{4})Z\s*-\s*(\d{4})Z,\s*([A-Za-z]{3})\s+(\d{1,2})`)
+	// Matches multi-day WA7BNM format: "0000Z, Dec 5 to 2359Z, Dec 6"
+	reContestMultiDay = regexp.MustCompile(`(?i)(\d{4})Z,\s*([A-Za-z]{3})\s+(\d{1,2})\s+to\s+(\d{4})Z,\s*([A-Za-z]{3})\s+(\d{1,2})`)
+)
+
+// EnrichContestWindow parses WA7BNM's human-readable UTC window description into
+// StartUTC, EndUTC, and InProgress relative to now.
+func EnrichContestWindow(item *ContestItem, now time.Time) {
+	if item == nil {
+		return
+	}
+	now = now.UTC()
+	if item.StartUTC != nil && item.EndUTC != nil {
+		item.InProgress = !now.Before(*item.StartUTC) && now.Before(*item.EndUTC)
+		return
+	}
+	desc := strings.TrimSpace(item.Description)
+	if desc == "" {
+		return
+	}
+
+	parseMonthDayTime := func(hhmm, monStr, dayStr string, refYear int) (time.Time, bool) {
+		t, err := time.Parse("Jan 2 1504 2006", fmt.Sprintf("%s %s %s %d", monStr, dayStr, hhmm, refYear))
+		if err != nil {
+			return time.Time{}, false
+		}
+		return t.UTC(), true
+	}
+
+	year := now.Year()
+	if m := reContestMultiDay.FindStringSubmatch(desc); len(m) == 7 {
+		start, ok1 := parseMonthDayTime(m[1], m[2], m[3], year)
+		end, ok2 := parseMonthDayTime(m[4], m[5], m[6], year)
+		if ok1 && ok2 {
+			// Handle year rollover (e.g. Dec -> Jan or viewing Jan contests in Dec).
+			if start.Sub(now) < -180*24*time.Hour {
+				start = start.AddDate(1, 0, 0)
+				end = end.AddDate(1, 0, 0)
+			}
+			if end.Before(start) {
+				end = end.AddDate(1, 0, 0)
+			}
+			item.StartUTC = &start
+			item.EndUTC = &end
+			item.InProgress = !now.Before(start) && now.Before(end)
+		}
+		return
+	}
+
+	if m := reContestSameDay.FindStringSubmatch(desc); len(m) == 5 {
+		start, ok1 := parseMonthDayTime(m[1], m[3], m[4], year)
+		end, ok2 := parseMonthDayTime(m[2], m[3], m[4], year)
+		if ok1 && ok2 {
+			if start.Sub(now) < -180*24*time.Hour {
+				start = start.AddDate(1, 0, 0)
+				end = end.AddDate(1, 0, 0)
+			}
+			if end.Before(start) {
+				end = end.AddDate(0, 0, 1)
+			}
+			item.StartUTC = &start
+			item.EndUTC = &end
+			item.InProgress = !now.Before(start) && now.Before(end)
+		}
+	}
 }
 
 // DXpeditionItem is a normalized entry from the NG3K ADXO XML feed.

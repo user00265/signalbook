@@ -134,7 +134,18 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	solar := s.loadDashboardSolar(ctx)
 	dxpeditions := s.loadCachedDXpeditions(ctx)
-	contests := s.loadCachedContests(ctx)
+	allContests := s.loadCachedContests(ctx)
+	now := time.Now().UTC()
+	upcomingContests := make([]refdata.ContestItem, 0, len(allContests))
+	for _, c := range allContests {
+		if c.InProgress {
+			continue
+		}
+		if c.EndUTC != nil && !c.EndUTC.After(now) {
+			continue
+		}
+		upcomingContests = append(upcomingContests, c)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary":     summary,
@@ -142,7 +153,7 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"by_mode":     byMode,
 		"solar":       solar,
 		"dxpeditions": dxpeditions,
-		"contests":    contests,
+		"contests":    upcomingContests,
 		"recent_qsos": recentQSOs,
 	})
 }
@@ -363,7 +374,73 @@ func (s *server) loadCachedContests(ctx context.Context) []refdata.ContestItem {
 		s.deps.Logger.WarnContext(ctx, "failed to decode cached contest calendar feed", "error", err)
 		return make([]refdata.ContestItem, 0)
 	}
+	now := time.Now().UTC()
+	for i := range items {
+		refdata.EnrichContestWindow(&items[i], now)
+	}
 	return items
+}
+
+func (s *server) handleRefdataDXpeditions(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": []map[string]any{
+				{"call": "3Y0K", "entity": "Bouvet Island", "country_code": "bv", "start_date": "2026-12-01", "end_date": "2026-12-14", "modes": "CW, SSB, FT8", "qsl_via": "M0OXO"},
+				{"call": "VP6G", "entity": "Pitcairn Island", "country_code": "pn", "start_date": "2026-11-26", "end_date": "2026-12-05", "modes": "CW, FT8", "qsl_via": "LoTW"},
+				{"call": "FT4YM", "entity": "Antarctica", "country_code": "aq", "start_date": "2026-11-20", "end_date": "2026-12-20", "modes": "SSB, FT8", "qsl_via": "F5PFP"},
+			},
+		})
+		return
+	}
+
+	items := s.loadCachedDXpeditions(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (s *server) handleRefdataContests(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		now := time.Now().UTC()
+		startOngoing := now.Add(-2 * time.Hour)
+		endOngoing := now.Add(4 * time.Hour)
+		startNext := now.Add(24 * time.Hour)
+		endNext := now.Add(72 * time.Hour)
+		ongoing := []refdata.ContestItem{
+			{Title: "CWops Test (CWT)", Link: "https://www.contestcalendar.com/", Description: "Ongoing session", StartUTC: &startOngoing, EndUTC: &endOngoing, InProgress: true},
+		}
+		upcoming := []refdata.ContestItem{
+			{Title: "ARRL 160-Meter Contest", Link: "https://www.contestcalendar.com/", Description: "2200Z, Dec 4 to 1600Z, Dec 6", StartUTC: &startNext, EndUTC: &endNext},
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ongoing":  ongoing,
+			"upcoming": upcoming,
+			"items":    append(append([]refdata.ContestItem{}, ongoing...), upcoming...),
+		})
+		return
+	}
+
+	now := time.Now().UTC()
+	all := s.loadCachedContests(r.Context())
+	ongoing := make([]refdata.ContestItem, 0)
+	upcoming := make([]refdata.ContestItem, 0)
+	for _, item := range all {
+		if item.InProgress {
+			ongoing = append(ongoing, item)
+			continue
+		}
+		// Skip contests that have already ended.
+		if item.EndUTC != nil && !item.EndUTC.After(now) {
+			continue
+		}
+		upcoming = append(upcoming, item)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ongoing":  ongoing,
+		"upcoming": upcoming,
+		"items":    append(append([]refdata.ContestItem{}, ongoing...), upcoming...),
+	})
 }
 
 func (s *server) handleLookupActivity(w http.ResponseWriter, r *http.Request) {

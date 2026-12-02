@@ -182,6 +182,8 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/refdata/vucc", s.handleRefdataVUCC)
 			authed.Get("/refdata/dxcc", s.handleRefdataDXCC)
 			authed.Get("/refdata/grid-lookup", s.handleRefdataGridLookup)
+			authed.Get("/refdata/dxpeditions", s.handleRefdataDXpeditions)
+			authed.Get("/refdata/contests", s.handleRefdataContests)
 			authed.Get("/system/status", s.handleSystemStatus)
 			authed.Get("/system/tasks", s.handleSystemTasks)
 			authed.Post("/system/tasks/{name}/run", s.handleRunSystemTask)
