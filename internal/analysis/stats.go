@@ -280,6 +280,9 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 					}
 				}
 				cc := strings.ToLower(strings.TrimSpace(q.CountryCode))
+				if cc == "" && q.DXCC > 0 {
+					cc = radio.DXCCCountryCode(q.DXCC)
+				}
 				if cc == "" {
 					if ent, ok := radio.LookupDXCC(q.Call); ok {
 						cc = strings.ToLower(ent.CountryCode)
@@ -309,6 +312,9 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 					displayMode = strings.TrimSpace(q.Mode)
 				}
 				cc := strings.ToLower(strings.TrimSpace(q.CountryCode))
+				if cc == "" && q.DXCC > 0 {
+					cc = radio.DXCCCountryCode(q.DXCC)
+				}
 				if cc == "" {
 					if ent, ok := radio.LookupDXCC(q.Call); ok {
 						cc = strings.ToLower(ent.CountryCode)

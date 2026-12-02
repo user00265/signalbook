@@ -195,6 +195,9 @@ func (s *Service) AwardsData(ctx context.Context, logbookIDs []string, program s
 		confirmed := isConfirmed(q)
 		band := radio.NormalizeBand(q.Band)
 		cc := strings.ToLower(strings.TrimSpace(q.CountryCode))
+		if cc == "" && q.DXCC > 0 {
+			cc = radio.DXCCCountryCode(q.DXCC)
+		}
 		if cc == "" {
 			if ent, ok := radio.LookupDXCC(q.Call); ok {
 				cc = strings.ToLower(ent.CountryCode)

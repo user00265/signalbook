@@ -156,6 +156,9 @@ func (s *Service) Get(ctx context.Context, logbookID, qsoID string) (model.QSO, 
 		}
 		return model.QSO{}, fmt.Errorf("qso: get: %w", err)
 	}
+	if q.CountryCode == "" && q.DXCC > 0 {
+		q.CountryCode = radio.DXCCCountryCode(q.DXCC)
+	}
 	return q, nil
 }
 
@@ -259,6 +262,11 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 		nextTime := last.QSOStart.UTC()
 		res.NextCursorTime = &nextTime
 		res.NextCursorID = last.ID
+	}
+	for i := range res.Items {
+		if res.Items[i].CountryCode == "" && res.Items[i].DXCC > 0 {
+			res.Items[i].CountryCode = radio.DXCCCountryCode(res.Items[i].DXCC)
+		}
 	}
 	return res, nil
 }
@@ -640,6 +648,9 @@ func enrichQSO(q *model.QSO) {
 				q.ITUZone = ent.ITUZone
 			}
 		}
+	}
+	if q.CountryCode == "" && q.DXCC > 0 {
+		q.CountryCode = radio.DXCCCountryCode(q.DXCC)
 	}
 
 	if q.DistanceKm == 0 && q.MyGridsquare != "" && q.Grid != "" {

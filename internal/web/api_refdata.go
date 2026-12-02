@@ -234,6 +234,11 @@ func (s *server) computeDashboardMetrics(
 		Find(&recentQSOs).Error; err != nil {
 		return summary, nil, nil, nil, err
 	}
+	for i := range recentQSOs {
+		if recentQSOs[i].CountryCode == "" && recentQSOs[i].DXCC > 0 {
+			recentQSOs[i].CountryCode = radio.DXCCCountryCode(recentQSOs[i].DXCC)
+		}
+	}
 
 	return summary, byBand, byMode, recentQSOs, nil
 }
