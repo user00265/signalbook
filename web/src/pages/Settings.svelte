@@ -847,6 +847,19 @@
     LOCATION_CRED_PROVIDERS.find((p) => p.value === locCredProvider) || LOCATION_CRED_PROVIDERS[0]
   );
 
+  let logbooksRefreshedForTab = $state(false);
+
+  $effect(() => {
+    if (activeTab === 'logbooks') {
+      if (!logbooksRefreshedForTab) {
+        logbooksRefreshedForTab = true;
+        refreshParent();
+      }
+    } else {
+      logbooksRefreshedForTab = false;
+    }
+  });
+
   $effect(() => {
     if (activeTab === 'logbooks' && selectedMembersLogbook?.id) {
       loadLogbookMembers(selectedMembersLogbook.id);

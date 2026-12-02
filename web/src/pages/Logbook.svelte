@@ -603,6 +603,9 @@
       moveModalOpen = false;
       const targetLabel = targetLb ? `"${targetLb.name}" (${targetLb.callsign})` : 'the selected logbook';
       actionNotice = `Moved ${movedCount} ${movedCount === 1 ? 'contact' : 'contacts'} to ${targetLabel}.`;
+      if (typeof onRefresh === 'function') {
+        await onRefresh();
+      }
     } catch (err) {
       moveError = err instanceof Error ? err.message : 'Unable to move selected contacts. Try again.';
     } finally {
@@ -756,6 +759,9 @@
 
     if (deletedSet.size > 0) {
       qsos = qsos.filter((item) => !deletedSet.has(item.id));
+      if (typeof onRefresh === 'function') {
+        await onRefresh();
+      }
     }
 
     if (failedCount === 0) {

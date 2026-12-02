@@ -103,7 +103,9 @@ func (s *Service) UploadQSOs(
 
 	var locRows []model.StationLocation
 	if err := s.db.WithContext(ctx).
-		Where("logbook_id = ? AND id IN ?", logbookID, locIDs).
+		Model(&model.StationLocation{}).
+		Joins("JOIN logbook_station_locations lsl ON lsl.station_location_id = station_locations.id").
+		Where("lsl.logbook_id = ? AND station_locations.id IN ?", logbookID, locIDs).
 		Find(&locRows).Error; err != nil {
 		return UploadReport{}, fmt.Errorf("lotw: load station locations: %w", err)
 	}
