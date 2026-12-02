@@ -55,7 +55,7 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 
 	var creds []model.StationLocationCredential
 	if err := s.db.WithContext(ctx).
-		Where("station_location_id = ? AND realtime_enabled = ?", q.StationLocationID, true).
+		Where("station_location_id = ? AND realtime_enabled = ? AND disabled = ?", q.StationLocationID, true, false).
 		Find(&creds).Error; err != nil {
 		return report, fmt.Errorf("syncer: load realtime station credentials: %w", err)
 	}
@@ -90,19 +90,11 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 		}
 
 		if authFail {
-			if err := s.db.WithContext(ctx).
-				Model(&model.StationLocationCredential{}).
-				Where("id = ?", cred.ID).
-				Updates(map[string]any{
-					"realtime_enabled": false,
-					"updated_at":       now,
-				}).Error; err != nil {
-				s.logger.WarnContext(ctx, "failed to auto-disable realtime credential after auth error",
-					"credential_id", cred.ID,
-					"provider", prov,
-					"error", err,
-				)
+			reason := "authentication rejected by provider"
+			if pushErr != nil {
+				reason = pushErr.Error()
 			}
+			s.disableLocationCredential(ctx, cred.ID, prov, reason)
 			report.Disabled = append(report.Disabled, prov)
 			report.Errors++
 			s.logger.WarnContext(ctx, "auto-disabled realtime push after authentication rejection",
@@ -163,12 +155,13 @@ func (s *Service) pushRealtimeQRZ(
 	vals, _ := url.ParseQuery(strings.TrimSpace(string(body)))
 	result := strings.ToUpper(vals.Get("RESULT"))
 	reason := strings.TrimSpace(vals.Get("REASON"))
-	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
-		strings.Contains(strings.ToLower(reason), "invalid api key") ||
-		strings.Contains(strings.ToLower(reason), "unauthorized") {
-		return false, true, fmt.Errorf("qrz rejected credentials: %s", reason)
+	if isQRZAuthFailure(status, result, reason) {
+		if reason == "" {
+			reason = fmt.Sprintf("HTTP %d, RESULT=%s", status, result)
+		}
+		return false, true, fmt.Errorf("QRZ rejected credentials: %s", reason)
 	}
-	if status != http.StatusOK || (result != "OK" && result != "PARTIAL") {
+	if status != http.StatusOK || (result != "OK" && result != "PARTIAL" && result != "REPLACE") {
 		return false, false, fmt.Errorf("qrz rejected realtime QSO (status=%d result=%s reason=%s)", status, result, reason)
 	}
 	if err := s.db.WithContext(ctx).
@@ -226,7 +219,9 @@ func (s *Service) pushRealtimeClubLog(
 		return false, false, err
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return false, true, fmt.Errorf("clublog rejected credentials (HTTP %d): %s", status, strings.TrimSpace(string(body)))
+		reason := extractJSONErrorReason(body, fmt.Sprintf("ClubLog rejected credentials (HTTP %d)", status))
+		s.disableProviderAccount(ctx, acct.ID, ProviderClubLog, reason)
+		return false, true, fmt.Errorf("clublog rejected credentials: %s", reason)
 	}
 	if status != http.StatusOK {
 		return false, false, fmt.Errorf("clublog rejected realtime QSO (HTTP %d): %s", status, strings.TrimSpace(string(body)))

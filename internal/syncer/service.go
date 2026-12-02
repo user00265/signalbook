@@ -5,6 +5,7 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,6 +68,8 @@ var (
 	ErrMissingClubLogAPIKey = errors.New("syncer: clublog API key not configured")
 	// ErrQSONotFound reports that the requested QSO does not exist in the logbook.
 	ErrQSONotFound = errors.New("syncer: QSO not found")
+	// ErrAccountDisabled reports that the provider account or credential is disabled after an auth rejection.
+	ErrAccountDisabled = errors.New("syncer: provider credentials disabled after authentication failure")
 )
 
 // IsSupportedProvider reports whether p is one of the supported logbook sync providers.
@@ -472,6 +475,13 @@ func (s *Service) loadProviderAccount(
 		}
 		return link, model.ProviderAccount{}, fmt.Errorf("syncer: load provider account: %w", err)
 	}
+	if acct.Disabled {
+		reason := strings.TrimSpace(acct.DisabledReason)
+		if reason == "" {
+			reason = "account disabled"
+		}
+		return link, acct, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
 	return link, acct, nil
 }
 
@@ -511,12 +521,150 @@ func (s *Service) loadStationLocationCredentials(
 
 	var creds []model.StationLocationCredential
 	if err := s.db.WithContext(ctx).
-		Where("station_location_id IN ? AND provider = ?", locIDs, credProvider).
+		Where("station_location_id IN ? AND provider = ? AND disabled = ?", locIDs, credProvider, false).
 		Order("station_location_id ASC").
 		Find(&creds).Error; err != nil {
 		return nil, fmt.Errorf("syncer: load station location credentials: %w", err)
 	}
 	return creds, nil
+}
+
+func (s *Service) disableProviderAccount(ctx context.Context, accountID, provider, reason string) {
+	if s.db == nil || strings.TrimSpace(accountID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "authentication rejected by provider"
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.ProviderAccount{}).
+		Where("id = ?", accountID).
+		Select("disabled", "disabled_reason", "disabled_at", "updated_at").
+		Updates(map[string]any{
+			"disabled":        true,
+			"disabled_reason": reason,
+			"disabled_at":     &now,
+			"updated_at":      now,
+		}).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to disable provider account after auth error",
+			"account_id", accountID,
+			"provider", provider,
+			"error", err,
+		)
+		return
+	}
+	s.logger.WarnContext(ctx, "auto-disabled provider account after auth rejection",
+		"account_id", accountID,
+		"provider", provider,
+		"reason", reason,
+	)
+}
+
+func (s *Service) disableLocationCredential(ctx context.Context, credID, provider, reason string) {
+	if s.db == nil || strings.TrimSpace(credID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "authentication rejected by provider"
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.StationLocationCredential{}).
+		Where("id = ?", credID).
+		Select("disabled", "disabled_reason", "disabled_at", "realtime_enabled", "updated_at").
+		Updates(map[string]any{
+			"disabled":         true,
+			"disabled_reason":  reason,
+			"disabled_at":      &now,
+			"realtime_enabled": false,
+			"updated_at":       now,
+		}).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to disable station location credential after auth error",
+			"credential_id", credID,
+			"provider", provider,
+			"error", err,
+		)
+		return
+	}
+	s.logger.WarnContext(ctx, "auto-disabled station location credential after auth rejection",
+		"credential_id", credID,
+		"provider", provider,
+		"reason", reason,
+	)
+}
+
+// extractJSONErrorReason parses standard {"error","message"} or {"error":{"code","message"}}
+// JSON error bodies returned by DxQSO, POTACAT, and ClubLog APIs.
+func extractJSONErrorReason(body []byte, fallback string) string {
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err == nil {
+		if msg, ok := raw["message"].(string); ok && strings.TrimSpace(msg) != "" {
+			if code, ok := raw["error"].(string); ok && strings.TrimSpace(code) != "" {
+				return fmt.Sprintf("%s: %s", strings.TrimSpace(code), strings.TrimSpace(msg))
+			}
+			return strings.TrimSpace(msg)
+		}
+		if nested, ok := raw["error"].(map[string]any); ok {
+			code, _ := nested["code"].(string)
+			msg, _ := nested["message"].(string)
+			switch {
+			case strings.TrimSpace(code) != "" && strings.TrimSpace(msg) != "":
+				return fmt.Sprintf("%s: %s", strings.TrimSpace(code), strings.TrimSpace(msg))
+			case strings.TrimSpace(msg) != "":
+				return strings.TrimSpace(msg)
+			case strings.TrimSpace(code) != "":
+				return strings.TrimSpace(code)
+			}
+		}
+		if code, ok := raw["error"].(string); ok && strings.TrimSpace(code) != "" {
+			return strings.TrimSpace(code)
+		}
+	}
+	if text := strings.TrimSpace(string(body)); text != "" && len(text) <= 240 {
+		return text
+	}
+	return fallback
+}
+
+// isQRZAuthFailure classifies QRZ Logbook API auth rejections per QRZLogbookAPI.html:
+// RESULT=AUTH, HTTP 401/403, or RESULT=FAIL with an invalid key / subscription / unauthorized reason.
+func isQRZAuthFailure(status int, result, reason string) bool {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || result == "AUTH" {
+		return true
+	}
+	lower := strings.ToLower(reason)
+	return strings.Contains(lower, "invalid api key") ||
+		strings.Contains(lower, "invalid key") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "subscription")
+}
+
+// eqslAuthError returns the exact documented auth error message from eQSL.cc
+// (ImportADIF.txt / DownloadInBox.txt) when credentials are rejected. Maintenance
+// messages ("system is down") and date-range mismatches are NOT auth failures.
+func eqslAuthError(status int, body string) (string, bool) {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fmt.Sprintf("eQSL rejected credentials (HTTP %d)", status), true
+	}
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "system is down") || strings.Contains(lower, "for date") {
+		return "", false
+	}
+	for _, needle := range []string{
+		"no match on eqsl_user/eqsl_pswd",
+		"missing eqsl_user",
+		"missing eqsl_pswd",
+		"invalid username",
+		"invalid password",
+	} {
+		if strings.Contains(lower, needle) {
+			return "eQSL authentication failed: " + needle, true
+		}
+	}
+	return "", false
 }
 
 func (s *Service) doHTTPRequest(

@@ -134,7 +134,9 @@ func (s *Service) uploadHamQTH(ctx context.Context, logbookID string) (SyncRepor
 			return report, fmt.Errorf("syncer: query HamQTH QSOs: %w", err)
 		}
 
-		s.postHamQTHQSOs(ctx, logbookID, strings.TrimSpace(acct.Username), acct.Secret, qsos, &report)
+		s.postHamQTHQSOs(ctx, logbookID, strings.TrimSpace(acct.Username), acct.Secret, qsos, &report, func(reason string) {
+			s.disableProviderAccount(ctx, acct.ID, ProviderHamQTH, reason)
+		})
 		now := time.Now().UTC()
 		report.Message = fmt.Sprintf("uploaded %d QSOs to HamQTH (%d errors)", report.Uploaded, report.Errors)
 		s.updateLinkSyncState(ctx, link.ID, report.Message, now)
@@ -171,7 +173,9 @@ func (s *Service) uploadHamQTH(ctx context.Context, logbookID string) (SyncRepor
 			Find(&qsos).Error; err != nil {
 			return report, fmt.Errorf("syncer: query HamQTH location QSOs: %w", err)
 		}
-		s.postHamQTHQSOs(ctx, logbookID, username, password, qsos, &report)
+		s.postHamQTHQSOs(ctx, logbookID, username, password, qsos, &report, func(reason string) {
+			s.disableLocationCredential(ctx, cred.ID, locCredHamQTH, reason)
+		})
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to HamQTH (%d errors)", report.Uploaded, report.Errors)
@@ -188,6 +192,7 @@ func (s *Service) postHamQTHQSOs(
 	logbookID, username, password string,
 	qsos []model.QSO,
 	report *SyncReport,
+	onAuthFail func(reason string),
 ) {
 	for _, q := range qsos {
 		if ctx.Err() != nil {
@@ -207,7 +212,23 @@ func (s *Service) postHamQTHQSOs(
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-		status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+		if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+			report.Errors++
+			reason := extractJSONErrorReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+			if onAuthFail != nil {
+				onAuthFail(reason)
+			}
+			return
+		}
+		if err == nil && status == http.StatusTooManyRequests {
+			report.Errors++
+			s.logger.WarnContext(ctx, "HamQTH rate limited; stopping QSO upload batch",
+				"logbook_id", logbookID,
+				"qso_id", q.ID,
+			)
+			return
+		}
 		if err != nil || status != http.StatusOK {
 			report.Errors++
 			s.logger.WarnContext(ctx, "HamQTH QSO upload failed",
@@ -263,7 +284,13 @@ func (s *Service) uploadDxQSO(ctx context.Context, logbookID string) (SyncReport
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
-		status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+		if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+			reason := extractJSONErrorReason(body, fmt.Sprintf("DxQSO rejected credentials (HTTP %d)", status))
+			s.disableLocationCredential(ctx, cred.ID, locCredDxQSO, reason)
+			report.Errors += len(qsos)
+			continue
+		}
 		if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
 			report.Errors += len(qsos)
 			s.logger.WarnContext(ctx, "DxQSO upload failed",
@@ -366,7 +393,21 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 			req.Header.Set("Content-Type", "application/json")
 
-			status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+			if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+				reason := extractJSONErrorReason(body, fmt.Sprintf("POTACAT rejected credentials (HTTP %d)", status))
+				s.disableLocationCredential(ctx, cred.ID, locCredPOTACAT, reason)
+				report.Errors++
+				break
+			}
+			if err == nil && status == http.StatusTooManyRequests {
+				report.Errors++
+				s.logger.WarnContext(ctx, "POTACAT rate limited; stopping upload batch",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+				)
+				break
+			}
 			if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
 				report.Errors++
 				s.logger.WarnContext(ctx, "POTACAT upload failed",

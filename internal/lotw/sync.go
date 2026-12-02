@@ -323,6 +323,13 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 		}
 		return DownloadReport{}, fmt.Errorf("lotw: load provider account: %w", err)
 	}
+	if acct.Disabled {
+		reason := strings.TrimSpace(acct.DisabledReason)
+		if reason == "" {
+			reason = "account disabled after authentication failure"
+		}
+		return DownloadReport{}, fmt.Errorf("lotw: %s (update credentials in Settings)", reason)
+	}
 	if strings.TrimSpace(acct.Username) == "" || acct.Secret == "" {
 		return DownloadReport{}, fmt.Errorf("%w: missing LoTW login credentials", ErrNoProviderAccount)
 	}
@@ -363,6 +370,29 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 
 	rc, err := s.client.Confirmations(ctx, query)
 	if err != nil {
+		if errors.Is(err, service.ErrBadLogin) {
+			now := time.Now().UTC()
+			reason := "LoTW username or password rejected"
+			if dbErr := s.db.WithContext(ctx).
+				Model(&model.ProviderAccount{}).
+				Where("id = ?", acct.ID).
+				Select("disabled", "disabled_reason", "disabled_at", "updated_at").
+				Updates(map[string]any{
+					"disabled":        true,
+					"disabled_reason": reason,
+					"disabled_at":     &now,
+					"updated_at":      now,
+				}).Error; dbErr != nil {
+				s.logger.WarnContext(ctx, "failed to disable LoTW provider account after bad login",
+					"account_id", acct.ID,
+					"error", dbErr,
+				)
+			}
+			s.logger.WarnContext(ctx, "auto-disabled LoTW provider account after bad login",
+				"account_id", acct.ID,
+				"logbook_id", logbookID,
+			)
+		}
 		return DownloadReport{}, fmt.Errorf("lotw: download confirmations: %w", err)
 	}
 	defer func() {

@@ -30,15 +30,18 @@ const (
 )
 
 type locationCredentialResponse struct {
-	ID                string    `json:"id"`
-	StationLocationID string    `json:"station_location_id"`
-	Provider          string    `json:"provider"`
-	Username          string    `json:"username"`
-	HasSecret         bool      `json:"has_secret"`
-	EndpointURL       string    `json:"endpoint_url"`
-	RealtimeEnabled   bool      `json:"realtime_enabled"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                string     `json:"id"`
+	StationLocationID string     `json:"station_location_id"`
+	Provider          string     `json:"provider"`
+	Username          string     `json:"username"`
+	HasSecret         bool       `json:"has_secret"`
+	EndpointURL       string     `json:"endpoint_url"`
+	RealtimeEnabled   bool       `json:"realtime_enabled"`
+	Disabled          bool       `json:"disabled"`
+	DisabledReason    string     `json:"disabled_reason,omitempty"`
+	DisabledAt        *time.Time `json:"disabled_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 type upsertLocationCredentialRequest struct {
@@ -62,6 +65,9 @@ func toLocationCredentialResponse(c model.StationLocationCredential) locationCre
 		HasSecret:         c.Secret != "",
 		EndpointURL:       c.EndpointURL,
 		RealtimeEnabled:   c.RealtimeEnabled,
+		Disabled:          c.Disabled,
+		DisabledReason:    c.DisabledReason,
+		DisabledAt:        c.DisabledAt,
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 	}
@@ -265,6 +271,9 @@ func (s *server) handleUpsertLocationCredential(w http.ResponseWriter, r *http.R
 			}
 			cred.EndpointURL = strings.TrimSpace(req.EndpointURL)
 			cred.RealtimeEnabled = req.RealtimeEnabled
+			cred.Disabled = false
+			cred.DisabledReason = ""
+			cred.DisabledAt = nil
 			cred.UpdatedAt = now
 			return tx.Save(&cred).Error
 		}

@@ -100,14 +100,23 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 
 			vals, _ := url.ParseQuery(strings.TrimSpace(string(body)))
 			result := strings.ToUpper(vals.Get("RESULT"))
-			if status != http.StatusOK || (result != "OK" && result != "PARTIAL") {
+			reason := strings.TrimSpace(vals.Get("REASON"))
+			if isQRZAuthFailure(status, result, reason) {
+				if reason == "" {
+					reason = fmt.Sprintf("QRZ rejected credentials (HTTP %d, RESULT=%s)", status, result)
+				}
+				s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
+				report.Errors++
+				break
+			}
+			if status != http.StatusOK || (result != "OK" && result != "PARTIAL" && result != "REPLACE") {
 				report.Errors++
 				s.logger.WarnContext(ctx, "QRZ logbook upload rejected QSO",
 					"logbook_id", logbookID,
 					"qso_id", q.ID,
 					"status", status,
 					"result", result,
-					"reason", vals.Get("REASON"),
+					"reason", reason,
 				)
 				continue
 			}
@@ -193,6 +202,11 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 		if err != nil {
 			return report, fmt.Errorf("syncer: fetch QRZ confirmations: %w", err)
 		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			reason := fmt.Sprintf("QRZ rejected credentials (HTTP %d)", status)
+			s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
+			return report, fmt.Errorf("syncer: %s", reason)
+		}
 		if status != http.StatusOK {
 			return report, fmt.Errorf("syncer: QRZ fetch returned HTTP %d", status)
 		}
@@ -201,8 +215,16 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 		if err != nil {
 			return report, fmt.Errorf("syncer: parse QRZ fetch response: %w", err)
 		}
-		if result := strings.ToUpper(vals.Get("RESULT")); result == "FAIL" {
-			reason := strings.TrimSpace(vals.Get("REASON"))
+		result := strings.ToUpper(vals.Get("RESULT"))
+		reason := strings.TrimSpace(vals.Get("REASON"))
+		if isQRZAuthFailure(status, result, reason) {
+			if reason == "" {
+				reason = fmt.Sprintf("QRZ rejected credentials (RESULT=%s)", result)
+			}
+			s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
+			return report, fmt.Errorf("syncer: QRZ fetch auth failed: %s", reason)
+		}
+		if result == "FAIL" {
 			if strings.Contains(strings.ToLower(reason), "no records") {
 				continue
 			}
@@ -343,6 +365,21 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 				)
 				continue
 			}
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				reason := extractJSONErrorReason(body, fmt.Sprintf("ClubLog rejected credentials (HTTP %d)", status))
+				s.disableProviderAccount(ctx, acct.ID, ProviderClubLog, reason)
+				report.Errors++
+				report.Message = reason
+				s.updateLinkSyncState(ctx, link.ID, reason, now)
+				return report, fmt.Errorf("syncer: %s", reason)
+			}
+			if status == http.StatusTooManyRequests || status == 444 {
+				reason := fmt.Sprintf("ClubLog rate limit or block (HTTP %d); stopping upload", status)
+				report.Errors++
+				report.Message = reason
+				s.updateLinkSyncState(ctx, link.ID, reason, now)
+				return report, fmt.Errorf("syncer: %s", reason)
+			}
 			if status != http.StatusOK {
 				report.Errors++
 				s.logger.WarnContext(ctx, "ClubLog rejected QSO upload",
@@ -425,6 +462,21 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 					"error", httpErr,
 				)
 				continue
+			}
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				reason := extractJSONErrorReason(body, fmt.Sprintf("ClubLog rejected credentials (HTTP %d)", status))
+				s.disableProviderAccount(ctx, acct.ID, ProviderClubLog, reason)
+				report.Errors += len(batch)
+				report.Message = reason
+				s.updateLinkSyncState(ctx, link.ID, reason, now)
+				return report, fmt.Errorf("syncer: %s", reason)
+			}
+			if status == http.StatusTooManyRequests || status == 444 {
+				reason := fmt.Sprintf("ClubLog rate limit or block (HTTP %d); stopping bulk upload", status)
+				report.Errors += len(batch)
+				report.Message = reason
+				s.updateLinkSyncState(ctx, link.ID, reason, now)
+				return report, fmt.Errorf("syncer: %s", reason)
 			}
 			if status != http.StatusOK {
 				report.Errors += len(batch)
@@ -554,6 +606,13 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		}
 
 		bodyStr := string(body)
+		if authReason, isAuth := eqslAuthError(status, bodyStr); isAuth {
+			s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, authReason)
+			report.Errors += len(group)
+			report.Message = authReason
+			s.updateLinkSyncState(ctx, link.ID, authReason, now)
+			return report, fmt.Errorf("syncer: %s", authReason)
+		}
 		if status != http.StatusOK || strings.Contains(strings.ToLower(bodyStr), "error:") {
 			report.Errors += len(group)
 			s.logger.WarnContext(ctx, "eQSL rejected ADIF upload",
@@ -622,6 +681,11 @@ func (s *Service) downloadEQSL(ctx context.Context, logbookID string) (SyncRepor
 	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
 	if err != nil {
 		return report, fmt.Errorf("syncer: download eQSL inbox: %w", err)
+	}
+	if authReason, isAuth := eqslAuthError(status, string(body)); isAuth {
+		s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, authReason)
+		s.updateLinkSyncState(ctx, link.ID, authReason, time.Now().UTC())
+		return report, fmt.Errorf("syncer: %s", authReason)
 	}
 	if status != http.StatusOK {
 		return report, fmt.Errorf("syncer: eQSL inbox returned HTTP %d", status)

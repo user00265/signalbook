@@ -4956,6 +4956,7 @@
                         <tr>
                           <th>Provider</th>
                           <th>Username / QTH</th>
+                          <th>Status</th>
                           <th>Secret</th>
                           <th>Real-time</th>
                           <th>Actions</th>
@@ -4971,6 +4972,21 @@
                               {/if}
                             </td>
                             <td class="mono">{cred.username || '-'}</td>
+                            <td>
+                              <div class="flex flex-col gap-1">
+                                <div>
+                                  <StatusBadge
+                                    variant={cred.disabled ? 'alert' : 'confirmed'}
+                                    label={cred.disabled ? 'Disabled' : 'Active'}
+                                  />
+                                </div>
+                                {#if cred.disabled && cred.disabled_reason}
+                                  <span class="text-xs text-alert max-w-xs break-words">
+                                    {cred.disabled_reason}
+                                  </span>
+                                {/if}
+                              </div>
+                            </td>
                             <td>
                               <StatusBadge
                                 variant={cred.has_secret ? 'confirmed' : 'unworked'}

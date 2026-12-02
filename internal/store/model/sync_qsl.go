@@ -11,10 +11,13 @@ type StationLocationCredential struct {
 	Provider          string    `gorm:"type:varchar(32);not null;uniqueIndex:idx_slc_loc_prov,priority:2" json:"provider"`
 	Username          string    `gorm:"type:varchar(128)" json:"username"`
 	Secret            string    `gorm:"type:text" encrypt:"true" json:"-"`
-	EndpointURL       string    `gorm:"type:varchar(255)" json:"endpoint_url"`
-	RealtimeEnabled   bool      `gorm:"not null;default:false" json:"realtime_enabled"`
-	CreatedAt         time.Time `gorm:"not null" json:"created_at"`
-	UpdatedAt         time.Time `gorm:"not null" json:"updated_at"`
+	EndpointURL       string     `gorm:"type:varchar(255)" json:"endpoint_url"`
+	RealtimeEnabled   bool       `gorm:"not null;default:false" json:"realtime_enabled"`
+	Disabled          bool       `gorm:"not null;default:false" json:"disabled"`
+	DisabledReason    string     `gorm:"type:text" json:"disabled_reason"`
+	DisabledAt        *time.Time `gorm:"" json:"disabled_at"`
+	CreatedAt         time.Time  `gorm:"not null" json:"created_at"`
+	UpdatedAt         time.Time  `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for StationLocationCredential.
