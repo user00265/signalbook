@@ -309,9 +309,10 @@
     try {
       const res = await api.get('/admin/users');
       users = Array.isArray(res?.users) ? res.users : [];
-      usersLoaded = true;
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Could not load user accounts.';
+    } finally {
+      usersLoaded = true;
     }
   }
 
@@ -382,9 +383,10 @@
       ]);
       modes = Array.isArray(mRes?.modes) ? mRes.modes : [];
       contests = Array.isArray(cRes?.contests) ? cRes.contests : [];
-      modesLoaded = true;
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Could not load modes and contests.';
+    } finally {
+      modesLoaded = true;
     }
   }
 

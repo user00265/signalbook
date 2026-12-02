@@ -142,6 +142,13 @@ export async function apiRequest(path, options = {}) {
     reqBody = JSON.stringify(body);
   }
 
+  let fetchSignal = signal;
+  let usedDefaultTimeout = false;
+  if (!fetchSignal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    fetchSignal = AbortSignal.timeout(30000);
+    usedDefaultTimeout = true;
+  }
+
   let response;
   try {
     response = await fetch(url, {
@@ -149,9 +156,15 @@ export async function apiRequest(path, options = {}) {
       credentials: isPublic ? 'omit' : 'same-origin',
       headers: reqHeaders,
       body: method === 'GET' || method === 'HEAD' ? undefined : reqBody,
-      signal
+      signal: fetchSignal
     });
   } catch (err) {
+    if (err?.name === 'TimeoutError' || (usedDefaultTimeout && err?.name === 'AbortError')) {
+      throw new ApiError(
+        'The request timed out waiting for the Signal Book server. Try again.',
+        { status: 0, code: 'timeout' }
+      );
+    }
     if (err?.name === 'AbortError') {
       throw err;
     }

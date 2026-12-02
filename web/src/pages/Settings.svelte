@@ -548,6 +548,11 @@
   // Sync Providers & LoTW state
   let providersLoading = $state(false);
   let providersLoaded = $state(false);
+  let providersError = $state('');
+  let lotwCertsLoading = $state(false);
+  let lotwCertsLoaded = $state(false);
+  let callbookFeedback = $state('');
+  let callbookError = $state('');
   let providerAccounts = $state([]);
   let newProviderType = $state('lotw');
   let newProviderLabel = $state('');
@@ -811,9 +816,11 @@
     try {
       const res = await api.get('/locations');
       allLocationsList = Array.isArray(res?.locations) ? res.locations : [];
+    } catch (err) {
+      sectionError =
+        err instanceof ApiError ? err.message : 'Could not load station locations. Try again.';
+    } finally {
       allLocationsLoaded = true;
-    } catch {
-      allLocationsLoaded = false;
     }
   }
 
@@ -878,7 +885,13 @@
       !providersLoaded &&
       !providersLoading
     ) {
-      loadProvidersAndCerts();
+      loadProviderAccounts();
+    }
+  });
+
+  $effect(() => {
+    if (activeTab === 'lotw-certs' && !lotwCertsLoaded && !lotwCertsLoading) {
+      loadLoTWCerts();
     }
   });
 
@@ -1285,11 +1298,11 @@
     try {
       const res = await api.get('/api-keys');
       apiKeys = Array.isArray(res?.api_keys) ? res.api_keys : [];
-      apiKeysLoaded = true;
     } catch (err) {
       sectionError =
         err instanceof ApiError ? err.message : 'Could not load API keys. Try again.';
     } finally {
+      apiKeysLoaded = true;
       apiKeysLoading = false;
     }
   }
@@ -1673,11 +1686,11 @@
       ]);
       radiosList = Array.isArray(radiosRes?.items) ? radiosRes.items : [];
       antennasList = Array.isArray(antennasRes?.items) ? antennasRes.items : [];
-      equipmentLoaded = true;
     } catch (err) {
       sectionError =
         err instanceof ApiError ? err.message : 'Could not load radios and antennas. Try again.';
     } finally {
+      equipmentLoaded = true;
       equipmentLoading = false;
     }
   }
@@ -2225,10 +2238,13 @@
   async function handleCreateCallbookAccount(event) {
     event.preventDefault();
     clearFeedback();
+    callbookFeedback = '';
+    callbookError = '';
     const username = newCallbookUsername.trim();
     const secret = newCallbookSecret;
     if (!username && !secret) {
-      sectionError = 'Enter a username or password / API key for the callbook account.';
+      callbookError = 'Enter a username or password / API key for the callbook account.';
+      sectionError = callbookError;
       return;
     }
 
@@ -2244,15 +2260,17 @@
       if (res?.account) {
         providerAccounts = [...providerAccounts, res.account];
       } else {
-        await loadProvidersAndCerts();
+        await loadProviderAccounts();
       }
       newCallbookLabel = '';
       newCallbookUsername = '';
       newCallbookSecret = '';
-      sectionMessage = `Saved ${providerLabel(newCallbookProvider)} callbook credentials.`;
+      callbookFeedback = `Saved ${providerLabel(newCallbookProvider)} callbook credentials.`;
+      sectionMessage = callbookFeedback;
     } catch (err) {
-      sectionError =
+      callbookError =
         err instanceof ApiError ? err.message : 'Could not save callbook credentials. Try again.';
+      sectionError = callbookError;
     } finally {
       savingSection = '';
     }
@@ -2443,27 +2461,45 @@
     return { variant: 'worked', label: text };
   }
 
-  async function loadProvidersAndCerts() {
+  async function loadProviderAccounts() {
     providersLoading = true;
+    providersError = '';
     try {
-      const [accountsRes, certsRes] = await Promise.all([
-        api.get('/provider-accounts'),
-        api.get('/lotw/certs')
-      ]);
+      const accountsRes = await api.get('/provider-accounts');
       providerAccounts = Array.isArray(accountsRes?.accounts) ? accountsRes.accounts : [];
+    } catch (err) {
+      providersError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not load provider accounts. Try again.';
+      sectionError = providersError;
+    } finally {
+      providersLoaded = true;
+      providersLoading = false;
+    }
+  }
+
+  async function loadLoTWCerts() {
+    lotwCertsLoading = true;
+    try {
+      const certsRes = await api.get('/lotw/certs');
       lotwCerts = Array.isArray(certsRes?.certs) ? certsRes.certs : [];
       pendingCertRequests = Array.isArray(certsRes?.pending_requests) ? certsRes.pending_requests : [];
       lotwRenewalWarning =
         typeof certsRes?.renewal_warning === 'string' ? certsRes.renewal_warning : '';
-      providersLoaded = true;
     } catch (err) {
       sectionError =
         err instanceof ApiError
           ? err.message
-          : 'Could not load sync providers and LoTW certificates. Try again.';
+          : 'Could not load LoTW certificates. Try again.';
     } finally {
-      providersLoading = false;
+      lotwCertsLoaded = true;
+      lotwCertsLoading = false;
     }
+  }
+
+  async function loadProvidersAndCerts() {
+    await Promise.allSettled([loadProviderAccounts(), loadLoTWCerts()]);
   }
 
   async function handleCreateProviderAccount(event) {
@@ -3251,8 +3287,25 @@
         </div>
 
         <div class="card-body flex flex-col gap-4">
+          {#if callbookError}
+            <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+              {callbookError}
+            </div>
+          {/if}
+          {#if callbookFeedback}
+            <div class="p-3 border border-confirmed/40 bg-confirmed-bg/40 rounded-md text-xs text-ink" role="status">
+              {callbookFeedback}
+            </div>
+          {/if}
           {#if providersLoading}
             <p class="text-sm text-muted">Loading callbook accounts...</p>
+          {:else if providersError}
+            <div class="flex flex-wrap items-center justify-between gap-2 p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+              <span>{providersError}</span>
+              <button type="button" class="btn btn-sm" onclick={loadProviderAccounts}>
+                Retry
+              </button>
+            </div>
           {:else if callbookAccounts.length === 0}
             <p class="text-sm text-muted">
               No callbook logins saved yet. Callook.info is used as a keyless fallback for US calls.
@@ -5432,7 +5485,7 @@
           </div>
 
           <div class="card-body flex flex-col gap-5">
-            {#if providersLoading}
+            {#if lotwCertsLoading}
               <p class="text-sm text-muted">Loading LoTW certificates...</p>
             {:else if lotwCerts.length === 0}
               <p class="text-sm text-muted">
