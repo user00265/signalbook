@@ -588,13 +588,28 @@ func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, r
 		loc := model.StationLocation{
 			ID:              locationID,
 			LogbookID:       lb.ID,
+			OwnerType:       "user",
+			OwnerID:         userID,
 			Name:            defaultLocationName,
 			StationCallsign: callsign,
 			IsDefault:       true,
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
-		return tx.Create(&loc).Error
+		if err := tx.Create(&loc).Error; err != nil {
+			return err
+		}
+		linkID, err := id.New()
+		if err != nil {
+			return err
+		}
+		return tx.Create(&model.LogbookStationLocation{
+			ID:                linkID,
+			LogbookID:         lb.ID,
+			StationLocationID: loc.ID,
+			IsDefault:         true,
+			CreatedAt:         now,
+		}).Error
 	})
 	if err != nil {
 		return model.User{}, err

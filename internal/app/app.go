@@ -1061,6 +1061,8 @@ func (a *App) CreateUser(ctx context.Context, username, email, password, callsig
 		loc := model.StationLocation{
 			ID:              locationID,
 			LogbookID:       lb.ID,
+			OwnerType:       "user",
+			OwnerID:         userID,
 			Name:            defaultLocationName,
 			StationCallsign: normalizedCall,
 			IsDefault:       true,
@@ -1069,6 +1071,19 @@ func (a *App) CreateUser(ctx context.Context, username, email, password, callsig
 		}
 		if err := tx.Create(&loc).Error; err != nil {
 			return fmt.Errorf("app: create default station location: %w", err)
+		}
+		linkID, err := id.New()
+		if err != nil {
+			return fmt.Errorf("app: generate station location link id: %w", err)
+		}
+		if err := tx.Create(&model.LogbookStationLocation{
+			ID:                linkID,
+			LogbookID:         lb.ID,
+			StationLocationID: loc.ID,
+			IsDefault:         true,
+			CreatedAt:         now,
+		}).Error; err != nil {
+			return fmt.Errorf("app: link default station location: %w", err)
 		}
 		return nil
 	})

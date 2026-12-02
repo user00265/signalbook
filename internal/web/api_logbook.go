@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -99,24 +100,26 @@ type memberResponse struct {
 }
 
 type locationRequest struct {
-	Name             string  `json:"name"`
-	StationCallsign  string  `json:"station_callsign"`
-	Gridsquare       string  `json:"gridsquare"`
-	DXCC             int     `json:"dxcc"`
-	CQZone           int     `json:"cq_zone"`
-	ITUZone          int     `json:"itu_zone"`
-	State            string  `json:"state"`
-	County           string  `json:"county"`
-	IOTA             string  `json:"iota"`
-	SOTARef          string  `json:"sota_ref"`
-	POTARef          string  `json:"pota_ref"`
-	WWFFRef          string  `json:"wwff_ref"`
-	SIG              string  `json:"sig"`
-	SIGInfo          string  `json:"sig_info"`
-	PowerWatts       int     `json:"power_watts"`
-	DefaultRadioID   *string `json:"default_radio_id"`
-	DefaultAntennaID *string `json:"default_antenna_id"`
-	IsDefault        bool    `json:"is_default"`
+	Name              string   `json:"name"`
+	StationCallsign   string   `json:"station_callsign"`
+	Gridsquare        string   `json:"gridsquare"`
+	DXCC              int      `json:"dxcc"`
+	CQZone            int      `json:"cq_zone"`
+	ITUZone           int      `json:"itu_zone"`
+	State             string   `json:"state"`
+	County            string   `json:"county"`
+	IOTA              string   `json:"iota"`
+	SOTARef           string   `json:"sota_ref"`
+	POTARef           string   `json:"pota_ref"`
+	WWFFRef           string   `json:"wwff_ref"`
+	SIG               string   `json:"sig"`
+	SIGInfo           string   `json:"sig_info"`
+	PowerWatts        int      `json:"power_watts"`
+	DefaultRadioID    *string  `json:"default_radio_id"`
+	DefaultAntennaID  *string  `json:"default_antenna_id"`
+	IsDefault         bool     `json:"is_default"`
+	LogbookIDs        []string `json:"logbook_ids"`
+	DefaultLogbookIDs []string `json:"default_logbook_ids"`
 }
 
 var (
@@ -208,17 +211,54 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 		return nil, err
 	}
 
-	var locations []model.StationLocation
+	var links []model.LogbookStationLocation
 	if err := s.deps.DB.WithContext(ctx).
 		Where("logbook_id IN ?", logbookIDs).
-		Order("is_default DESC, name ASC").
-		Find(&locations).Error; err != nil {
+		Order("is_default DESC, created_at ASC").
+		Find(&links).Error; err != nil {
 		return nil, err
 	}
 
+	locIDSet := make(map[string]struct{}, len(links))
+	locIDs := make([]string, 0, len(links))
+	logbookIDsByLoc := make(map[string][]string, len(links))
+	defaultLBIDsByLoc := make(map[string][]string, len(links))
+	for _, lk := range links {
+		if _, seen := locIDSet[lk.StationLocationID]; !seen {
+			locIDSet[lk.StationLocationID] = struct{}{}
+			locIDs = append(locIDs, lk.StationLocationID)
+		}
+		logbookIDsByLoc[lk.StationLocationID] = append(logbookIDsByLoc[lk.StationLocationID], lk.LogbookID)
+		if lk.IsDefault {
+			defaultLBIDsByLoc[lk.StationLocationID] = append(defaultLBIDsByLoc[lk.StationLocationID], lk.LogbookID)
+		}
+	}
+
+	locByID := make(map[string]model.StationLocation, len(locIDs))
+	if len(locIDs) > 0 {
+		var locations []model.StationLocation
+		if err := s.deps.DB.WithContext(ctx).
+			Where("id IN ?", locIDs).
+			Order("name ASC").
+			Find(&locations).Error; err != nil {
+			return nil, err
+		}
+		for _, loc := range locations {
+			loc.LogbookIDs = logbookIDsByLoc[loc.ID]
+			loc.DefaultLogbookIDs = defaultLBIDsByLoc[loc.ID]
+			locByID[loc.ID] = loc
+		}
+	}
+
 	locsByLogbook := make(map[string][]model.StationLocation, len(logbooks))
-	for _, loc := range locations {
-		locsByLogbook[loc.LogbookID] = append(locsByLogbook[loc.LogbookID], loc)
+	for _, lk := range links {
+		loc, ok := locByID[lk.StationLocationID]
+		if !ok {
+			continue
+		}
+		locCopy := loc
+		locCopy.IsDefault = lk.IsDefault
+		locsByLogbook[lk.LogbookID] = append(locsByLogbook[lk.LogbookID], locCopy)
 	}
 
 	result := make([]logbookWithRole, 0, len(logbooks))
@@ -748,6 +788,8 @@ func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request
 			loc := model.StationLocation{
 				ID:              locID,
 				LogbookID:       lb.ID,
+				OwnerType:       "user",
+				OwnerID:         userID,
 				Name:            "Home QTH",
 				StationCallsign: callsign,
 				Gridsquare:      grid,
@@ -756,6 +798,19 @@ func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request
 				UpdatedAt:       now,
 			}
 			if err := tx.Create(&loc).Error; err != nil {
+				return err
+			}
+			linkID, err := id.New()
+			if err != nil {
+				return err
+			}
+			if err := tx.Create(&model.LogbookStationLocation{
+				ID:                linkID,
+				LogbookID:         lb.ID,
+				StationLocationID: loc.ID,
+				IsDefault:         true,
+				CreatedAt:         now,
+			}).Error; err != nil {
 				return err
 			}
 			logbookID = lb.ID
@@ -1084,14 +1139,24 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:           now,
 	}
 	applyLogbookOQRSFields(&lb, req)
+	locOwnerType := "user"
+	locOwnerID := userID
+	if lb.IsClub {
+		locOwnerType = "logbook"
+		locOwnerID = lb.ID
+	}
 	loc := model.StationLocation{
-		ID:              locID,
-		LogbookID:       lb.ID,
-		Name:            defaultLocationName,
-		StationCallsign: callsign,
-		IsDefault:       true,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                locID,
+		LogbookID:         lb.ID,
+		OwnerType:         locOwnerType,
+		OwnerID:           locOwnerID,
+		Name:              defaultLocationName,
+		StationCallsign:   callsign,
+		IsDefault:         true,
+		LogbookIDs:        []string{lb.ID},
+		DefaultLogbookIDs: []string{lb.ID},
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 
 	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -1109,7 +1174,20 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Create(&member).Error; err != nil {
 			return err
 		}
-		return tx.Create(&loc).Error
+		if err := tx.Create(&loc).Error; err != nil {
+			return err
+		}
+		linkID, err := id.New()
+		if err != nil {
+			return err
+		}
+		return tx.Create(&model.LogbookStationLocation{
+			ID:                linkID,
+			LogbookID:         lb.ID,
+			StationLocationID: loc.ID,
+			IsDefault:         true,
+			CreatedAt:         now,
+		}).Error
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to create logbook", "user_id", userID, "error", err)
@@ -1432,6 +1510,105 @@ func (s *server) handleDeleteLogbookMember(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *server) enrichLocationsWithLinks(ctx context.Context, locs []model.StationLocation, activeLogbookID string) error {
+	if len(locs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		ids = append(ids, loc.ID)
+	}
+	var links []model.LogbookStationLocation
+	if err := s.deps.DB.WithContext(ctx).
+		Where("station_location_id IN ?", ids).
+		Order("created_at ASC").
+		Find(&links).Error; err != nil {
+		return err
+	}
+	lbIDsByLoc := make(map[string][]string, len(locs))
+	defLBIDsByLoc := make(map[string][]string, len(locs))
+	activeDefByLoc := make(map[string]bool, len(locs))
+	for _, lk := range links {
+		lbIDsByLoc[lk.StationLocationID] = append(lbIDsByLoc[lk.StationLocationID], lk.LogbookID)
+		if lk.IsDefault {
+			defLBIDsByLoc[lk.StationLocationID] = append(defLBIDsByLoc[lk.StationLocationID], lk.LogbookID)
+			if activeLogbookID != "" && lk.LogbookID == activeLogbookID {
+				activeDefByLoc[lk.StationLocationID] = true
+			}
+		}
+	}
+	for i := range locs {
+		locs[i].LogbookIDs = lbIDsByLoc[locs[i].ID]
+		if locs[i].LogbookIDs == nil {
+			locs[i].LogbookIDs = make([]string, 0)
+		}
+		locs[i].DefaultLogbookIDs = defLBIDsByLoc[locs[i].ID]
+		if locs[i].DefaultLogbookIDs == nil {
+			locs[i].DefaultLogbookIDs = make([]string, 0)
+		}
+		if activeLogbookID != "" {
+			locs[i].IsDefault = activeDefByLoc[locs[i].ID]
+		}
+	}
+	return nil
+}
+
+func (s *server) handleListAllLocations(w http.ResponseWriter, r *http.Request) {
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"locations": demoStationLocations(),
+		})
+		return
+	}
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var memberships []model.LogbookMember
+	if err := s.deps.DB.WithContext(r.Context()).
+		Where("user_id = ?", userID).
+		Find(&memberships).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load memberships for locations", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station locations")
+		return
+	}
+
+	memberLBIDs := make([]string, 0, len(memberships))
+	for _, m := range memberships {
+		memberLBIDs = append(memberLBIDs, m.LogbookID)
+	}
+
+	var locations []model.StationLocation
+	q := s.deps.DB.WithContext(r.Context()).Model(&model.StationLocation{})
+	if len(memberLBIDs) > 0 {
+		q = q.Where(
+			"(owner_type = ? AND owner_id = ?) OR (owner_type = ? AND owner_id IN ?)",
+			"user", userID, "logbook", memberLBIDs,
+		)
+	} else {
+		q = q.Where("owner_type = ? AND owner_id = ?", "user", userID)
+	}
+	if err := q.Order("name ASC, created_at ASC").Find(&locations).Error; err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to list all station locations", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station locations")
+		return
+	}
+	if locations == nil {
+		locations = make([]model.StationLocation, 0)
+	}
+	if err := s.enrichLocationsWithLinks(r.Context(), locations, ""); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to enrich station location links", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station locations")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"locations": locations,
+	})
+}
+
 func (s *server) handleListLocations(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if s.deps.DB == nil {
@@ -1453,8 +1630,10 @@ func (s *server) handleListLocations(w http.ResponseWriter, r *http.Request) {
 
 	var locations []model.StationLocation
 	if err := s.deps.DB.WithContext(r.Context()).
-		Where("logbook_id = ?", logbookID).
-		Order("is_default DESC, name ASC").
+		Model(&model.StationLocation{}).
+		Joins("JOIN logbook_station_locations lsl ON lsl.station_location_id = station_locations.id").
+		Where("lsl.logbook_id = ?", logbookID).
+		Order("lsl.is_default DESC, station_locations.name ASC").
 		Find(&locations).Error; err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to list station locations", "logbook_id", logbookID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load station locations")
@@ -1463,10 +1642,149 @@ func (s *server) handleListLocations(w http.ResponseWriter, r *http.Request) {
 	if locations == nil {
 		locations = make([]model.StationLocation, 0)
 	}
+	if err := s.enrichLocationsWithLinks(r.Context(), locations, logbookID); err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to enrich station location links", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station locations")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"locations": locations,
 	})
+}
+
+// resolveLocationTargetLogbooks validates the requested linked logbook IDs for a location.
+// Club locations stay bound strictly to their club logbook; personal locations can be
+// linked to any personal logbooks where userID has ActionManageLocations.
+func (s *server) resolveLocationTargetLogbooks(
+	ctx context.Context,
+	userID string,
+	primaryLB model.Logbook,
+	ownerType string,
+	requestedIDs []string,
+) ([]string, string, error) {
+	if ownerType == "logbook" || primaryLB.IsClub {
+		return []string{primaryLB.ID}, "", nil
+	}
+
+	rawIDs := requestedIDs
+	if len(rawIDs) == 0 {
+		rawIDs = []string{primaryLB.ID}
+	}
+
+	clean := make([]string, 0, len(rawIDs))
+	seen := make(map[string]struct{}, len(rawIDs))
+	for _, raw := range rawIDs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		clean = append(clean, trimmed)
+	}
+	if len(clean) == 0 {
+		return nil, "select at least one logbook for this station location", nil
+	}
+
+	var lbs []model.Logbook
+	if err := s.deps.DB.WithContext(ctx).Where("id IN ?", clean).Find(&lbs).Error; err != nil {
+		return nil, "", err
+	}
+	lbMap := make(map[string]model.Logbook, len(lbs))
+	for _, lb := range lbs {
+		lbMap[lb.ID] = lb
+	}
+
+	var members []model.LogbookMember
+	if err := s.deps.DB.WithContext(ctx).
+		Where("user_id = ? AND logbook_id IN ?", userID, clean).
+		Find(&members).Error; err != nil {
+		return nil, "", err
+	}
+	roleMap := make(map[string]string, len(members))
+	for _, m := range members {
+		roleMap[m.LogbookID] = m.Role
+	}
+
+	for _, idStr := range clean {
+		target, exists := lbMap[idStr]
+		if !exists {
+			return nil, "one or more selected logbooks were not found", nil
+		}
+		if target.IsClub {
+			return nil, "personal station locations cannot be linked to club logbooks", nil
+		}
+		if !authz.Can(roleMap[idStr], authz.ActionManageLocations) {
+			return nil, "insufficient permissions on one or more selected logbooks", nil
+		}
+	}
+	return clean, "", nil
+}
+
+func syncLocationLogbookLinks(
+	tx *gorm.DB,
+	locID string,
+	targetLogbookIDs []string,
+	defaultLogbookSet map[string]bool,
+	now time.Time,
+) error {
+	var existing []model.LogbookStationLocation
+	if err := tx.Where("station_location_id = ?", locID).Find(&existing).Error; err != nil {
+		return err
+	}
+	existingByLB := make(map[string]model.LogbookStationLocation, len(existing))
+	for _, lk := range existing {
+		existingByLB[lk.LogbookID] = lk
+	}
+
+	targetSet := make(map[string]struct{}, len(targetLogbookIDs))
+	for _, lbID := range targetLogbookIDs {
+		targetSet[lbID] = struct{}{}
+		isDef := defaultLogbookSet[lbID]
+		if isDef {
+			if err := tx.Model(&model.LogbookStationLocation{}).
+				Where("logbook_id = ? AND station_location_id <> ?", lbID, locID).
+				Update("is_default", false).Error; err != nil {
+				return err
+			}
+		}
+		if lk, exists := existingByLB[lbID]; exists {
+			if lk.IsDefault != isDef {
+				if err := tx.Model(&model.LogbookStationLocation{}).
+					Where("id = ?", lk.ID).
+					Update("is_default", isDef).Error; err != nil {
+					return err
+				}
+			}
+		} else {
+			linkID, err := id.New()
+			if err != nil {
+				return err
+			}
+			newLink := model.LogbookStationLocation{
+				ID:                linkID,
+				LogbookID:         lbID,
+				StationLocationID: locID,
+				IsDefault:         isDef,
+				CreatedAt:         now,
+			}
+			if err := tx.Create(&newLink).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, lk := range existing {
+		if _, keep := targetSet[lk.LogbookID]; !keep {
+			if err := tx.Delete(&lk).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
@@ -1526,10 +1844,45 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ownerType := "user"
+	ownerID := userID
+	if lb.IsClub {
+		ownerType = "logbook"
+		ownerID = lb.ID
+	}
+
+	targetLBIDs, linkValidationErr, err := s.resolveLocationTargetLogbooks(
+		r.Context(),
+		userID,
+		lb,
+		ownerType,
+		req.LogbookIDs,
+	)
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to validate linked logbooks for station location", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to validate linked logbooks")
+		return
+	}
+	if linkValidationErr != "" {
+		writeError(w, http.StatusBadRequest, linkValidationErr)
+		return
+	}
+
+	defaultSet := make(map[string]bool, len(targetLBIDs))
+	if len(req.DefaultLogbookIDs) > 0 {
+		for _, idStr := range req.DefaultLogbookIDs {
+			defaultSet[strings.TrimSpace(idStr)] = true
+		}
+	} else if req.IsDefault {
+		defaultSet[logbookID] = true
+	}
+
 	now := time.Now().UTC()
 	loc := model.StationLocation{
 		ID:               locID,
-		LogbookID:        logbookID,
+		LogbookID:        targetLBIDs[0],
+		OwnerType:        ownerType,
+		OwnerID:          ownerID,
 		Name:             name,
 		StationCallsign:  stationCall,
 		Gridsquare:       strings.TrimSpace(req.Gridsquare),
@@ -1547,26 +1900,25 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		PowerWatts:       req.PowerWatts,
 		DefaultRadioID:   defaultRadioID,
 		DefaultAntennaID: defaultAntennaID,
-		IsDefault:        req.IsDefault,
+		IsDefault:        defaultSet[logbookID],
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
 
 	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if loc.IsDefault {
-			if err := tx.Model(&model.StationLocation{}).
-				Where("logbook_id = ?", logbookID).
-				Update("is_default", false).Error; err != nil {
-				return err
-			}
+		if err := tx.Create(&loc).Error; err != nil {
+			return err
 		}
-		return tx.Create(&loc).Error
+		return syncLocationLogbookLinks(tx, loc.ID, targetLBIDs, defaultSet, now)
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to create station location", "logbook_id", logbookID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create station location")
 		return
 	}
+	locsSlice := []model.StationLocation{loc}
+	_ = s.enrichLocationsWithLinks(r.Context(), locsSlice, logbookID)
+	loc = locsSlice[0]
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"location": loc,
@@ -1605,7 +1957,9 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 
 	var loc model.StationLocation
 	if err := s.deps.DB.WithContext(r.Context()).
-		Where("id = ? AND logbook_id = ?", locID, logbookID).
+		Model(&model.StationLocation{}).
+		Joins("JOIN logbook_station_locations lsl ON lsl.station_location_id = station_locations.id").
+		Where("station_locations.id = ? AND lsl.logbook_id = ?", locID, logbookID).
 		First(&loc).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			writeError(w, http.StatusNotFound, "station location not found")
@@ -1653,23 +2007,66 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	loc.DefaultRadioID = defaultRadioID
 	loc.DefaultAntennaID = defaultAntennaID
 	loc.IsDefault = req.IsDefault
-	loc.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	loc.UpdatedAt = now
+
+	var targetLBIDs []string
+	updateLinks := len(req.LogbookIDs) > 0
+	if updateLinks {
+		resolvedIDs, linkValidationErr, linkErr := s.resolveLocationTargetLogbooks(
+			r.Context(),
+			userID,
+			lb,
+			loc.OwnerType,
+			req.LogbookIDs,
+		)
+		if linkErr != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate linked logbooks for station location update", "logbook_id", logbookID, "location_id", locID, "error", linkErr)
+			writeError(w, http.StatusInternalServerError, "failed to validate linked logbooks")
+			return
+		}
+		if linkValidationErr != "" {
+			writeError(w, http.StatusBadRequest, linkValidationErr)
+			return
+		}
+		targetLBIDs = resolvedIDs
+		loc.LogbookID = targetLBIDs[0]
+	}
 
 	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if loc.IsDefault {
-			if err := tx.Model(&model.StationLocation{}).
-				Where("logbook_id = ? AND id <> ?", logbookID, loc.ID).
+		if err := tx.Save(&loc).Error; err != nil {
+			return err
+		}
+		if updateLinks {
+			defaultSet := make(map[string]bool, len(targetLBIDs))
+			if len(req.DefaultLogbookIDs) > 0 {
+				for _, idStr := range req.DefaultLogbookIDs {
+					defaultSet[strings.TrimSpace(idStr)] = true
+				}
+			} else if req.IsDefault {
+				defaultSet[logbookID] = true
+			}
+			return syncLocationLogbookLinks(tx, loc.ID, targetLBIDs, defaultSet, now)
+		}
+		if req.IsDefault {
+			if err := tx.Model(&model.LogbookStationLocation{}).
+				Where("logbook_id = ? AND station_location_id <> ?", logbookID, loc.ID).
 				Update("is_default", false).Error; err != nil {
 				return err
 			}
 		}
-		return tx.Save(&loc).Error
+		return tx.Model(&model.LogbookStationLocation{}).
+			Where("logbook_id = ? AND station_location_id = ?", logbookID, loc.ID).
+			Update("is_default", req.IsDefault).Error
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to update station location", "logbook_id", logbookID, "location_id", locID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to update station location")
 		return
 	}
+	locsSlice := []model.StationLocation{loc}
+	_ = s.enrichLocationsWithLinks(r.Context(), locsSlice, logbookID)
+	loc = locsSlice[0]
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"location": loc,

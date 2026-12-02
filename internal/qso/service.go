@@ -246,37 +246,104 @@ func (s *Service) Move(
 	}
 
 	resolvedLocID := strings.TrimSpace(targetLocationID)
+	var linkedLocIDs []string
+	if err := s.db.WithContext(ctx).
+		Model(&model.LogbookStationLocation{}).
+		Where("logbook_id = ?", dstID).
+		Order("is_default DESC, created_at ASC").
+		Pluck("station_location_id", &linkedLocIDs).Error; err != nil {
+		return 0, fmt.Errorf("qso: load target logbook locations: %w", err)
+	}
+	linkedSet := make(map[string]struct{}, len(linkedLocIDs))
+	for _, idStr := range linkedLocIDs {
+		linkedSet[idStr] = struct{}{}
+	}
+
 	if resolvedLocID != "" {
 		if _, err := s.loadStationLocation(ctx, dstID, resolvedLocID); err != nil {
 			return 0, err
 		}
-	} else {
-		var defaultLoc model.StationLocation
-		if err := s.db.WithContext(ctx).
-			Where("logbook_id = ?", dstID).
-			Order("is_default DESC, created_at ASC").
-			First(&defaultLoc).Error; err == nil {
-			resolvedLocID = defaultLoc.ID
-		}
+	}
+
+	defaultLocID := ""
+	if len(linkedLocIDs) > 0 {
+		defaultLocID = linkedLocIDs[0]
 	}
 
 	now := time.Now().UTC()
-	updates := map[string]any{
-		"logbook_id": dstID,
-		"updated_at": now,
-	}
-	if resolvedLocID != "" {
-		updates["station_location_id"] = resolvedLocID
-	}
+	var totalMoved int64
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if resolvedLocID != "" || defaultLocID == "" {
+			updates := map[string]any{
+				"logbook_id": dstID,
+				"updated_at": now,
+			}
+			if resolvedLocID != "" {
+				updates["station_location_id"] = resolvedLocID
+			}
+			res := tx.Model(&model.QSO{}).
+				Where("logbook_id = ? AND id IN ?", srcID, cleanIDs).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			totalMoved = res.RowsAffected
+			return nil
+		}
 
-	res := s.db.WithContext(ctx).
-		Model(&model.QSO{}).
-		Where("logbook_id = ? AND id IN ?", srcID, cleanIDs).
-		Updates(updates)
-	if res.Error != nil {
-		return 0, fmt.Errorf("qso: move: %w", res.Error)
+		// Preserve station_location_id for QSOs whose location is already linked to dstID;
+		// reassign the rest to dstID's default location.
+		var rows []struct {
+			ID                string
+			StationLocationID string
+		}
+		if err := tx.Model(&model.QSO{}).
+			Select("id, station_location_id").
+			Where("logbook_id = ? AND id IN ?", srcID, cleanIDs).
+			Find(&rows).Error; err != nil {
+			return err
+		}
+
+		keepLocIDs := make([]string, 0, len(rows))
+		remapLocIDs := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if _, ok := linkedSet[row.StationLocationID]; ok {
+				keepLocIDs = append(keepLocIDs, row.ID)
+			} else {
+				remapLocIDs = append(remapLocIDs, row.ID)
+			}
+		}
+
+		if len(keepLocIDs) > 0 {
+			res := tx.Model(&model.QSO{}).
+				Where("logbook_id = ? AND id IN ?", srcID, keepLocIDs).
+				Updates(map[string]any{
+					"logbook_id": dstID,
+					"updated_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			totalMoved += res.RowsAffected
+		}
+		if len(remapLocIDs) > 0 {
+			res := tx.Model(&model.QSO{}).
+				Where("logbook_id = ? AND id IN ?", srcID, remapLocIDs).
+				Updates(map[string]any{
+					"logbook_id":          dstID,
+					"station_location_id": defaultLocID,
+					"updated_at":          now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			totalMoved += res.RowsAffected
+		}
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("qso: move: %w", err)
 	}
-	return res.RowsAffected, nil
+	return totalMoved, nil
 }
 
 // List returns a page of QSOs using keyset pagination on (qso_start DESC, id DESC).
@@ -406,7 +473,8 @@ func (s *Service) ReapplyStationLocation(ctx context.Context, logbookID, locatio
 func (s *Service) loadStationLocation(ctx context.Context, logbookID, locationID string) (model.StationLocation, error) {
 	var loc model.StationLocation
 	err := s.db.WithContext(ctx).
-		Where("id = ? AND logbook_id = ?", locationID, logbookID).
+		Joins("JOIN logbook_station_locations lsl ON lsl.station_location_id = station_locations.id").
+		Where("station_locations.id = ? AND lsl.logbook_id = ?", locationID, logbookID).
 		First(&loc).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

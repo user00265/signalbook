@@ -239,13 +239,16 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocat
 }
 
 func (s *Service) resolveHomeStation(ctx context.Context, logbookIDs []string, stationLocationID string, qsos []model.QSO) *MapStation {
-	locQuery := s.db.WithContext(ctx).Where("logbook_id IN ?", logbookIDs)
+	locQuery := s.db.WithContext(ctx).
+		Model(&model.StationLocation{}).
+		Joins("JOIN logbook_station_locations lsl ON lsl.station_location_id = station_locations.id").
+		Where("lsl.logbook_id IN ?", logbookIDs)
 	if locID := strings.TrimSpace(stationLocationID); locID != "" {
-		locQuery = locQuery.Where("id = ?", locID)
+		locQuery = locQuery.Where("station_locations.id = ?", locID)
 	}
 	var locs []model.StationLocation
 	if err := locQuery.
-		Order("is_default DESC, created_at ASC").
+		Order("lsl.is_default DESC, station_locations.created_at ASC").
 		Find(&locs).Error; err == nil {
 		for _, loc := range locs {
 			if lat, lon, ok := radio.GridToLatLon(loc.Gridsquare); ok {

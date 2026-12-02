@@ -880,11 +880,11 @@ func (s *server) handleDeleteQSLImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireStationLocation(w http.ResponseWriter, r *http.Request, logbookID, locID string) bool {
-	var loc model.StationLocation
+	var link model.LogbookStationLocation
 	if err := s.deps.DB.WithContext(r.Context()).
 		Select("id").
-		Where("id = ? AND logbook_id = ?", locID, logbookID).
-		First(&loc).Error; err != nil {
+		Where("station_location_id = ? AND logbook_id = ?", locID, logbookID).
+		First(&link).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			writeError(w, http.StatusNotFound, "station location not found")
 			return false

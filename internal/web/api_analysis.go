@@ -335,8 +335,8 @@ func (s *server) handleImportSimpleFLE(w http.ResponseWriter, r *http.Request) {
 
 	var locCount int64
 	if err := s.deps.DB.WithContext(r.Context()).
-		Model(&model.StationLocation{}).
-		Where("id = ? AND logbook_id = ?", locID, logbookID).
+		Model(&model.LogbookStationLocation{}).
+		Where("station_location_id = ? AND logbook_id = ?", locID, logbookID).
 		Count(&locCount).Error; err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to verify station location for SimpleFLE import", "logbook_id", logbookID, "location_id", locID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to verify station location")

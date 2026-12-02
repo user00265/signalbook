@@ -450,20 +450,15 @@ func (s *Service) loadStationLocationCredentials(
 	ctx context.Context,
 	logbookID, credProvider string,
 ) ([]model.StationLocationCredential, error) {
-	var locs []model.StationLocation
+	var locIDs []string
 	if err := s.db.WithContext(ctx).
-		Select("id").
+		Model(&model.LogbookStationLocation{}).
 		Where("logbook_id = ?", logbookID).
-		Find(&locs).Error; err != nil {
+		Pluck("station_location_id", &locIDs).Error; err != nil {
 		return nil, fmt.Errorf("syncer: load station locations: %w", err)
 	}
-	if len(locs) == 0 {
+	if len(locIDs) == 0 {
 		return nil, nil
-	}
-
-	locIDs := make([]string, 0, len(locs))
-	for _, loc := range locs {
-		locIDs = append(locIDs, loc.ID)
 	}
 
 	var creds []model.StationLocationCredential

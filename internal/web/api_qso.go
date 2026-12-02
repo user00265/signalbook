@@ -579,8 +579,8 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 
 	var locCount int64
 	if err := s.deps.DB.WithContext(r.Context()).
-		Model(&model.StationLocation{}).
-		Where("id = ? AND logbook_id = ?", locID, logbookID).
+		Model(&model.LogbookStationLocation{}).
+		Where("station_location_id = ? AND logbook_id = ?", locID, logbookID).
 		Count(&locCount).Error; err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to verify station location for ADIF import", "logbook_id", logbookID, "location_id", locID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to verify station location")
@@ -904,19 +904,19 @@ func (s *server) loadUserActiveCallsign(ctx context.Context, userID string) (str
 }
 
 func (s *server) defaultLocationID(ctx context.Context, logbookID string) (string, error) {
-	var loc model.StationLocation
+	var link model.LogbookStationLocation
 	err := s.deps.DB.WithContext(ctx).
-		Select("id").
+		Select("station_location_id").
 		Where("logbook_id = ?", logbookID).
 		Order("is_default DESC, created_at ASC").
-		First(&loc).Error
+		First(&link).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", nil
 		}
 		return "", err
 	}
-	return loc.ID, nil
+	return link.StationLocationID, nil
 }
 
 func parseQueryTimeUTC(raw string) (time.Time, error) {

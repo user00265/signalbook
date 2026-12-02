@@ -114,34 +114,54 @@ func (LogbookMember) TableName() string {
 }
 
 // StationLocation stores operating site metadata snapshotted onto QSOs at log time.
+// Personal locations (owner_type = "user") can be linked to multiple personal logbooks
+// via logbook_station_locations; club locations (owner_type = "logbook") belong to their club logbook.
 type StationLocation struct {
-	ID              string    `gorm:"type:char(36);primaryKey" json:"id"`
-	LogbookID       string    `gorm:"type:char(36);not null;index" json:"logbook_id"`
-	Name            string    `gorm:"type:varchar(128);not null" json:"name"`
-	StationCallsign string    `gorm:"type:varchar(32);not null" json:"station_callsign"`
-	Gridsquare      string    `gorm:"type:varchar(12)" json:"gridsquare"`
-	DXCC            int       `gorm:"" json:"dxcc"`
-	CQZone          int       `gorm:"" json:"cq_zone"`
-	ITUZone         int       `gorm:"" json:"itu_zone"`
-	State           string    `gorm:"type:varchar(32)" json:"state"`
-	County          string    `gorm:"type:varchar(64)" json:"county"`
-	IOTA            string    `gorm:"type:varchar(16)" json:"iota"`
-	SOTARef         string    `gorm:"type:varchar(32)" json:"sota_ref"`
-	POTARef         string    `gorm:"type:varchar(64)" json:"pota_ref"`
-	WWFFRef         string    `gorm:"type:varchar(32)" json:"wwff_ref"`
-	SIG              string    `gorm:"type:varchar(32)" json:"sig"`
-	SIGInfo          string    `gorm:"type:varchar(64)" json:"sig_info"`
-	PowerWatts       int       `gorm:"" json:"power_watts"`
-	DefaultRadioID   *string   `gorm:"column:default_radio_id;type:char(36);index" json:"default_radio_id"`
-	DefaultAntennaID *string   `gorm:"column:default_antenna_id;type:char(36);index" json:"default_antenna_id"`
-	IsDefault        bool      `gorm:"not null;default:false" json:"is_default"`
-	CreatedAt       time.Time `gorm:"not null" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"not null" json:"updated_at"`
+	ID                string    `gorm:"type:char(36);primaryKey" json:"id"`
+	LogbookID         string    `gorm:"type:char(36);not null;index" json:"logbook_id"`
+	OwnerType         string    `gorm:"column:owner_type;type:varchar(16);not null;default:'user';index:idx_loc_owner,priority:1" json:"owner_type"`
+	OwnerID           string    `gorm:"column:owner_id;type:char(36);not null;default:'';index:idx_loc_owner,priority:2" json:"owner_id"`
+	Name              string    `gorm:"type:varchar(128);not null" json:"name"`
+	StationCallsign   string    `gorm:"type:varchar(32);not null" json:"station_callsign"`
+	Gridsquare        string    `gorm:"type:varchar(12)" json:"gridsquare"`
+	DXCC              int       `gorm:"" json:"dxcc"`
+	CQZone            int       `gorm:"" json:"cq_zone"`
+	ITUZone           int       `gorm:"" json:"itu_zone"`
+	State             string    `gorm:"type:varchar(32)" json:"state"`
+	County            string    `gorm:"type:varchar(64)" json:"county"`
+	IOTA              string    `gorm:"type:varchar(16)" json:"iota"`
+	SOTARef           string    `gorm:"type:varchar(32)" json:"sota_ref"`
+	POTARef           string    `gorm:"type:varchar(64)" json:"pota_ref"`
+	WWFFRef           string    `gorm:"type:varchar(32)" json:"wwff_ref"`
+	SIG               string    `gorm:"type:varchar(32)" json:"sig"`
+	SIGInfo           string    `gorm:"type:varchar(64)" json:"sig_info"`
+	PowerWatts        int       `gorm:"" json:"power_watts"`
+	DefaultRadioID    *string   `gorm:"column:default_radio_id;type:char(36);index" json:"default_radio_id"`
+	DefaultAntennaID  *string   `gorm:"column:default_antenna_id;type:char(36);index" json:"default_antenna_id"`
+	IsDefault         bool      `gorm:"not null;default:false" json:"is_default"`
+	LogbookIDs        []string  `gorm:"-" json:"logbook_ids,omitempty"`
+	DefaultLogbookIDs []string  `gorm:"-" json:"default_logbook_ids,omitempty"`
+	CreatedAt         time.Time `gorm:"not null" json:"created_at"`
+	UpdatedAt         time.Time `gorm:"not null" json:"updated_at"`
 }
 
 // TableName returns the database table name for StationLocation.
 func (StationLocation) TableName() string {
 	return "station_locations"
+}
+
+// LogbookStationLocation links a StationLocation to a Logbook with a per-logbook default flag.
+type LogbookStationLocation struct {
+	ID                string    `gorm:"type:char(36);primaryKey" json:"id"`
+	LogbookID         string    `gorm:"type:char(36);not null;uniqueIndex:idx_lb_station_loc,priority:1" json:"logbook_id"`
+	StationLocationID string    `gorm:"type:char(36);not null;uniqueIndex:idx_lb_station_loc,priority:2;index" json:"station_location_id"`
+	IsDefault         bool      `gorm:"not null;default:false" json:"is_default"`
+	CreatedAt         time.Time `gorm:"not null" json:"created_at"`
+}
+
+// TableName returns the database table name for LogbookStationLocation.
+func (LogbookStationLocation) TableName() string {
+	return "logbook_station_locations"
 }
 
 // QSOActivity holds computed LoTW and eQSL user activity timestamps attached
