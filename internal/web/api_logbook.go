@@ -100,6 +100,8 @@ type memberResponse struct {
 }
 
 type locationRequest struct {
+	OwnerType         string   `json:"owner_type"`
+	OwnerID           string   `json:"owner_id"`
 	Name              string   `json:"name"`
 	StationCallsign   string   `json:"station_callsign"`
 	Gridsquare        string   `json:"gridsquare"`
@@ -905,6 +907,346 @@ func (s *server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"api_keys": resp,
+	})
+}
+
+func (s *server) validatePersonalLogbookIDs(ctx context.Context, userID string, requestedIDs []string) ([]string, string, error) {
+	clean := make([]string, 0, len(requestedIDs))
+	seen := make(map[string]struct{}, len(requestedIDs))
+	for _, raw := range requestedIDs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		clean = append(clean, trimmed)
+	}
+	if len(clean) == 0 {
+		return clean, "", nil
+	}
+
+	var lbs []model.Logbook
+	if err := s.deps.DB.WithContext(ctx).Where("id IN ?", clean).Find(&lbs).Error; err != nil {
+		return nil, "", err
+	}
+	lbMap := make(map[string]model.Logbook, len(lbs))
+	for _, lb := range lbs {
+		lbMap[lb.ID] = lb
+	}
+
+	var members []model.LogbookMember
+	if err := s.deps.DB.WithContext(ctx).
+		Where("user_id = ? AND logbook_id IN ?", userID, clean).
+		Find(&members).Error; err != nil {
+		return nil, "", err
+	}
+	roleMap := make(map[string]string, len(members))
+	for _, m := range members {
+		roleMap[m.LogbookID] = m.Role
+	}
+
+	for _, idStr := range clean {
+		target, exists := lbMap[idStr]
+		if !exists {
+			return nil, "one or more selected logbooks were not found", nil
+		}
+		if target.IsClub {
+			return nil, "personal station locations cannot be linked to club logbooks", nil
+		}
+		if !authz.Can(roleMap[idStr], authz.ActionManageLocations) {
+			return nil, "insufficient permissions on one or more selected logbooks", nil
+		}
+	}
+	return clean, "", nil
+}
+
+func (s *server) handleCreateTopLevelLocation(w http.ResponseWriter, r *http.Request) {
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req locationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	stationCall := radio.ParseCallsign(req.StationCallsign).Normalized
+	if name == "" || stationCall == "" {
+		writeError(w, http.StatusBadRequest, "name and station_callsign are required")
+		return
+	}
+
+	ownerType := strings.TrimSpace(req.OwnerType)
+	if ownerType == "" {
+		ownerType = "user"
+	}
+	ownerID := userID
+	var primaryLB model.Logbook
+	var targetLBIDs []string
+
+	switch ownerType {
+	case "logbook":
+		clubLBID := strings.TrimSpace(req.OwnerID)
+		if clubLBID == "" {
+			writeError(w, http.StatusBadRequest, "owner_id is required for a club station location")
+			return
+		}
+		if _, _, allowed := s.requireLogbookRole(w, r, clubLBID, authz.ActionManageLocations); !allowed {
+			return
+		}
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", clubLBID).First(&primaryLB).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeError(w, http.StatusNotFound, "club logbook not found")
+				return
+			}
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load club logbook", "logbook_id", clubLBID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load club logbook")
+			return
+		}
+		if !primaryLB.IsClub {
+			writeError(w, http.StatusBadRequest, "logbook-owned station locations must belong to a club logbook")
+			return
+		}
+		ownerID = primaryLB.ID
+		targetLBIDs = []string{primaryLB.ID}
+	case "user":
+		cleanIDs, validationErr, err := s.validatePersonalLogbookIDs(r.Context(), userID, req.LogbookIDs)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate linked logbooks", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate linked logbooks")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
+		targetLBIDs = cleanIDs
+	default:
+		writeError(w, http.StatusBadRequest, "owner_type must be user or logbook")
+		return
+	}
+
+	defaultRadioID := normalizeOptionalID(req.DefaultRadioID)
+	defaultAntennaID := normalizeOptionalID(req.DefaultAntennaID)
+	if defaultRadioID != nil || defaultAntennaID != nil {
+		validationErr, err := s.validateLocationEquipmentDefaults(r.Context(), primaryLB, userID, defaultRadioID, defaultAntennaID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate station location equipment defaults", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate equipment defaults")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
+	}
+
+	locID, err := id.New()
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to generate station location id", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to generate station location ID")
+		return
+	}
+
+	defaultSet := make(map[string]bool, len(req.DefaultLogbookIDs))
+	for _, idStr := range req.DefaultLogbookIDs {
+		defaultSet[strings.TrimSpace(idStr)] = true
+	}
+	if ownerType == "logbook" && req.IsDefault {
+		defaultSet[ownerID] = true
+	}
+
+	primaryLBID := ""
+	if len(targetLBIDs) > 0 {
+		primaryLBID = targetLBIDs[0]
+	}
+
+	now := time.Now().UTC()
+	loc := model.StationLocation{
+		ID:               locID,
+		LogbookID:        primaryLBID,
+		OwnerType:        ownerType,
+		OwnerID:          ownerID,
+		Name:             name,
+		StationCallsign:  stationCall,
+		Gridsquare:       strings.TrimSpace(req.Gridsquare),
+		DXCC:             req.DXCC,
+		CQZone:           req.CQZone,
+		ITUZone:          req.ITUZone,
+		State:            strings.TrimSpace(req.State),
+		County:           strings.TrimSpace(req.County),
+		IOTA:             strings.TrimSpace(req.IOTA),
+		SOTARef:          strings.TrimSpace(req.SOTARef),
+		POTARef:          strings.TrimSpace(req.POTARef),
+		WWFFRef:          strings.TrimSpace(req.WWFFRef),
+		SIG:              strings.TrimSpace(req.SIG),
+		SIGInfo:          strings.TrimSpace(req.SIGInfo),
+		PowerWatts:       req.PowerWatts,
+		DefaultRadioID:   defaultRadioID,
+		DefaultAntennaID: defaultAntennaID,
+		IsDefault:        primaryLBID != "" && defaultSet[primaryLBID],
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+
+	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&loc).Error; err != nil {
+			return err
+		}
+		return syncLocationLogbookLinks(tx, loc.ID, targetLBIDs, defaultSet, now)
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to create station location", "user_id", userID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create station location")
+		return
+	}
+
+	locsSlice := []model.StationLocation{loc}
+	_ = s.enrichLocationsWithLinks(r.Context(), locsSlice, "")
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"location": locsSlice[0],
+	})
+}
+
+func (s *server) handleUpdateTopLevelLocation(w http.ResponseWriter, r *http.Request) {
+	userID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	locID := strings.TrimSpace(chi.URLParam(r, "locId"))
+	if locID == "" {
+		writeError(w, http.StatusBadRequest, "location ID is required")
+		return
+	}
+
+	var req locationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	var loc model.StationLocation
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", locID).First(&loc).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "station location not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load station location", "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load station location")
+		return
+	}
+
+	var primaryLB model.Logbook
+	var targetLBIDs []string
+	if loc.OwnerType == "logbook" {
+		if _, _, allowed := s.requireLogbookRole(w, r, loc.OwnerID, authz.ActionManageLocations); !allowed {
+			return
+		}
+		if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", loc.OwnerID).First(&primaryLB).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to load club logbook for location update", "logbook_id", loc.OwnerID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load club logbook")
+			return
+		}
+		targetLBIDs = []string{primaryLB.ID}
+	} else {
+		if loc.OwnerID != userID {
+			writeError(w, http.StatusForbidden, "you do not own this station location")
+			return
+		}
+		cleanIDs, validationErr, err := s.validatePersonalLogbookIDs(r.Context(), userID, req.LogbookIDs)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate linked logbooks for location update", "location_id", locID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate linked logbooks")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
+		targetLBIDs = cleanIDs
+	}
+
+	defaultRadioID := normalizeOptionalID(req.DefaultRadioID)
+	defaultAntennaID := normalizeOptionalID(req.DefaultAntennaID)
+	if defaultRadioID != nil || defaultAntennaID != nil {
+		validationErr, err := s.validateLocationEquipmentDefaults(r.Context(), primaryLB, userID, defaultRadioID, defaultAntennaID)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to validate station location equipment defaults", "location_id", locID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to validate equipment defaults")
+			return
+		}
+		if validationErr != "" {
+			writeError(w, http.StatusBadRequest, validationErr)
+			return
+		}
+	}
+
+	if name := strings.TrimSpace(req.Name); name != "" {
+		loc.Name = name
+	}
+	if call := radio.ParseCallsign(req.StationCallsign).Normalized; call != "" {
+		loc.StationCallsign = call
+	}
+	loc.Gridsquare = strings.TrimSpace(req.Gridsquare)
+	loc.DXCC = req.DXCC
+	loc.CQZone = req.CQZone
+	loc.ITUZone = req.ITUZone
+	loc.State = strings.TrimSpace(req.State)
+	loc.County = strings.TrimSpace(req.County)
+	loc.IOTA = strings.TrimSpace(req.IOTA)
+	loc.SOTARef = strings.TrimSpace(req.SOTARef)
+	loc.POTARef = strings.TrimSpace(req.POTARef)
+	loc.WWFFRef = strings.TrimSpace(req.WWFFRef)
+	loc.SIG = strings.TrimSpace(req.SIG)
+	loc.SIGInfo = strings.TrimSpace(req.SIGInfo)
+	loc.PowerWatts = req.PowerWatts
+	loc.DefaultRadioID = defaultRadioID
+	loc.DefaultAntennaID = defaultAntennaID
+
+	defaultSet := make(map[string]bool, len(req.DefaultLogbookIDs))
+	for _, idStr := range req.DefaultLogbookIDs {
+		defaultSet[strings.TrimSpace(idStr)] = true
+	}
+	if loc.OwnerType == "logbook" && req.IsDefault {
+		defaultSet[loc.OwnerID] = true
+	}
+
+	if len(targetLBIDs) > 0 {
+		loc.LogbookID = targetLBIDs[0]
+		loc.IsDefault = defaultSet[loc.LogbookID]
+	} else {
+		loc.LogbookID = ""
+		loc.IsDefault = false
+	}
+
+	now := time.Now().UTC()
+	loc.UpdatedAt = now
+
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&loc).Error; err != nil {
+			return err
+		}
+		return syncLocationLogbookLinks(tx, loc.ID, targetLBIDs, defaultSet, now)
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to update station location", "location_id", locID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to update station location")
+		return
+	}
+
+	locsSlice := []model.StationLocation{loc}
+	_ = s.enrichLocationsWithLinks(r.Context(), locsSlice, "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"location": locsSlice[0],
 	})
 }
 

@@ -1,5 +1,5 @@
 <script>
-  import { Copy, Pencil, Plus, RefreshCw, Save, Trash2 } from '@lucide/svelte';
+  import { Copy, Pencil, Plus, RefreshCw, Save, Star, Trash2, X } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import { formatNumbersInText } from '../lib/format.js';
   import { lookupGrid } from '../lib/refdata.js';
@@ -343,13 +343,18 @@
   let locPota = $state('');
   let locWwff = $state('');
   let locPowerWatts = $state('');
+  let allLocationsList = $state([]);
+  let allLocationsLoaded = $state(false);
+  let locOwnerType = $state('user');
+  let locOwnerId = $state('');
   let locDefaultRadioId = $state('');
   let locDefaultAntennaId = $state('');
   let locIsDefault = $state(false);
   let locLinkedLogbookIds = $state([]);
   let locDefaultLogbookIds = $state([]);
+  let locTagPickerValue = $state('');
   let personalManageableLogbooks = $derived(
-    logbooks.filter((lb) => !lb.is_club)
+    logbooksList.filter((lb) => !lb.is_club && lb.kind !== 'club')
   );
   let locatingGrid = $state(false);
   let lookingUpLocGrid = $state(false);
@@ -633,22 +638,62 @@
     lotwCerts.find((c) => String(c.id) === String(renewingCertId)) || null
   );
 
-  let selectedLocationsLogbook = $derived(
-    logbooksList.find((lb) => String(lb.id) === String(locationsLogbookId)) ||
-      activeLogbook ||
-      logbooksList[0] ||
-      null
+  let unifiedLocations = $derived.by(() => {
+    let base;
+    if (allLocationsLoaded) {
+      base = allLocationsList;
+    } else {
+      const seen = new Map();
+      for (const lb of logbooksList) {
+        for (const loc of Array.isArray(lb.locations) ? lb.locations : []) {
+          if (!seen.has(String(loc.id))) {
+            seen.set(String(loc.id), loc);
+          }
+        }
+      }
+      for (const loc of locationsList) {
+        if (!seen.has(String(loc.id))) {
+          seen.set(String(loc.id), loc);
+        }
+      }
+      base = Array.from(seen.values());
+    }
+    if (!clubStationsEnabled) {
+      return base.filter((loc) => loc.owner_type !== 'logbook');
+    }
+    return base;
+  });
+
+  let selectedLocationObj = $derived(
+    unifiedLocations.find((loc) => String(loc.id) === String(selectedLocationId)) || null
   );
 
-  let scopedLocations = $derived.by(() => {
-    if (!selectedLocationsLogbook?.id) return locationsList;
-    if (Array.isArray(selectedLocationsLogbook.locations) && selectedLocationsLogbook.locations.length > 0) {
-      return selectedLocationsLogbook.locations;
+  let isEditingClubLocation = $derived(
+    creatingLocation
+      ? locOwnerType === 'logbook'
+      : selectedLocationObj?.owner_type === 'logbook'
+  );
+
+  let editingClubLogbookId = $derived(
+    creatingLocation
+      ? (locOwnerType === 'logbook' ? String(locOwnerId) : '')
+      : (selectedLocationObj?.owner_type === 'logbook' ? String(selectedLocationObj.owner_id || selectedLocationObj.logbook_id || '') : '')
+  );
+
+  let selectedLocationPrimaryLogbookId = $derived.by(() => {
+    if (creatingLocation || !selectedLocationObj) return '';
+    if (selectedLocationObj.owner_type === 'logbook') {
+      return String(selectedLocationObj.owner_id || selectedLocationObj.logbook_id || '');
     }
-    return locationsList.filter(
-      (loc) => String(loc.logbook_id) === String(selectedLocationsLogbook.id)
-    );
+    if (Array.isArray(selectedLocationObj.logbook_ids) && selectedLocationObj.logbook_ids.length > 0) {
+      return String(selectedLocationObj.logbook_ids[0]);
+    }
+    return selectedLocationObj.logbook_id ? String(selectedLocationObj.logbook_id) : '';
   });
+
+  let unlinkedPersonalLogbooks = $derived(
+    personalManageableLogbooks.filter((lb) => !locLinkedLogbookIds.includes(String(lb.id)))
+  );
 
   let manageableClubLogbooks = $derived(
     clubStationsEnabled
@@ -674,12 +719,11 @@
   );
 
   let locationEligibleRadios = $derived.by(() => {
-    const lb = selectedLocationsLogbook;
     let pool;
-    if (lb && (lb.is_club || lb.kind === 'club')) {
+    if (isEditingClubLocation && editingClubLogbookId) {
       if (!clubStationsEnabled) return [];
       pool = radiosList.filter(
-        (r) => r.owner_type === 'logbook' && String(r.owner_id) === String(lb.id)
+        (r) => r.owner_type === 'logbook' && String(r.owner_id) === editingClubLogbookId
       );
     } else {
       pool = radiosList.filter((r) => r.owner_type === 'user');
@@ -692,12 +736,11 @@
   });
 
   let locationEligibleAntennas = $derived.by(() => {
-    const lb = selectedLocationsLogbook;
     let pool;
-    if (lb && (lb.is_club || lb.kind === 'club')) {
+    if (isEditingClubLocation && editingClubLogbookId) {
       if (!clubStationsEnabled) return [];
       pool = antennasList.filter(
-        (a) => a.owner_type === 'logbook' && String(a.owner_id) === String(lb.id)
+        (a) => a.owner_type === 'logbook' && String(a.owner_id) === editingClubLogbookId
       );
     } else {
       pool = antennasList.filter((a) => a.owner_type === 'user');
@@ -759,16 +802,32 @@
     locationsList = locs;
   });
 
+  async function loadAllLocations() {
+    try {
+      const res = await api.get('/locations');
+      allLocationsList = Array.isArray(res?.locations) ? res.locations : [];
+      allLocationsLoaded = true;
+    } catch {
+      allLocationsLoaded = false;
+    }
+  }
+
+  $effect(() => {
+    if (activeTab === 'locations' && !allLocationsLoaded) {
+      loadAllLocations();
+    }
+  });
+
   $effect(() => {
     if (creatingLocation) return;
-    if (scopedLocations.length === 0) {
+    if (unifiedLocations.length === 0) {
       selectedLocationId = '';
       locDefaultRadioId = '';
       locDefaultAntennaId = '';
       return;
     }
-    if (!scopedLocations.some((loc) => String(loc.id) === String(selectedLocationId))) {
-      populateLocationForm(scopedLocations[0]);
+    if (!unifiedLocations.some((loc) => String(loc.id) === String(selectedLocationId))) {
+      populateLocationForm(unifiedLocations[0]);
     }
   });
 
@@ -785,9 +844,9 @@
   });
 
   $effect(() => {
-    if (activeTab === 'locations' && !creatingLocation && selectedLocationsLogbook?.id && selectedLocationId) {
-      loadLocationCredentials(selectedLocationsLogbook.id, selectedLocationId);
-    } else if (creatingLocation || !selectedLocationId) {
+    if (activeTab === 'locations' && !creatingLocation && selectedLocationPrimaryLogbookId && selectedLocationId) {
+      loadLocationCredentials(selectedLocationPrimaryLogbookId, selectedLocationId);
+    } else if (creatingLocation || !selectedLocationId || !selectedLocationPrimaryLogbookId) {
       locationCreds = [];
     }
   });
@@ -852,6 +911,8 @@
   function populateLocationForm(loc) {
     creatingLocation = false;
     selectedLocationId = String(loc.id);
+    locOwnerType = loc.owner_type === 'logbook' ? 'logbook' : 'user';
+    locOwnerId = loc.owner_type === 'logbook' ? String(loc.owner_id || loc.logbook_id || '') : '';
     locName = loc.name || '';
     locCallsign = loc.station_callsign || '';
     locGrid = loc.gridsquare || loc.my_gridsquare || '';
@@ -867,15 +928,18 @@
     locPowerWatts = loc.power_watts ? String(loc.power_watts) : '';
     locDefaultRadioId = loc.default_radio_id || '';
     locDefaultAntennaId = loc.default_antenna_id || '';
-    locIsDefault = Boolean(loc.is_default);
-    const linked = Array.isArray(loc.logbook_ids) && loc.logbook_ids.length > 0
+    const linked = Array.isArray(loc.logbook_ids)
       ? loc.logbook_ids.map(String)
-      : (selectedLocationsLogbookId ? [String(selectedLocationsLogbookId)] : []);
+      : (loc.logbook_id ? [String(loc.logbook_id)] : []);
     const defaults = Array.isArray(loc.default_logbook_ids)
       ? loc.default_logbook_ids.map(String)
-      : (loc.is_default && selectedLocationsLogbookId ? [String(selectedLocationsLogbookId)] : []);
+      : (loc.is_default && loc.logbook_id ? [String(loc.logbook_id)] : []);
     locLinkedLogbookIds = linked;
     locDefaultLogbookIds = defaults;
+    locIsDefault = loc.owner_type === 'logbook'
+      ? defaults.includes(String(loc.owner_id || loc.logbook_id || '')) || Boolean(loc.is_default)
+      : defaults.length > 0;
+    locTagPickerValue = '';
     showReapplyConfirm = false;
     reapplyConfirmed = false;
   }
@@ -888,8 +952,10 @@
   function startNewLocation() {
     creatingLocation = true;
     selectedLocationId = '';
+    locOwnerType = 'user';
+    locOwnerId = '';
     locName = '';
-    locCallsign = selectedLocationsLogbook?.callsign || activeCallsign || '';
+    locCallsign = activeLogbook?.callsign || activeCallsign || '';
     locGrid = '';
     locDxcc = '';
     locCqZone = '';
@@ -903,24 +969,33 @@
     locPowerWatts = '';
     locDefaultRadioId = '';
     locDefaultAntennaId = '';
-    locIsDefault = scopedLocations.length === 0;
-    locLinkedLogbookIds = selectedLocationsLogbookId ? [String(selectedLocationsLogbookId)] : [];
+    const defaultPersonalId =
+      activeLogbook && !activeLogbook.is_club && activeLogbook.kind !== 'club'
+        ? String(activeLogbook.id)
+        : (personalManageableLogbooks[0] ? String(personalManageableLogbooks[0].id) : '');
+    locLinkedLogbookIds = defaultPersonalId ? [defaultPersonalId] : [];
     locDefaultLogbookIds =
-      locIsDefault && selectedLocationsLogbookId ? [String(selectedLocationsLogbookId)] : [];
+      unifiedLocations.length === 0 && defaultPersonalId ? [defaultPersonalId] : [];
+    locIsDefault = locDefaultLogbookIds.length > 0;
+    locTagPickerValue = '';
     showReapplyConfirm = false;
     reapplyConfirmed = false;
     clearFeedback();
   }
 
-  function toggleLocLinkedLogbook(lbId) {
-    const key = String(lbId);
-    if (locLinkedLogbookIds.includes(key)) {
-      locLinkedLogbookIds = locLinkedLogbookIds.filter((id) => id !== key);
-      locDefaultLogbookIds = locDefaultLogbookIds.filter((id) => id !== key);
-    } else {
+  function addLocLinkedLogbook(lbId) {
+    const key = String(lbId || '').trim();
+    if (!key) return;
+    if (!locLinkedLogbookIds.includes(key)) {
       locLinkedLogbookIds = [...locLinkedLogbookIds, key];
     }
-    locIsDefault = locDefaultLogbookIds.includes(String(selectedLocationsLogbookId));
+    locTagPickerValue = '';
+  }
+
+  function removeLocLinkedLogbook(lbId) {
+    const key = String(lbId);
+    locLinkedLogbookIds = locLinkedLogbookIds.filter((id) => id !== key);
+    locDefaultLogbookIds = locDefaultLogbookIds.filter((id) => id !== key);
   }
 
   function toggleLocDefaultLogbook(lbId) {
@@ -933,19 +1008,12 @@
     } else {
       locDefaultLogbookIds = [...locDefaultLogbookIds, key];
     }
-    locIsDefault = locDefaultLogbookIds.includes(String(selectedLocationsLogbookId));
   }
 
-  function copyLocation(loc) {
-    if (!loc) return;
-    populateLocationForm(loc);
-    creatingLocation = true;
-    selectedLocationId = '';
-    locName = loc.name ? `${loc.name} (Copy)` : '';
-    locIsDefault = false;
-    locDefaultLogbookIds = [];
-    clearFeedback();
-    sectionMessage = `Cloned "${loc.name || 'location'}" into a new draft. Adjust fields and save.`;
+  function logbookLabelById(lbId) {
+    const lb = logbooksList.find((entry) => String(entry.id) === String(lbId));
+    if (!lb) return String(lbId);
+    return `${lb.callsign || lb.station_callsign || ''} — ${lb.name}`;
   }
 
   function latLonToMaidenhead(lat, lon) {
@@ -1359,27 +1427,25 @@
   async function handleSaveLocation(event) {
     event.preventDefault();
     clearFeedback();
-    const lbId = selectedLocationsLogbook?.id;
-    if (!lbId) {
-      sectionError = 'Select a logbook before saving a station location.';
-      return;
-    }
     if (!locName.trim() || !locCallsign.trim()) {
       sectionError = 'Location name and station callsign are required.';
       return;
     }
 
-    const isClubLoc = Boolean(selectedLocationsLogbook?.is_club);
-    const linkedIds = isClubLoc ? [String(lbId)] : [...locLinkedLogbookIds];
-    if (!isClubLoc && linkedIds.length === 0) {
-      sectionError = 'Select at least one logbook for this station location.';
+    const isClubLoc = isEditingClubLocation;
+    if (isClubLoc && !editingClubLogbookId) {
+      sectionError = 'Select a club logbook for this club station location.';
       return;
     }
+
+    const linkedIds = isClubLoc ? [editingClubLogbookId] : [...locLinkedLogbookIds];
     const defaultIds = isClubLoc
-      ? (locIsDefault ? [String(lbId)] : [])
+      ? (locIsDefault ? [editingClubLogbookId] : [])
       : locDefaultLogbookIds.filter((id) => linkedIds.includes(id));
 
     const payload = {
+      owner_type: isClubLoc ? 'logbook' : 'user',
+      owner_id: isClubLoc ? editingClubLogbookId : '',
       name: locName.trim(),
       station_callsign: locCallsign.trim().toUpperCase(),
       gridsquare: locGrid.trim().toUpperCase(),
@@ -1395,7 +1461,7 @@
       power_watts: Number(locPowerWatts) || 0,
       default_radio_id: locDefaultRadioId || null,
       default_antenna_id: locDefaultAntennaId || null,
-      is_default: defaultIds.includes(String(lbId)),
+      is_default: isClubLoc ? locIsDefault : defaultIds.length > 0,
       logbook_ids: linkedIds,
       default_logbook_ids: defaultIds
     };
@@ -1403,10 +1469,7 @@
     savingSection = 'locations';
     try {
       if (creatingLocation || !selectedLocationId) {
-        const res = await api.post(
-          `/logbooks/${encodeURIComponent(lbId)}/locations`,
-          payload
-        );
+        const res = await api.post('/locations', payload);
         const created = res?.location;
         if (created) {
           creatingLocation = false;
@@ -1414,12 +1477,10 @@
         }
         sectionMessage = `Created station location "${payload.name}".`;
       } else {
-        await api.put(
-          `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(selectedLocationId)}`,
-          payload
-        );
+        await api.put(`/locations/${encodeURIComponent(selectedLocationId)}`, payload);
         sectionMessage = `Updated station location "${payload.name}".`;
       }
+      await loadAllLocations();
       await refreshParent();
     } catch (err) {
       sectionError =
@@ -1431,21 +1492,28 @@
 
   async function handleReapplyLocation() {
     clearFeedback();
-    const lbId = selectedLocationsLogbook?.id;
-    if (!reapplyConfirmed || !selectedLocationId || !lbId) {
+    const targetLogbookIds = isEditingClubLocation
+      ? (editingClubLogbookId ? [editingClubLogbookId] : [])
+      : (locLinkedLogbookIds.length > 0
+          ? locLinkedLogbookIds
+          : (selectedLocationPrimaryLogbookId ? [selectedLocationPrimaryLogbookId] : []));
+    if (!reapplyConfirmed || !selectedLocationId || targetLogbookIds.length === 0) {
       sectionError = 'Confirm that you want to update historical QSO snapshots before proceeding.';
       return;
     }
 
     savingSection = 'locations';
     try {
-      const res = await api.post(
-        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(selectedLocationId)}/reapply`
-      );
-      const count = res?.updated ?? 0;
+      let totalCount = 0;
+      for (const lbId of targetLogbookIds) {
+        const res = await api.post(
+          `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(selectedLocationId)}/reapply`
+        );
+        totalCount += res?.updated ?? 0;
+      }
       showReapplyConfirm = false;
       reapplyConfirmed = false;
-      sectionMessage = `Reapplied station location snapshot to ${count} existing ${count === 1 ? 'QSO' : 'QSOs'}.`;
+      sectionMessage = `Reapplied station location snapshot to ${totalCount} existing ${totalCount === 1 ? 'QSO' : 'QSOs'}.`;
     } catch (err) {
       sectionError =
         err instanceof ApiError ? err.message : 'Could not reapply station location. Try again.';
@@ -1864,10 +1932,10 @@
   async function handleSaveLocationCredential(event) {
     event.preventDefault();
     clearFeedback();
-    const lbId = selectedLocationsLogbook?.id;
+    const lbId = selectedLocationPrimaryLogbookId;
     const locId = selectedLocationId;
     if (!lbId || !locId) {
-      sectionError = 'Select a saved station location before adding credentials.';
+      sectionError = 'Link this station location to at least one logbook before adding credentials.';
       return;
     }
 
@@ -1915,7 +1983,7 @@
 
   async function handleDeleteLocationCredential(cred) {
     clearFeedback();
-    const lbId = selectedLocationsLogbook?.id;
+    const lbId = selectedLocationPrimaryLogbookId;
     const locId = selectedLocationId;
     if (!lbId || !locId || !cred?.provider) return;
 
@@ -3980,32 +4048,13 @@
         </div>
 
         <div class="card-body grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <!-- Left: Location Selector -->
+          <!-- Left: Unified Station Locations List -->
           <div class="lg:col-span-4 flex flex-col gap-3">
-            {#if logbooksList.length > 1}
-              <div class="field">
-                <label for="loc-logbook-select">Logbook</label>
-                <select
-                  id="loc-logbook-select"
-                  class="select"
-                  bind:value={locationsLogbookId}
-                  onchange={() => {
-                    creatingLocation = false;
-                    selectedLocationId = '';
-                  }}
-                >
-                  {#each logbooksList as lb}
-                    <option value={String(lb.id)}>{lb.name} ({lb.callsign})</option>
-                  {/each}
-                </select>
-              </div>
-            {/if}
-
-            {#if scopedLocations.length === 0}
-              <p class="text-sm text-muted">No station locations configured for this logbook yet.</p>
+            {#if unifiedLocations.length === 0}
+              <p class="text-sm text-muted">No station locations configured yet.</p>
             {:else}
               <div class="flex flex-col gap-2">
-                {#each scopedLocations as loc (loc.id)}
+                {#each unifiedLocations as loc (loc.id)}
                   {@const g = loc.gridsquare || loc.my_gridsquare}
                   {@const d = loc.dxcc ?? loc.my_dxcc}
                   {@const st = loc.state || loc.my_state}
@@ -4014,74 +4063,70 @@
                   {@const iota = loc.iota || loc.my_iota}
                   {@const defaultRadioName = radioNameById(loc.default_radio_id)}
                   {@const defaultAntennaName = antennaNameById(loc.default_antenna_id)}
-                  {@const isActiveLoc = Boolean(loc.is_default) || String(loc.id) === String(selectedLocationsLogbook?.default_location_id)}
+                  {@const locLbIds = Array.isArray(loc.logbook_ids) ? loc.logbook_ids.map(String) : (loc.logbook_id ? [String(loc.logbook_id)] : [])}
+                  {@const locDefIds = Array.isArray(loc.default_logbook_ids) ? loc.default_logbook_ids.map(String) : []}
                   {@const isSelected = !creatingLocation && String(loc.id) === String(selectedLocationId)}
-                  <div
-                    class="flex flex-col gap-2 w-full p-3 border rounded-md transition-colors {isSelected
+                  <button
+                    type="button"
+                    class="flex flex-col gap-1.5 w-full p-3 border rounded-md text-left cursor-pointer transition-colors {isSelected
                       ? 'border-accent bg-confirmed-bg/35 text-ink'
-                      : isActiveLoc
-                        ? 'border-confirmed/40 bg-confirmed-bg/35 text-ink'
-                        : 'border-border bg-surface hover:bg-subtle text-ink'}"
+                      : 'border-border bg-surface hover:bg-subtle text-ink'}"
+                    onclick={() => selectLocation(loc)}
                   >
-                    <button
-                      type="button"
-                      class="flex flex-col gap-1 w-full text-left bg-transparent border-0 p-0 cursor-pointer text-inherit"
-                      onclick={() => selectLocation(loc)}
-                    >
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="flex flex-wrap items-center gap-1.5">
-                          <strong class="text-sm">{loc.name}</strong>
-                          {#if isActiveLoc}
-                            <StatusBadge variant="confirmed" label="Active" />
-                          {/if}
-                          {#if (loc.logbook_ids?.length || 0) > 1}
-                            <StatusBadge variant="neutral" label="Shared ({loc.logbook_ids.length})" />
-                          {/if}
-                        </span>
-                        <span class="callsign text-xs">{loc.station_callsign}</span>
-                      </div>
-                      <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
-                        {#if g}
-                          <span class="mono">{g}</span>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="flex flex-wrap items-center gap-1.5">
+                        <strong class="text-sm">{loc.name}</strong>
+                        {#if loc.owner_type === 'logbook'}
+                          <StatusBadge variant="neutral" label="Club" />
                         {/if}
-                        {#if d}
-                          <span>DXCC <span class="mono">{d}</span></span>
-                        {/if}
-                        {#if st}
-                          <span>{st}{cty ? `, ${cty}` : ''}</span>
-                        {/if}
-                        {#if pota}
-                          <span class="mono">POTA {pota}</span>
-                        {/if}
-                        {#if iota}
-                          <span class="mono">IOTA {iota}</span>
-                        {/if}
-                      </div>
-                      {#if defaultRadioName || defaultAntennaName || loc.power_watts}
-                        <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
-                          {#if defaultRadioName}
-                            <span>Radio: <span class="text-ink">{defaultRadioName}</span></span>
-                          {/if}
-                          {#if defaultAntennaName}
-                            <span>Antenna: <span class="text-ink">{defaultAntennaName}</span></span>
-                          {/if}
-                          {#if loc.power_watts}
-                            <span class="mono">{loc.power_watts} W</span>
-                          {/if}
-                        </div>
-                      {/if}
-                    </button>
-                    <div class="flex justify-end pt-1 border-t border-border-muted/70">
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onclick={() => copyLocation(loc)}
-                      >
-                        <Copy class="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Copy location</span>
-                      </button>
+                      </span>
+                      <span class="callsign text-xs">{loc.station_callsign}</span>
                     </div>
-                  </div>
+                    <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
+                      {#if g}
+                        <span class="mono">{g}</span>
+                      {/if}
+                      {#if d}
+                        <span>DXCC <span class="mono">{d}</span></span>
+                      {/if}
+                      {#if st}
+                        <span>{st}{cty ? `, ${cty}` : ''}</span>
+                      {/if}
+                      {#if pota}
+                        <span class="mono">POTA {pota}</span>
+                      {/if}
+                      {#if iota}
+                        <span class="mono">IOTA {iota}</span>
+                      {/if}
+                    </div>
+                    {#if defaultRadioName || defaultAntennaName || loc.power_watts}
+                      <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-muted">
+                        {#if defaultRadioName}
+                          <span>Radio: <span class="text-ink">{defaultRadioName}</span></span>
+                        {/if}
+                        {#if defaultAntennaName}
+                          <span>Antenna: <span class="text-ink">{defaultAntennaName}</span></span>
+                        {/if}
+                        {#if loc.power_watts}
+                          <span class="mono">{loc.power_watts} W</span>
+                        {/if}
+                      </div>
+                    {/if}
+                    <div class="flex flex-wrap items-center gap-1 pt-1">
+                      {#if locLbIds.length === 0}
+                        <span class="text-[11px] text-muted italic">Not linked to any logbook</span>
+                      {:else}
+                        {#each locLbIds as lbId (lbId)}
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border-muted bg-canvas text-[11px] text-ink">
+                            {#if locDefIds.includes(lbId)}
+                              <Star class="w-2.5 h-2.5 text-warning fill-current shrink-0" aria-hidden="true" />
+                            {/if}
+                            <span class="truncate max-w-[180px]">{logbookLabelById(lbId)}</span>
+                          </span>
+                        {/each}
+                      {/if}
+                    </div>
+                  </button>
                 {/each}
               </div>
             {/if}
@@ -4096,28 +4141,50 @@
             >
               <!-- Sub-card 1: Identity & Callsign -->
               <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 class="text-sm font-semibold text-ink">
-                      {creatingLocation || !selectedLocationId ? 'New location: identity & callsign' : 'Identity & callsign'}
-                    </h3>
-                    <p class="text-xs text-muted mt-0.5">
-                      Changes apply to future QSOs. Existing contacts keep their original snapshot unless you reapply below.
-                    </p>
-                  </div>
-                  {#if !creatingLocation && selectedLocationId}
-                    {@const currentLoc = scopedLocations.find((l) => String(l.id) === String(selectedLocationId))}
-                    {#if currentLoc}
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onclick={() => copyLocation(currentLoc)}
-                      >
-                        Copy location
-                      </button>
-                    {/if}
-                  {/if}
+                <div>
+                  <h3 class="text-sm font-semibold text-ink">
+                    {creatingLocation || !selectedLocationId ? 'New location: identity & callsign' : 'Identity & callsign'}
+                  </h3>
+                  <p class="text-xs text-muted mt-0.5">
+                    Changes apply to future QSOs. Existing contacts keep their original snapshot unless you reapply below.
+                  </p>
                 </div>
+
+                {#if creatingLocation && manageableClubLogbooks.length > 0}
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="field">
+                      <label for="loc-owner-scope">Location scope</label>
+                      <select
+                        id="loc-owner-scope"
+                        class="select"
+                        value={locOwnerType === 'logbook' ? `club:${locOwnerId}` : 'user'}
+                        onchange={(e) => {
+                          const val = e.currentTarget.value;
+                          if (val.startsWith('club:')) {
+                            locOwnerType = 'logbook';
+                            locOwnerId = val.slice(5);
+                            const clubLb = manageableClubLogbooks.find((lb) => String(lb.id) === locOwnerId);
+                            if (clubLb?.callsign) locCallsign = clubLb.callsign;
+                            locLinkedLogbookIds = [locOwnerId];
+                            locDefaultLogbookIds = [];
+                            locIsDefault = false;
+                          } else {
+                            locOwnerType = 'user';
+                            locOwnerId = '';
+                            locIsDefault = false;
+                          }
+                          locDefaultRadioId = '';
+                          locDefaultAntennaId = '';
+                        }}
+                      >
+                        <option value="user">Personal (shareable across personal logbooks)</option>
+                        {#each manageableClubLogbooks as clubLb (clubLb.id)}
+                          <option value="club:{clubLb.id}">Club: {clubLb.name} ({clubLb.callsign})</option>
+                        {/each}
+                      </select>
+                    </div>
+                  </div>
+                {/if}
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div class="field">
@@ -4159,8 +4226,14 @@
                   </div>
                 </div>
 
-                {#if selectedLocationsLogbook?.is_club}
-                  <div class="flex flex-col gap-1">
+                {#if isEditingClubLocation}
+                  <div class="flex flex-col gap-1.5 pt-2 border-t border-border-muted">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-xs font-semibold text-ink">Club logbook</span>
+                      <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-border bg-canvas text-xs text-ink">
+                        <span class="font-medium">{logbookLabelById(editingClubLogbookId)}</span>
+                      </span>
+                    </div>
                     <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
                       <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locIsDefault} />
                       <span>Default station location for this club logbook</span>
@@ -4172,46 +4245,57 @@
                 {:else}
                   <div class="flex flex-col gap-2 pt-2 border-t border-border-muted">
                     <div>
-                      <span class="text-xs font-semibold text-ink">Linked logbooks</span>
+                      <label for="loc-logbook-tag-picker" class="text-xs font-semibold text-ink">
+                        Used in logbooks
+                      </label>
                       <p class="text-xs text-muted mt-0.5">
-                        Personal locations can be shared across multiple personal logbooks. Station-location credentials apply to every linked logbook.
+                        Add any personal logbooks that operate from this location. Click the star on a logbook tag to set it as default for that logbook.
                       </p>
                     </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {#each personalManageableLogbooks as lb (lb.id)}
-                        {@const lbKey = String(lb.id)}
-                        {@const isLinked = locLinkedLogbookIds.includes(lbKey)}
+                    <div class="flex flex-wrap items-center gap-1.5 min-h-[42px] px-2.5 py-2 border border-border rounded-md bg-canvas focus-within:border-accent">
+                      {#each locLinkedLogbookIds as lbKey (lbKey)}
                         {@const isDef = locDefaultLogbookIds.includes(lbKey)}
-                        <div
-                          class="flex items-center justify-between gap-2 px-2.5 py-2 rounded border text-sm {isLinked
-                            ? 'border-accent/40 bg-accent-subtle/30'
-                            : 'border-border-muted bg-canvas/40'}"
-                        >
-                          <label class="inline-flex items-center gap-2 min-w-0 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              class="accent-[var(--accent)] shrink-0"
-                              checked={isLinked}
-                              onchange={() => toggleLocLinkedLogbook(lbKey)}
-                            />
-                            <span class="truncate">
-                              <span class="mono font-medium">{lb.callsign}</span>
-                              <span class="text-muted"> — {lb.name}</span>
-                            </span>
-                          </label>
-                          {#if isLinked}
-                            <label class="inline-flex items-center gap-1 text-xs text-muted shrink-0 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                class="accent-[var(--accent)]"
-                                checked={isDef}
-                                onchange={() => toggleLocDefaultLogbook(lbKey)}
-                              />
-                              <span>Default</span>
-                            </label>
-                          {/if}
-                        </div>
+                        <span class="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-full border text-xs {isDef
+                          ? 'border-accent/60 bg-accent-subtle/50 text-ink'
+                          : 'border-border bg-surface text-ink'}">
+                          <button
+                            type="button"
+                            class="inline-flex items-center justify-center p-0.5 rounded-full bg-transparent border-0 cursor-pointer {isDef
+                              ? 'text-warning'
+                              : 'text-muted hover:text-ink'}"
+                            title={isDef ? 'Default for this logbook (click to unset)' : 'Set as default for this logbook'}
+                            aria-label={isDef ? `Unset default for ${logbookLabelById(lbKey)}` : `Set as default for ${logbookLabelById(lbKey)}`}
+                            onclick={() => toggleLocDefaultLogbook(lbKey)}
+                          >
+                            <Star class="w-3.5 h-3.5 {isDef ? 'fill-current' : ''}" aria-hidden="true" />
+                          </button>
+                          <span class="font-medium">{logbookLabelById(lbKey)}</span>
+                          <button
+                            type="button"
+                            class="inline-flex items-center justify-center p-0.5 rounded-full bg-transparent border-0 text-muted hover:text-ink cursor-pointer"
+                            title="Remove logbook"
+                            aria-label="Remove {logbookLabelById(lbKey)}"
+                            onclick={() => removeLocLinkedLogbook(lbKey)}
+                          >
+                            <X class="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </span>
                       {/each}
+                      {#if unlinkedPersonalLogbooks.length > 0}
+                        <select
+                          id="loc-logbook-tag-picker"
+                          class="text-xs bg-transparent border-0 text-ink focus:outline-none py-1 pr-2 cursor-pointer"
+                          bind:value={locTagPickerValue}
+                          onchange={(e) => addLocLinkedLogbook(e.currentTarget.value)}
+                        >
+                          <option value="">+ Add logbook...</option>
+                          {#each unlinkedPersonalLogbooks as lb (lb.id)}
+                            <option value={String(lb.id)}>{lb.callsign} — {lb.name}</option>
+                          {/each}
+                        </select>
+                      {:else if locLinkedLogbookIds.length === 0}
+                        <span class="text-xs text-muted">No personal logbooks available.</span>
+                      {/if}
                     </div>
                   </div>
                 {/if}
@@ -4319,11 +4403,11 @@
               </div>
 
               <div class="flex justify-end gap-2">
-                {#if creatingLocation && scopedLocations.length > 0}
+                {#if creatingLocation && unifiedLocations.length > 0}
                   <button
                     type="button"
                     class="btn"
-                    onclick={() => selectLocation(scopedLocations[0])}
+                    onclick={() => selectLocation(unifiedLocations[0])}
                   >
                     Cancel
                   </button>
