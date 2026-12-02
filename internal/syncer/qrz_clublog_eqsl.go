@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,12 +25,14 @@ import (
 )
 
 const (
-	qrzLogbookEndpoint  = "https://logbook.qrz.com/api"
-	clubLogEndpoint     = "https://clublog.org/realtime.php"
-	eqslBaseURL         = "https://www.eqsl.cc/qslcard/"
-	eqslImportEndpoint  = "https://www.eqsl.cc/qslcard/ImportADIF.cfm"
-	eqslInboxEndpoint   = "https://www.eqsl.cc/qslcard/DownloadInBox.cfm"
-	eqslGetCardEndpoint = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
+	qrzLogbookEndpoint   = "https://logbook.qrz.com/api"
+	clubLogEndpoint      = "https://clublog.org/realtime.php"
+	clubLogBulkEndpoint  = "https://clublog.org/putlogs.php"
+	clubLogBulkBatchSize = 1000
+	eqslBaseURL          = "https://www.eqsl.cc/qslcard/"
+	eqslImportEndpoint   = "https://www.eqsl.cc/qslcard/ImportADIF.cfm"
+	eqslInboxEndpoint    = "https://www.eqsl.cc/qslcard/DownloadInBox.cfm"
+	eqslGetCardEndpoint  = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
 )
 
 var (
@@ -150,10 +153,12 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string) (SyncReport
 			continue
 		}
 
+		// Fetch all QSOs in the QRZ logbook so already-uploaded QSOs are reconciled as
+		// qrz_upload_status=Y while only confirmed records (APP_QRZLOG_STATUS=C) set qrz_qsl_rcvd=Y.
 		form := url.Values{
 			"ACTION": {"FETCH"},
 			"KEY":    {apiKey},
-			"OPTION": {"STATUS:CONFIRMED"},
+			"OPTION": {"TYPE:ADIF"},
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
 		if err != nil {
@@ -204,27 +209,34 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string) (SyncReport
 				break
 			}
 
-			if status := strings.TrimSpace(rec.Fields["APP_QRZLOG_STATUS"]); status != "" && !strings.EqualFold(status, "C") {
-				report.Skipped++
-				continue
-			}
-
-			matched, matchErr := s.matchAndConfirmQSO(ctx, logbookID, rec, "qrz_qsl_rcvd", "qrz_qsl_rcvd_date", now)
+			isConfirmed := strings.EqualFold(strings.TrimSpace(rec.Fields["APP_QRZLOG_STATUS"]), "C")
+			confirmed, reconciled, matchErr := s.reconcileRemoteQSO(ctx, logbookID, rec, reconcileSpec{
+				sentStatusCol: "qrz_upload_status",
+				sentDateCol:   "qrz_upload_date",
+				rcvdStatusCol: "qrz_qsl_rcvd",
+				rcvdDateCol:   "qrz_qsl_rcvd_date",
+				isConfirmed:   isConfirmed,
+			}, now)
 			if matchErr != nil {
 				return report, matchErr
 			}
-			if matched {
+			if confirmed {
 				report.Confirmed++
-			} else {
+			}
+			if reconciled {
+				report.Reconciled++
+			}
+			if !confirmed && !reconciled {
 				report.Skipped++
 			}
 		}
 	}
 
-	report.Message = fmt.Sprintf("confirmed %d QSOs from QRZ (%d unmatched)", report.Confirmed, report.Skipped)
+	report.Message = fmt.Sprintf("QRZ download: %d confirmed, %d marked uploaded (%d unmatched)", report.Confirmed, report.Reconciled, report.Skipped)
 	s.logger.InfoContext(ctx, "completed QRZ confirmation download",
 		"logbook_id", logbookID,
 		"confirmed", report.Confirmed,
+		"reconciled", report.Reconciled,
 		"skipped", report.Skipped,
 		"errors", report.Errors,
 	)
@@ -261,64 +273,164 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 		return report, nil
 	}
 
-	now := time.Now().UTC()
+	callOrder := make([]string, 0)
+	byCall := make(map[string][]model.QSO)
 	for _, q := range qsos {
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
-
 		callsign := strings.ToUpper(strings.TrimSpace(q.StationCallsign))
 		if callsign == "" {
 			report.Skipped++
 			continue
 		}
+		if _, seen := byCall[callsign]; !seen {
+			callOrder = append(callOrder, callsign)
+		}
+		byCall[callsign] = append(byCall[callsign], q)
+	}
 
-		form := url.Values{
-			"email":    {email},
-			"password": {password},
-			"callsign": {callsign},
-			"api":      {apiKey},
-			"adif":     {formatQSOAsADIF(q)},
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, clubLogEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			report.Errors++
-			continue
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-		if err != nil {
-			report.Errors++
-			s.logger.WarnContext(ctx, "ClubLog upload request failed",
-				"logbook_id", logbookID,
-				"qso_id", q.ID,
-				"error", err,
-			)
-			continue
-		}
-		if status != http.StatusOK {
-			report.Errors++
-			s.logger.WarnContext(ctx, "ClubLog rejected QSO upload",
-				"logbook_id", logbookID,
-				"qso_id", q.ID,
-				"status", status,
-				"response", strings.TrimSpace(string(body)),
-			)
-			continue
+	now := time.Now().UTC()
+	for _, callsign := range callOrder {
+		if err := ctx.Err(); err != nil {
+			return report, err
 		}
 
-		if err := s.db.WithContext(ctx).
-			Model(&model.QSO{}).
-			Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-			Updates(map[string]any{
-				"clublog_upload_status": radio.QSLSentYes,
-				"clublog_upload_date":   &now,
-				"updated_at":            now,
-			}).Error; err != nil {
-			return report, fmt.Errorf("syncer: mark ClubLog QSO uploaded: %w", err)
+		group := byCall[callsign]
+		if len(group) == 1 {
+			q := group[0]
+			form := url.Values{
+				"email":    {email},
+				"password": {password},
+				"callsign": {callsign},
+				"api":      {apiKey},
+				"adif":     {formatQSOAsADIF(q)},
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, clubLogEndpoint, strings.NewReader(form.Encode()))
+			if err != nil {
+				report.Errors++
+				continue
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+			if err != nil {
+				report.Errors++
+				s.logger.WarnContext(ctx, "ClubLog upload request failed",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"error", err,
+				)
+				continue
+			}
+			if status != http.StatusOK {
+				report.Errors++
+				s.logger.WarnContext(ctx, "ClubLog rejected QSO upload",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"status", status,
+					"response", strings.TrimSpace(string(body)),
+				)
+				continue
+			}
+
+			if err := s.db.WithContext(ctx).
+				Model(&model.QSO{}).
+				Where("id = ? AND logbook_id = ?", q.ID, logbookID).
+				Updates(map[string]any{
+					"clublog_upload_status": radio.QSLSentYes,
+					"clublog_upload_date":   &now,
+					"updated_at":            now,
+				}).Error; err != nil {
+				return report, fmt.Errorf("syncer: mark ClubLog QSO uploaded: %w", err)
+			}
+			report.Uploaded++
+			continue
 		}
-		report.Uploaded++
+
+		// Use ClubLog's bulk multipart putlogs.php endpoint (clear=0) for batches to avoid
+		// triggering IP bans from per-QSO realtime.php loops.
+		for start := 0; start < len(group); start += clubLogBulkBatchSize {
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
+			end := start + clubLogBulkBatchSize
+			if end > len(group) {
+				end = len(group)
+			}
+			batch := group[start:end]
+
+			var payload bytes.Buffer
+			mw := multipart.NewWriter(&payload)
+			for k, v := range map[string]string{
+				"email":    email,
+				"password": password,
+				"callsign": callsign,
+				"api":      apiKey,
+				"clear":    "0",
+			} {
+				if err := mw.WriteField(k, v); err != nil {
+					report.Errors += len(batch)
+					break
+				}
+			}
+			part, partErr := mw.CreateFormFile("file", "signalbook.adi")
+			if partErr != nil {
+				report.Errors += len(batch)
+				continue
+			}
+			if _, writeErr := io.WriteString(part, s.formatQSOsAsADIF(batch, nil)); writeErr != nil {
+				report.Errors += len(batch)
+				continue
+			}
+			if closeErr := mw.Close(); closeErr != nil {
+				report.Errors += len(batch)
+				continue
+			}
+
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, clubLogBulkEndpoint, &payload)
+			if reqErr != nil {
+				report.Errors += len(batch)
+				continue
+			}
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+
+			status, body, _, httpErr := s.doHTTPRequest(ctx, req, maxResponseBytes)
+			if httpErr != nil {
+				report.Errors += len(batch)
+				s.logger.WarnContext(ctx, "ClubLog bulk upload request failed",
+					"logbook_id", logbookID,
+					"callsign", callsign,
+					"batch_size", len(batch),
+					"error", httpErr,
+				)
+				continue
+			}
+			if status != http.StatusOK {
+				report.Errors += len(batch)
+				s.logger.WarnContext(ctx, "ClubLog rejected bulk ADIF upload",
+					"logbook_id", logbookID,
+					"callsign", callsign,
+					"batch_size", len(batch),
+					"status", status,
+					"response", strings.TrimSpace(string(body)),
+				)
+				continue
+			}
+
+			ids := make([]string, 0, len(batch))
+			for _, q := range batch {
+				ids = append(ids, q.ID)
+			}
+			if err := s.db.WithContext(ctx).
+				Model(&model.QSO{}).
+				Where("id IN ? AND logbook_id = ?", ids, logbookID).
+				Updates(map[string]any{
+					"clublog_upload_status": radio.QSLSentYes,
+					"clublog_upload_date":   &now,
+					"updated_at":            now,
+				}).Error; err != nil {
+				return report, fmt.Errorf("syncer: mark ClubLog batch uploaded: %w", err)
+			}
+			report.Uploaded += len(batch)
+		}
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to ClubLog (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)

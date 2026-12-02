@@ -92,13 +92,14 @@ func SupportsDownload(p string) bool {
 
 // SyncReport summarizes the result of a provider upload or confirmation download run.
 type SyncReport struct {
-	Provider  string `json:"provider"`
-	Direction string `json:"direction"`
-	Uploaded  int    `json:"uploaded"`
-	Confirmed int    `json:"confirmed"`
-	Skipped   int    `json:"skipped"`
-	Errors    int    `json:"errors"`
-	Message   string `json:"message"`
+	Provider   string `json:"provider"`
+	Direction  string `json:"direction"`
+	Uploaded   int    `json:"uploaded"`
+	Confirmed  int    `json:"confirmed"`
+	Reconciled int    `json:"reconciled,omitempty"`
+	Skipped    int    `json:"skipped"`
+	Errors     int    `json:"errors"`
+	Message    string `json:"message"`
 }
 
 // Service coordinates QSO uploads and confirmation downloads across external logbook providers.
@@ -295,22 +296,30 @@ func (s *Service) formatQSOsAsADIF(qsos []model.QSO, extraFields map[string]stri
 // matchAndConfirmQSO finds a QSO in logbookID matching rec within +/-15 minutes on
 // (call, station_callsign, band, main_mode) and updates only the provider's QSL status
 // and date columns. User-entered QSO fields are never overwritten.
-func (s *Service) matchAndConfirmQSO(
+type reconcileSpec struct {
+	sentStatusCol string
+	sentDateCol   string
+	rcvdStatusCol string
+	rcvdDateCol   string
+	isConfirmed   bool
+}
+
+func (s *Service) reconcileRemoteQSO(
 	ctx context.Context,
 	logbookID string,
 	rec adif.Record,
-	statusCol, dateCol string,
+	spec reconcileSpec,
 	now time.Time,
-) (bool, error) {
+) (confirmed bool, reconciled bool, err error) {
 	call := radio.ParseCallsign(rec.Fields["CALL"]).Normalized
 	if call == "" {
-		return false, nil
+		return false, false, nil
 	}
 
 	band := radio.NormalizeBand(rec.Fields["BAND"])
 	if band == "" {
 		if freqRaw := strings.TrimSpace(rec.Fields["FREQ"]); freqRaw != "" {
-			if hz, err := radio.ParseMHzToHz(freqRaw); err == nil {
+			if hz, parseErr := radio.ParseMHzToHz(freqRaw); parseErr == nil {
 				if inferred, ok := radio.BandFromFreqHz(hz); ok {
 					band = inferred
 				}
@@ -318,17 +327,17 @@ func (s *Service) matchAndConfirmQSO(
 		}
 	}
 	if band == "" {
-		return false, nil
+		return false, false, nil
 	}
 
 	mainMode := radio.MainMode(rec.Fields["MODE"], rec.Fields["SUBMODE"])
 	if mainMode == "" {
-		return false, nil
+		return false, false, nil
 	}
 
-	qsoTime, err := adif.ParseDateTime(rec.Fields["QSO_DATE"], rec.Fields["TIME_ON"])
-	if err != nil {
-		return false, nil
+	qsoTime, parseErr := adif.ParseDateTime(rec.Fields["QSO_DATE"], rec.Fields["TIME_ON"])
+	if parseErr != nil {
+		return false, false, nil
 	}
 
 	stationCall := radio.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
@@ -354,27 +363,61 @@ func (s *Service) matchAndConfirmQSO(
 	var existing model.QSO
 	if err := q.Order("qso_start ASC, id ASC").First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, fmt.Errorf("syncer: match confirmation QSO: %w", err)
+		return false, false, fmt.Errorf("syncer: match confirmation QSO: %w", err)
 	}
 
-	rcvdDate := parseConfirmationDate(rec, now)
-	updates := map[string]any{
-		statusCol:    radio.QSLRcvdYes,
-		"updated_at": now,
+	updates := map[string]any{}
+	if spec.sentStatusCol != "" {
+		alreadySent := (spec.sentStatusCol == "qrz_upload_status" && existing.QRZUploadStatus == radio.QSLSentYes) ||
+			(spec.sentStatusCol == "eqsl_qsl_sent" && existing.EQSLQSLSent == radio.QSLSentYes)
+		if !alreadySent {
+			updates[spec.sentStatusCol] = radio.QSLSentYes
+			if spec.sentDateCol != "" {
+				sentDate := now
+				updates[spec.sentDateCol] = &sentDate
+			}
+			reconciled = true
+		}
 	}
-	if dateCol != "" {
-		updates[dateCol] = &rcvdDate
+
+	if spec.isConfirmed && spec.rcvdStatusCol != "" {
+		rcvdDate := parseConfirmationDate(rec, now)
+		updates[spec.rcvdStatusCol] = radio.QSLRcvdYes
+		if spec.rcvdDateCol != "" {
+			updates[spec.rcvdDateCol] = &rcvdDate
+		}
+		confirmed = true
 	}
+
+	if len(updates) == 0 {
+		return spec.isConfirmed, false, nil
+	}
+	updates["updated_at"] = now
 
 	if err := s.db.WithContext(ctx).
 		Model(&model.QSO{}).
 		Where("id = ? AND logbook_id = ?", existing.ID, logbookID).
 		Updates(updates).Error; err != nil {
-		return false, fmt.Errorf("syncer: update confirmation status: %w", err)
+		return false, false, fmt.Errorf("syncer: update confirmation status: %w", err)
 	}
-	return true, nil
+	return confirmed, reconciled, nil
+}
+
+func (s *Service) matchAndConfirmQSO(
+	ctx context.Context,
+	logbookID string,
+	rec adif.Record,
+	statusCol, dateCol string,
+	now time.Time,
+) (bool, error) {
+	confirmed, _, err := s.reconcileRemoteQSO(ctx, logbookID, rec, reconcileSpec{
+		rcvdStatusCol: statusCol,
+		rcvdDateCol:   dateCol,
+		isConfirmed:   true,
+	}, now)
+	return confirmed, err
 }
 
 func parseConfirmationDate(rec adif.Record, fallback time.Time) time.Time {

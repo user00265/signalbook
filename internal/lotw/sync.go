@@ -30,9 +30,10 @@ type UploadReport struct {
 
 // DownloadReport summarizes a LoTW QSL confirmation download run.
 type DownloadReport struct {
-	Total     int `json:"total"`
-	Confirmed int `json:"confirmed"`
-	Unmatched int `json:"unmatched"`
+	Total      int `json:"total"`
+	Confirmed  int `json:"confirmed"`
+	Reconciled int `json:"reconciled"`
+	Unmatched  int `json:"unmatched"`
 }
 
 // UploadQSOs signs and uploads un-uploaded QSOs in logbookID using the owner's
@@ -321,7 +322,11 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (
 		return DownloadReport{}, fmt.Errorf("%w: missing LoTW login credentials", ErrNoProviderAccount)
 	}
 
-	qslOnly := true
+	// On the initial sync (no prior LastSyncAt), fetch all QSOs LoTW holds (qso_qsl=no)
+	// so already-uploaded QSOs are reconciled as lotw_qsl_sent=Y before any upload runs.
+	// Subsequent incremental syncs fetch only new confirmations since LastSyncAt.
+	isInitialSync := link.LastSyncAt == nil || link.LastSyncAt.IsZero()
+	qslOnly := !isInitialSync
 	query := service.ReportQuery{
 		Login:     strings.TrimSpace(acct.Username),
 		Password:  acct.Secret,
@@ -329,7 +334,7 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (
 		QSLDetail: true,
 		MyDetail:  true,
 	}
-	if link.LastSyncAt != nil && !link.LastSyncAt.IsZero() {
+	if !isInitialSync {
 		query.QSLSince = link.LastSyncAt.UTC()
 	}
 
@@ -361,18 +366,22 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string) (
 		}
 
 		report.Total++
-		matched, matchErr := s.applyConfirmation(ctx, logbookID, rec, now)
+		confirmed, reconciled, matchErr := s.applyConfirmation(ctx, logbookID, rec, now)
 		if matchErr != nil {
 			return report, matchErr
 		}
-		if matched {
+		if confirmed {
 			report.Confirmed++
-		} else {
+		}
+		if reconciled {
+			report.Reconciled++
+		}
+		if !confirmed && !reconciled {
 			report.Unmatched++
 		}
 	}
 
-	syncMsg := fmt.Sprintf("downloaded %d confirmations (%d confirmed, %d unmatched)", report.Total, report.Confirmed, report.Unmatched)
+	syncMsg := fmt.Sprintf("downloaded %d LoTW records (%d confirmed, %d marked sent, %d unmatched)", report.Total, report.Confirmed, report.Reconciled, report.Unmatched)
 	if err := s.db.WithContext(ctx).
 		Model(&model.LogbookProviderLink{}).
 		Where("id = ?", link.ID).
@@ -402,20 +411,19 @@ func (s *Service) applyConfirmation(
 	logbookID string,
 	rec adif.Record,
 	now time.Time,
-) (bool, error) {
-	if qslRcvd := strings.TrimSpace(rec.Fields["QSL_RCVD"]); qslRcvd != "" && !radio.IsQSLConfirmed(qslRcvd) {
-		return false, nil
-	}
+) (confirmed bool, reconciled bool, err error) {
+	qslRcvd := strings.TrimSpace(rec.Fields["QSL_RCVD"])
+	isConfirmed := radio.IsQSLConfirmed(qslRcvd)
 
 	call := radio.ParseCallsign(rec.Fields["CALL"]).Normalized
 	if call == "" {
-		return false, nil
+		return false, false, nil
 	}
 
 	band := radio.NormalizeBand(rec.Fields["BAND"])
 	if band == "" {
 		if freqRaw := strings.TrimSpace(rec.Fields["FREQ"]); freqRaw != "" {
-			if hz, err := radio.ParseMHzToHz(freqRaw); err == nil {
+			if hz, parseErr := radio.ParseMHzToHz(freqRaw); parseErr == nil {
 				if inferred, ok := radio.BandFromFreqHz(hz); ok {
 					band = inferred
 				}
@@ -423,17 +431,17 @@ func (s *Service) applyConfirmation(
 		}
 	}
 	if band == "" {
-		return false, nil
+		return false, false, nil
 	}
 
 	mainMode := radio.MainMode(rec.Fields["MODE"], rec.Fields["SUBMODE"])
 	if mainMode == "" {
-		return false, nil
+		return false, false, nil
 	}
 
 	qsoTime, ok := parseADIFDateTime(rec.Fields["QSO_DATE"], rec.Fields["TIME_ON"])
 	if !ok {
-		return false, nil
+		return false, false, nil
 	}
 
 	stationCall := radio.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
@@ -459,31 +467,45 @@ func (s *Service) applyConfirmation(
 	var existing model.QSO
 	if err := q.Order("qso_start ASC, id ASC").First(&existing).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, fmt.Errorf("lotw: match confirmation QSO: %w", err)
+		return false, false, fmt.Errorf("lotw: match confirmation QSO: %w", err)
 	}
 
-	rcvdDate := parseADIFDate(rec.Fields["QSLRDATE"])
-	if rcvdDate.IsZero() {
-		rcvdDate = now
+	updates := map[string]any{}
+	if existing.LoTWQSLSent != radio.QSLSentYes {
+		updates["lotw_qsl_sent"] = radio.QSLSentYes
+		if existing.LoTWQSLSentDate == nil {
+			sentDate := now
+			updates["lotw_qsl_sent_date"] = &sentDate
+		}
+		reconciled = true
 	}
 
-	updates := map[string]any{
-		"lotw_qsl_rcvd": radio.QSLRcvdYes,
-		"updated_at":    now,
+	if isConfirmed {
+		rcvdDate := parseADIFDate(rec.Fields["QSLRDATE"])
+		if rcvdDate.IsZero() {
+			rcvdDate = now
+		}
+		updates["lotw_qsl_rcvd"] = radio.QSLRcvdYes
+		if existing.LoTWQSLRcvdDate == nil || existing.LoTWQSLRcvd != radio.QSLRcvdYes {
+			updates["lotw_qsl_rcvd_date"] = &rcvdDate
+		}
+		confirmed = true
 	}
-	if existing.LoTWQSLRcvdDate == nil || existing.LoTWQSLRcvd != radio.QSLRcvdYes {
-		updates["lotw_qsl_rcvd_date"] = &rcvdDate
+
+	if len(updates) == 0 {
+		return isConfirmed, false, nil
 	}
+	updates["updated_at"] = now
 
 	if err := s.db.WithContext(ctx).
 		Model(&model.QSO{}).
 		Where("id = ? AND logbook_id = ?", existing.ID, logbookID).
 		Updates(updates).Error; err != nil {
-		return false, fmt.Errorf("lotw: update QSO confirmation: %w", err)
+		return false, false, fmt.Errorf("lotw: update QSO confirmation: %w", err)
 	}
-	return true, nil
+	return confirmed, reconciled, nil
 }
 
 func buildGabbiStation(cfg *gabbi.Config, loc model.StationLocation, sample model.QSO) gabbi.Station {
