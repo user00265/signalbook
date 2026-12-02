@@ -27,10 +27,10 @@ const (
 	providerHamQTH = "hamqth"
 	providerQRZRu  = "qrzru_xml"
 
-	sourceQRZCom  = "qrz.com"
-	sourceHamQTH  = "hamqth"
-	sourceQRZRu   = "qrz.ru"
-	sourceCallook = "callook.info"
+	sourceQRZCom  = "QRZ.com"
+	sourceHamQTH  = "HamQTH"
+	sourceQRZRu   = "QRZ.ru"
+	sourceCallook = "Callook.info"
 
 	ownerTypeUser     = "user"
 	redisKeyPrefix    = "signalbook:callbook:"
@@ -139,7 +139,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		}
 	}
 
-	cacheKey := userID + ":" + call
+	cacheKey := userID + ":" + strings.Join(order, ",") + ":" + call
 	if ttlSec > 0 {
 		if cached, ok := s.getCached(ctx, cacheKey); ok {
 			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", cached.Source)
