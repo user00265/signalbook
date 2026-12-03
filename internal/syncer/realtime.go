@@ -82,7 +82,7 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 		case locCredWebADIF:
 			pushed, authFail, pushErr = s.pushRealtimeWebADIF(ctx, q, cred)
 		case locCredDxQSO:
-			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, q, cred)
+			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, logbookID, q, cred)
 		case locCredPOTACAT:
 			pushed, authFail, pushErr = s.pushRealtimePOTACAT(ctx, logbookID, q, cred)
 		case locCredHamQTH:
@@ -258,6 +258,7 @@ func (s *Service) pushRealtimeWebADIF(
 
 func (s *Service) pushRealtimeDxQSO(
 	ctx context.Context,
+	logbookID string,
 	q model.QSO,
 	cred model.StationLocationCredential,
 ) (bool, bool, error) {
@@ -266,6 +267,15 @@ func (s *Service) pushRealtimeDxQSO(
 		return false, false, ErrMissingDxQSOVendorToken
 	}
 	stationToken := trimBearerPrefix(cred.Secret)
+	var linkedAccountID string
+	if stationToken == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderDxQSO)
+		if err != nil {
+			return false, false, err
+		}
+		stationToken = trimBearerPrefix(acct.Secret)
+		linkedAccountID = acct.ID
+	}
 	if stationToken == "" {
 		return false, false, nil
 	}
@@ -281,6 +291,9 @@ func (s *Service) pushRealtimeDxQSO(
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		authFail, rateLimited, reason := classifyDxQSOError(status, body)
 		if authFail {
+			if linkedAccountID != "" {
+				s.disableProviderAccount(ctx, linkedAccountID, ProviderDxQSO, reason)
+			}
 			return false, true, fmt.Errorf("dxqso rejected credentials: %s", reason)
 		}
 		if rateLimited {
@@ -293,16 +306,18 @@ func (s *Service) pushRealtimeDxQSO(
 	}
 	if resp.Rejected > 0 {
 		reason := "rejected by DxQSO"
+		var itemReason string
 		if len(resp.Results) > 0 {
-			r := resp.Results[0]
-			switch {
-			case strings.TrimSpace(r.Reason) != "" && strings.TrimSpace(r.Message) != "":
-				reason = strings.TrimSpace(r.Reason) + ": " + strings.TrimSpace(r.Message)
-			case strings.TrimSpace(r.Message) != "":
-				reason = strings.TrimSpace(r.Message)
-			case strings.TrimSpace(r.Reason) != "":
-				reason = strings.TrimSpace(r.Reason)
-			}
+			itemReason = strings.TrimSpace(resp.Results[0].Reason)
+		}
+		respMsg := strings.TrimSpace(resp.Message)
+		switch {
+		case itemReason != "" && respMsg != "":
+			reason = itemReason + ": " + respMsg
+		case itemReason != "":
+			reason = itemReason
+		case respMsg != "":
+			reason = respMsg
 		}
 		return false, false, fmt.Errorf("dxqso rejected realtime QSO: %s", reason)
 	}

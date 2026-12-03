@@ -798,22 +798,24 @@ type dxqsoUploadRequest struct {
 }
 
 type dxqsoUploadResult struct {
-	Index       int    `json:"index"`
-	Action      string `json:"action"`
-	QSOID       any    `json:"qso_id"`
-	Reason      string `json:"reason"`
-	NotLoaded   bool   `json:"not_loaded"`
-	OwnCallsign string `json:"own_callsign"`
-	Message     string `json:"message"`
+	Index   int    `json:"index"`
+	Action  string `json:"action"`
+	QSOID   any    `json:"qso_id"`
+	Reason  string `json:"reason"`
+	Station string `json:"station"`
 }
 
 type dxqsoUploadResponse struct {
-	Inserted  int                 `json:"inserted"`
-	Updated   int                 `json:"updated"`
-	Unchanged int                 `json:"unchanged"`
-	Restored  int                 `json:"restored"`
-	Rejected  int                 `json:"rejected"`
-	Results   []dxqsoUploadResult `json:"results"`
+	Message     string              `json:"message"`
+	Inserted    int                 `json:"inserted"`
+	Updated     int                 `json:"updated"`
+	Unchanged   int                 `json:"unchanged"`
+	Restored    int                 `json:"restored"`
+	Rejected    int                 `json:"rejected"`
+	Created     map[string]string   `json:"created"`
+	NotLoaded   map[string]int      `json:"not_loaded"`
+	OwnCallsign map[string]int      `json:"own_callsign"`
+	Results     []dxqsoUploadResult `json:"results"`
 }
 
 func qsoToDxQSOInput(q model.QSO) dxqsoQSOInput {
@@ -1077,7 +1079,7 @@ func (s *Service) uploadDxQSOBatches(
 				"batch_size", len(batch),
 				"error", err,
 			)
-			return lastAcceptedAt, nil
+			return lastAcceptedAt, err
 		}
 		if status < http.StatusOK || status >= http.StatusMultipleChoices {
 			authFail, rateLimited, reason := classifyDxQSOError(status, body)
@@ -1111,7 +1113,17 @@ func (s *Service) uploadDxQSOBatches(
 				"status", status,
 				"reason", reason,
 			)
-			return lastAcceptedAt, nil
+			return lastAcceptedAt, fmt.Errorf("syncer: %s", reason)
+		}
+
+		if len(resp.NotLoaded) > 0 || len(resp.OwnCallsign) > 0 {
+			s.logger.WarnContext(ctx, "DxQSO upload response warning",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"message", resp.Message,
+				"not_loaded", resp.NotLoaded,
+				"own_callsign", resp.OwnCallsign,
+			)
 		}
 
 		accepted := resp.Inserted + resp.Updated + resp.Restored
@@ -1121,7 +1133,7 @@ func (s *Service) uploadDxQSOBatches(
 			accepted = len(batch)
 		}
 		for _, item := range resp.Results {
-			if strings.EqualFold(item.Action, "rejected") || item.NotLoaded || strings.TrimSpace(item.Reason) != "" {
+			if strings.EqualFold(item.Action, "rejected") || strings.TrimSpace(item.Reason) != "" {
 				qsoID := ""
 				if item.Index >= 0 && item.Index < len(batch) {
 					qsoID = batch[item.Index].ID
@@ -1131,10 +1143,8 @@ func (s *Service) uploadDxQSOBatches(
 					"qso_id", qsoID,
 					"index", item.Index,
 					"action", item.Action,
+					"station", item.Station,
 					"reason", item.Reason,
-					"not_loaded", item.NotLoaded,
-					"own_callsign", item.OwnCallsign,
-					"message", item.Message,
 				)
 			}
 		}
