@@ -26,7 +26,7 @@ const (
 	lotwNoradURL          = "https://www.df2et.de/cqrlog/lotw_norad.csv"
 	amsatDailyTLEURL      = "https://www.amsat.org/tle/dailytle.txt"
 	celestrakAmateurURL   = "https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=JSON"
-	satnogsTransmitterURL = "https://db.satnogs.org/api/transmitters/?format=json&status=active&service=Amateur"
+	satnogsTransmitterURL = "https://db.satnogs.org/api/transmitters/?format=json&status=active"
 
 	lotwConfigFeedKey = "lotw_config"
 )
@@ -264,12 +264,36 @@ type satnogsTransmitter struct {
 	Description  string `json:"description"`
 	Type         string `json:"type"`
 	Mode         string `json:"mode"`
+	Service      string `json:"service"`
 	UplinkLow    *int64 `json:"uplink_low"`
 	UplinkHigh   *int64 `json:"uplink_high"`
 	DownlinkLow  *int64 `json:"downlink_low"`
 	DownlinkHigh *int64 `json:"downlink_high"`
 	Alive        bool   `json:"alive"`
 	Status       string `json:"status"`
+}
+
+// NeedsTransponderBackfill reports whether satellites already have TLEs and NORAD IDs
+// loaded but no transponder uplink/downlink frequencies populated yet (e.g. after upgrading).
+func (s *Service) NeedsTransponderBackfill(ctx context.Context) bool {
+	if s.db == nil {
+		return false
+	}
+	var withTLE int64
+	if err := s.db.WithContext(ctx).
+		Model(&model.Satellite{}).
+		Where("norad_id > 0 AND tle_line1 <> ''").
+		Count(&withTLE).Error; err != nil || withTLE == 0 {
+		return false
+	}
+	var withFreq int64
+	if err := s.db.WithContext(ctx).
+		Model(&model.Satellite{}).
+		Where("uplink_hz > 0 OR downlink_hz > 0").
+		Count(&withFreq).Error; err != nil {
+		return false
+	}
+	return withFreq == 0
 }
 
 func (s *Service) syncSatNOGSTransponders(ctx context.Context, now time.Time) int64 {
@@ -376,6 +400,12 @@ func scoreSatNOGSTransmitter(it satnogsTransmitter, upHz, downHz int64) int {
 		score += 100
 	} else if downHz > 0 {
 		score += 10
+	}
+	if strings.EqualFold(strings.TrimSpace(it.Service), "Amateur") {
+		score += 15
+	}
+	if satBandLetter(upHz) != "" || satBandLetter(downHz) != "" {
+		score += 20
 	}
 	switch txType {
 	case "transponder":

@@ -309,6 +309,9 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 					logger.WarnContext(ctx, "failed to check reference data task due state", "task", taskDef.Name, "err", err)
 					return false
 				}
+				if !due && taskDef.Name == TaskRefDataTLE && svc.NeedsTransponderBackfill(ctx) {
+					return true
+				}
 				return due
 			},
 		})
