@@ -601,6 +601,18 @@ func (s *Service) runHamQTHUpload(
 			callsign = strings.ToUpper(strings.TrimSpace(qsos[0].StationCallsign))
 		}
 		status, body, headers, reqErr := s.postHamQTHFullUpload(ctx, token, callsign, qsos)
+		if reqErr == nil && status == http.StatusUnauthorized && !isAPIKey {
+			newTok, _, reAuthFail, _, reErr := s.resolveHamQTHBearerToken(ctx, username, secret, acctID)
+			if reErr != nil {
+				report.Errors += len(qsos)
+				if reAuthFail && onAuthFail != nil {
+					onAuthFail(reErr.Error())
+				}
+				return nil, reErr
+			}
+			token = newTok
+			status, body, headers, reqErr = s.postHamQTHFullUpload(ctx, token, callsign, qsos)
+		}
 		if reqErr != nil {
 			report.Errors += len(qsos)
 			return nil, fmt.Errorf("syncer: HamQTH full upload failed: %w", reqErr)
@@ -657,6 +669,19 @@ func (s *Service) runHamQTHUpload(
 		}
 
 		status, body, headers, reqErr := s.postHamQTHSingleQSO(ctx, token, username, q)
+		if reqErr == nil && status == http.StatusUnauthorized && !isAPIKey {
+			newTok, _, reAuthFail, _, reErr := s.resolveHamQTHBearerToken(ctx, username, secret, acctID)
+			if reErr != nil {
+				report.Errors++
+				if reAuthFail && onAuthFail != nil {
+					onAuthFail(reErr.Error())
+				}
+				return lastAcceptedAt, reErr
+			}
+			token = newTok
+			tokenObtainedAt = time.Now()
+			status, body, headers, reqErr = s.postHamQTHSingleQSO(ctx, token, username, q)
+		}
 		if reqErr != nil {
 			report.Errors++
 			s.logger.WarnContext(ctx, "HamQTH QSO upload request failed",
@@ -664,7 +689,7 @@ func (s *Service) runHamQTHUpload(
 				"qso_id", q.ID,
 				"error", reqErr,
 			)
-			return lastAcceptedAt, nil
+			return lastAcceptedAt, reqErr
 		}
 
 		switch status {
@@ -718,7 +743,7 @@ func (s *Service) runHamQTHUpload(
 				"status", status,
 				"reason", reason,
 			)
-			return lastAcceptedAt, nil
+			return lastAcceptedAt, fmt.Errorf("syncer: %s", reason)
 		}
 	}
 

@@ -861,7 +861,7 @@ func extractProblemJSONReason(body []byte, fallback string) string {
 				continue
 			}
 			field := firstNonEmptyString(obj, "field", "propertyPath", "name", "pointer")
-			msg := firstNonEmptyString(obj, "message", "reason", "detail")
+			msg := firstNonEmptyString(obj, "message", "reason", "detail", "title")
 			switch {
 			case field != "" && msg != "":
 				viols = append(viols, field+": "+msg)
