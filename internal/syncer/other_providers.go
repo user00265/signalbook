@@ -1125,40 +1125,39 @@ func (s *Service) uploadDxQSOBatches(
 }
 
 type potacatContactInput struct {
-	ID              string  `json:"id,omitempty"`
-	ProgramID       string  `json:"programId,omitempty"`
-	Call            string  `json:"call"`
-	StationCallsign string  `json:"stationCallsign,omitempty"`
-	Operator        string  `json:"operator,omitempty"`
-	QSODate         string  `json:"qsoDate"`
-	TimeOn          string  `json:"timeOn"`
-	QSODateOff      string  `json:"qsoDateOff,omitempty"`
-	TimeOff         string  `json:"timeOff,omitempty"`
-	Band            string  `json:"band,omitempty"`
-	Freq            string  `json:"freq,omitempty"`
-	Mode            string  `json:"mode,omitempty"`
-	Submode         string  `json:"submode,omitempty"`
-	RSTSent         string  `json:"rstSent,omitempty"`
-	RSTRcvd         string  `json:"rstRcvd,omitempty"`
-	Gridsquare      string  `json:"gridsquare,omitempty"`
-	MyGridsquare    string  `json:"myGridsquare,omitempty"`
-	Name            string  `json:"name,omitempty"`
-	QTH             string  `json:"qth,omitempty"`
-	State           string  `json:"state,omitempty"`
-	Cnty            string  `json:"cnty,omitempty"`
-	POTARef         string  `json:"potaRef,omitempty"`
-	MyPOTARef       string  `json:"myPotaRef,omitempty"`
-	SOTARef         string  `json:"sotaRef,omitempty"`
-	MySOTARef       string  `json:"mySotaRef,omitempty"`
-	WWFFRef         string  `json:"wwffRef,omitempty"`
-	MyWWFFRef       string  `json:"myWwffRef,omitempty"`
-	IOTA            string  `json:"iota,omitempty"`
-	MyIOTA          string  `json:"myIota,omitempty"`
-	PropMode        string  `json:"propMode,omitempty"`
-	SatName         string  `json:"satName,omitempty"`
-	SatMode         string  `json:"satMode,omitempty"`
-	TXPwr           float64 `json:"txPwr,omitempty"`
-	Comment         string  `json:"comment,omitempty"`
+	ID              string            `json:"id,omitempty"`
+	ProgramID       string            `json:"programId,omitempty"`
+	Call            string            `json:"call"`
+	StationCallsign string            `json:"stationCallsign,omitempty"`
+	Operator        string            `json:"operator,omitempty"`
+	QSODate         string            `json:"qsoDate"`
+	TimeOn          string            `json:"timeOn"`
+	QSODateOff      string            `json:"qsoDateOff,omitempty"`
+	TimeOff         string            `json:"timeOff,omitempty"`
+	Band            string            `json:"band,omitempty"`
+	Freq            string            `json:"freq,omitempty"`
+	Mode            string            `json:"mode,omitempty"`
+	Submode         string            `json:"submode,omitempty"`
+	RSTSent         string            `json:"rstSent,omitempty"`
+	RSTRcvd         string            `json:"rstRcvd,omitempty"`
+	Gridsquare      string            `json:"gridsquare,omitempty"`
+	MyGridsquare    string            `json:"myGridsquare,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	QTH             string            `json:"qth,omitempty"`
+	State           string            `json:"state,omitempty"`
+	County          string            `json:"county,omitempty"`
+	MyCounty        string            `json:"myCounty,omitempty"`
+	POTARef         string            `json:"potaRef,omitempty"`
+	MyPOTARef       string            `json:"myPotaRef,omitempty"`
+	SOTARef         string            `json:"sotaRef,omitempty"`
+	MySOTARef       string            `json:"mySotaRef,omitempty"`
+	WWFFRef         string            `json:"wwffRef,omitempty"`
+	MyWWFFRef       string            `json:"myWwffRef,omitempty"`
+	IOTA            string            `json:"iota,omitempty"`
+	MyIOTA          string            `json:"myIota,omitempty"`
+	TXPwr           string            `json:"txPwr,omitempty"`
+	Comment         string            `json:"comment,omitempty"`
+	Fields          map[string]string `json:"fields,omitempty"`
 }
 
 type potacatContactResult struct {
@@ -1167,11 +1166,12 @@ type potacatContactResult struct {
 }
 
 type potacatBatchSummary struct {
-	Created   int `json:"created"`
-	Exists    int `json:"exists"`
-	Duplicate int `json:"duplicate"`
-	Skipped   int `json:"skipped"`
-	Errors    int `json:"errors"`
+	Created    int `json:"created"`
+	Exists     int `json:"exists"`
+	Duplicates int `json:"duplicates"`
+	Duplicate  int `json:"duplicate"`
+	Skipped    int `json:"skipped"`
+	Errors     int `json:"errors"`
 }
 
 type potacatUploadResponse struct {
@@ -1208,7 +1208,8 @@ func qsoToPOTACATContact(q model.QSO) potacatContactInput {
 		Name:            strings.TrimSpace(q.Name),
 		QTH:             strings.TrimSpace(q.QTH),
 		State:           strings.TrimSpace(q.State),
-		Cnty:            strings.TrimSpace(q.County),
+		County:          strings.TrimSpace(q.County),
+		MyCounty:        strings.TrimSpace(q.MyCounty),
 		POTARef:         strings.TrimSpace(q.POTARef),
 		MyPOTARef:       strings.TrimSpace(q.MyPOTARef),
 		SOTARef:         strings.TrimSpace(q.SOTARef),
@@ -1217,10 +1218,6 @@ func qsoToPOTACATContact(q model.QSO) potacatContactInput {
 		MyWWFFRef:       strings.TrimSpace(q.MyWWFFRef),
 		IOTA:            strings.TrimSpace(q.IOTA),
 		MyIOTA:          strings.TrimSpace(q.MyIOTA),
-		PropMode:        strings.ToUpper(strings.TrimSpace(q.PropMode)),
-		SatName:         strings.TrimSpace(q.SatName),
-		SatMode:         strings.TrimSpace(q.SatMode),
-		TXPwr:           q.TXPwr,
 		Comment:         strings.TrimSpace(q.Comment),
 	}
 	if q.QSOEnd != nil && !q.QSOEnd.IsZero() {
@@ -1228,6 +1225,24 @@ func qsoToPOTACATContact(q model.QSO) potacatContactInput {
 	}
 	if q.FreqHz > 0 {
 		c.Freq = adif.FormatHzToMHz(q.FreqHz)
+	}
+	if q.TXPwr > 0 {
+		c.TXPwr = strconv.FormatFloat(q.TXPwr, 'f', -1, 64)
+	}
+	propMode := strings.ToUpper(strings.TrimSpace(q.PropMode))
+	satName := strings.TrimSpace(q.SatName)
+	satMode := strings.TrimSpace(q.SatMode)
+	if propMode != "" || satName != "" || satMode != "" {
+		c.Fields = make(map[string]string, 3)
+		if propMode != "" {
+			c.Fields["PROP_MODE"] = propMode
+		}
+		if satName != "" {
+			c.Fields["SAT_NAME"] = satName
+		}
+		if satMode != "" {
+			c.Fields["SAT_MODE"] = satMode
+		}
 	}
 	return c
 }
@@ -1309,168 +1324,109 @@ func classifyPOTACATError(status int, body []byte) (authFail, rateLimited, paylo
 func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderPOTACAT, Direction: "upload"}
 
-	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredPOTACAT)
-	if err != nil {
-		return report, err
+	creds, locErr := s.loadStationLocationCredentials(ctx, logbookID, locCredPOTACAT)
+	if locErr != nil && !errors.Is(locErr, ErrAccountDisabled) {
+		return report, locErr
 	}
-	if len(creds) == 0 {
+
+	activeCreds := make([]model.StationLocationCredential, 0, len(creds))
+	for _, cred := range creds {
+		if trimBearerPrefix(cred.Secret) != "" {
+			activeCreds = append(activeCreds, cred)
+		}
+	}
+
+	if len(activeCreds) > 0 {
+		for _, cred := range activeCreds {
+			apiKey := trimBearerPrefix(cred.Secret)
+			endpoint := strings.TrimSpace(cred.EndpointURL)
+			if endpoint == "" {
+				endpoint = defaultPOTACATEndpoint
+			}
+
+			query := s.db.WithContext(ctx).
+				Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID)
+			if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
+				query = query.Where("updated_at > ?", cred.LastSyncAt.UTC())
+			}
+			var qsos []model.QSO
+			if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
+				return report, fmt.Errorf("syncer: query POTACAT QSOs: %w", err)
+			}
+			if len(qsos) == 0 {
+				continue
+			}
+
+			credID := cred.ID
+			lastAccepted, runErr := s.uploadPOTACATBatches(
+				ctx, logbookID, cred.StationLocationID, endpoint, apiKey, qsos, &report,
+				func(reason string) {
+					s.disableLocationCredential(ctx, credID, locCredPOTACAT, reason)
+				},
+			)
+			if runErr != nil {
+				report.Message = runErr.Error()
+				s.updateLocationCredSyncState(ctx, cred.ID, report.Message, "", lastAccepted)
+				return report, runErr
+			}
+
+			credMsg := fmt.Sprintf("uploaded %d QSOs to POTACAT (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+			s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAccepted)
+		}
+
+		report.Message = fmt.Sprintf("uploaded %d QSOs to POTACAT (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+		s.logger.InfoContext(ctx, "completed POTACAT upload",
+			"logbook_id", logbookID,
+			"uploaded", report.Uploaded,
+			"skipped", report.Skipped,
+			"errors", report.Errors,
+		)
+		return report, nil
+	}
+
+	// Fallback to linked ProviderAccount when no active station-location credentials exist.
+	link, acct, acctErr := s.loadProviderAccount(ctx, logbookID, ProviderPOTACAT)
+	if acctErr != nil {
+		if errors.Is(acctErr, ErrNoCredentials) && locErr != nil {
+			return report, locErr
+		}
+		return report, acctErr
+	}
+	apiKey := trimBearerPrefix(acct.Secret)
+	if apiKey == "" {
+		if locErr != nil {
+			return report, locErr
+		}
 		return report, ErrNoCredentials
 	}
 
-	for _, cred := range creds {
-		apiKey := trimBearerPrefix(cred.Secret)
-		if apiKey == "" {
-			continue
-		}
-		endpoint := strings.TrimSpace(cred.EndpointURL)
-		if endpoint == "" {
-			endpoint = defaultPOTACATEndpoint
-		}
+	lastSyncAt := link.LastUploadAt
+	if lastSyncAt == nil || lastSyncAt.IsZero() {
+		lastSyncAt = link.LastSyncAt
+	}
+	query := s.db.WithContext(ctx).Where("logbook_id = ?", logbookID)
+	if lastSyncAt != nil && !lastSyncAt.IsZero() {
+		query = query.Where("updated_at > ?", lastSyncAt.UTC())
+	}
+	var qsos []model.QSO
+	if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
+		return report, fmt.Errorf("syncer: query POTACAT QSOs: %w", err)
+	}
 
-		query := s.db.WithContext(ctx).
-			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID)
-		if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
-			query = query.Where("updated_at > ?", cred.LastSyncAt.UTC())
-		}
-		var qsos []model.QSO
-		if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
-			return report, fmt.Errorf("syncer: query POTACAT QSOs: %w", err)
-		}
-		if len(qsos) == 0 {
-			continue
-		}
-
-		var lastAcceptedAt *time.Time
-		idx := 0
-		for idx < len(qsos) {
-			if err := ctx.Err(); err != nil {
-				s.updateLocationCredSyncState(ctx, cred.ID, err.Error(), "", lastAcceptedAt)
-				return report, err
-			}
-
-			// Pack a batch respecting both potacatMaxBatchCount (200) and potacatMaxPayloadBytes (1.9 MB).
-			var payloadBuf bytes.Buffer
-			payloadBuf.WriteString(`{"contacts":[`)
-			batchStart := idx
-			batchCount := 0
-
-			for idx < len(qsos) && batchCount < potacatMaxBatchCount {
-				itemBytes, marshalErr := json.Marshal(qsoToPOTACATContact(qsos[idx]))
-				if marshalErr != nil {
-					report.Errors++
-					idx++
-					continue
-				}
-				extra := len(itemBytes) + 2 // item + closing "]}"
-				if batchCount > 0 {
-					extra++ // leading comma
-				}
-				if batchCount > 0 && payloadBuf.Len()+extra > potacatMaxPayloadBytes {
-					break
-				}
-				if batchCount > 0 {
-					payloadBuf.WriteByte(',')
-				}
-				payloadBuf.Write(itemBytes)
-				batchCount++
-				idx++
-			}
-			if batchCount == 0 {
-				continue
-			}
-			payloadBuf.WriteString(`]}`)
-			batch := qsos[batchStart:idx]
-
-			status, body, reqErr := s.postPOTACAT(ctx, endpoint, apiKey, potacatBatchIdempotencyKey(batch), payloadBuf.Bytes())
-			if reqErr != nil {
-				report.Errors += len(batch)
-				s.logger.WarnContext(ctx, "POTACAT upload request failed",
-					"logbook_id", logbookID,
-					"station_location_id", cred.StationLocationID,
-					"batch_size", len(batch),
-					"error", reqErr,
-				)
-				break
-			}
-
-			if status == http.StatusOK || status == http.StatusCreated {
-				tallyPOTACATResponse(body, len(batch), &report)
-				ts := batch[len(batch)-1].UpdatedAt.UTC()
-				lastAcceptedAt = &ts
-				continue
-			}
-
-			authFail, rateLimited, payloadTooLarge, validationErr, parsedErr, reason := classifyPOTACATError(status, body)
-			report.Errors += len(batch)
-			if authFail {
-				s.disableLocationCredential(ctx, cred.ID, locCredPOTACAT, reason)
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
-				report.Message = reason
-				return report, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
-			}
-			if rateLimited {
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
-				report.Message = reason
-				s.logger.WarnContext(ctx, "POTACAT rate limited; stopping upload batch",
-					"logbook_id", logbookID,
-					"station_location_id", cred.StationLocationID,
-					"request_id", parsedErr.RequestID,
-					"reason", reason,
-				)
-				return report, fmt.Errorf("%w: %s", ErrRateLimited, reason)
-			}
-			if payloadTooLarge {
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
-				report.Message = reason
-				s.logger.WarnContext(ctx, "POTACAT payload too large; stopping upload batch",
-					"logbook_id", logbookID,
-					"station_location_id", cred.StationLocationID,
-					"batch_size", len(batch),
-					"request_id", parsedErr.RequestID,
-					"reason", reason,
-				)
-				return report, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
-			}
-			if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusConflict {
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
-				report.Message = reason
-				s.logger.WarnContext(ctx, "POTACAT upload permanently rejected",
-					"logbook_id", logbookID,
-					"station_location_id", cred.StationLocationID,
-					"status", status,
-					"request_id", parsedErr.RequestID,
-					"reason", reason,
-				)
-				return report, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
-			}
-			if validationErr {
-				s.logger.WarnContext(ctx, "POTACAT batch validation failed; continuing",
-					"logbook_id", logbookID,
-					"station_location_id", cred.StationLocationID,
-					"batch_size", len(batch),
-					"field", parsedErr.Field,
-					"hint", parsedErr.Hint,
-					"request_id", parsedErr.RequestID,
-					"reason", reason,
-				)
-				continue
-			}
-
-			s.logger.WarnContext(ctx, "POTACAT upload failed",
-				"logbook_id", logbookID,
-				"station_location_id", cred.StationLocationID,
-				"status", status,
-				"request_id", parsedErr.RequestID,
-				"reason", reason,
-			)
-			break
-		}
-
-		credMsg := fmt.Sprintf("uploaded %d QSOs to POTACAT (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
-		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAcceptedAt)
+	lastAccepted, runErr := s.uploadPOTACATBatches(
+		ctx, logbookID, "", defaultPOTACATEndpoint, apiKey, qsos, &report,
+		func(reason string) {
+			s.disableProviderAccount(ctx, acct.ID, ProviderPOTACAT, reason)
+		},
+	)
+	if runErr != nil {
+		report.Message = runErr.Error()
+		s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, lastAccepted != nil, lastAccepted)
+		return report, runErr
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to POTACAT (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+	s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, lastAccepted != nil, lastAccepted)
 	s.logger.InfoContext(ctx, "completed POTACAT upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
@@ -1478,6 +1434,134 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 		"errors", report.Errors,
 	)
 	return report, nil
+}
+
+func (s *Service) uploadPOTACATBatches(
+	ctx context.Context,
+	logbookID, stationLocationID, endpoint, apiKey string,
+	qsos []model.QSO,
+	report *SyncReport,
+	onAuthFail func(reason string),
+) (*time.Time, error) {
+	var lastAcceptedAt *time.Time
+	idx := 0
+	for idx < len(qsos) {
+		if err := ctx.Err(); err != nil {
+			return lastAcceptedAt, err
+		}
+
+		// Pack a batch respecting both potacatMaxBatchCount (200) and potacatMaxPayloadBytes (1.9 MB).
+		var payloadBuf bytes.Buffer
+		payloadBuf.WriteString(`{"contacts":[`)
+		batchStart := idx
+		batchCount := 0
+
+		for idx < len(qsos) && batchCount < potacatMaxBatchCount {
+			itemBytes, marshalErr := json.Marshal(qsoToPOTACATContact(qsos[idx]))
+			if marshalErr != nil {
+				report.Errors++
+				idx++
+				continue
+			}
+			extra := len(itemBytes) + 2 // item + closing "]}"
+			if batchCount > 0 {
+				extra++ // leading comma
+			}
+			if batchCount > 0 && payloadBuf.Len()+extra > potacatMaxPayloadBytes {
+				break
+			}
+			if batchCount > 0 {
+				payloadBuf.WriteByte(',')
+			}
+			payloadBuf.Write(itemBytes)
+			batchCount++
+			idx++
+		}
+		if batchCount == 0 {
+			continue
+		}
+		payloadBuf.WriteString(`]}`)
+		batch := qsos[batchStart:idx]
+
+		status, body, reqErr := s.postPOTACAT(ctx, endpoint, apiKey, potacatBatchIdempotencyKey(batch), payloadBuf.Bytes())
+		if reqErr != nil {
+			report.Errors += len(batch)
+			s.logger.WarnContext(ctx, "POTACAT upload request failed",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"batch_size", len(batch),
+				"error", reqErr,
+			)
+			return lastAcceptedAt, nil
+		}
+
+		if status == http.StatusOK || status == http.StatusCreated {
+			tallyPOTACATResponse(body, len(batch), report)
+			ts := batch[len(batch)-1].UpdatedAt.UTC()
+			lastAcceptedAt = &ts
+			continue
+		}
+
+		authFail, rateLimited, payloadTooLarge, validationErr, parsedErr, reason := classifyPOTACATError(status, body)
+		report.Errors += len(batch)
+		if authFail {
+			if onAuthFail != nil {
+				onAuthFail(reason)
+			}
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if rateLimited {
+			s.logger.WarnContext(ctx, "POTACAT rate limited; stopping upload batch",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"request_id", parsedErr.RequestID,
+				"reason", reason,
+			)
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+		}
+		if payloadTooLarge {
+			s.logger.WarnContext(ctx, "POTACAT payload too large; stopping upload batch",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"batch_size", len(batch),
+				"request_id", parsedErr.RequestID,
+				"reason", reason,
+			)
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+		}
+		if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusConflict {
+			s.logger.WarnContext(ctx, "POTACAT upload permanently rejected",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"status", status,
+				"request_id", parsedErr.RequestID,
+				"reason", reason,
+			)
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+		}
+		if validationErr {
+			s.logger.WarnContext(ctx, "POTACAT batch validation failed; continuing",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"batch_size", len(batch),
+				"field", parsedErr.Field,
+				"hint", parsedErr.Hint,
+				"request_id", parsedErr.RequestID,
+				"reason", reason,
+			)
+			continue
+		}
+
+		s.logger.WarnContext(ctx, "POTACAT upload failed",
+			"logbook_id", logbookID,
+			"station_location_id", stationLocationID,
+			"status", status,
+			"request_id", parsedErr.RequestID,
+			"reason", reason,
+		)
+		return lastAcceptedAt, nil
+	}
+	return lastAcceptedAt, nil
 }
 
 func tallyPOTACATResponse(body []byte, batchSize int, report *SyncReport) {
@@ -1488,7 +1572,7 @@ func tallyPOTACATResponse(body []byte, batchSize int, report *SyncReport) {
 	}
 	if resp.Summary != nil {
 		report.Uploaded += resp.Summary.Created
-		report.Skipped += resp.Summary.Exists + resp.Summary.Duplicate + resp.Summary.Skipped
+		report.Skipped += resp.Summary.Exists + resp.Summary.Duplicates + resp.Summary.Duplicate + resp.Summary.Skipped
 		report.Errors += resp.Summary.Errors
 		return
 	}

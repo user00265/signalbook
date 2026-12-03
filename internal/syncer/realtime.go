@@ -84,7 +84,7 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 		case locCredDxQSO:
 			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, q, cred)
 		case locCredPOTACAT:
-			pushed, authFail, pushErr = s.pushRealtimePOTACAT(ctx, q, cred)
+			pushed, authFail, pushErr = s.pushRealtimePOTACAT(ctx, logbookID, q, cred)
 		case locCredHamQTH:
 			pushed, authFail, pushErr = s.pushRealtimeHamQTH(ctx, logbookID, q, cred)
 		default:
@@ -311,10 +311,20 @@ func (s *Service) pushRealtimeDxQSO(
 
 func (s *Service) pushRealtimePOTACAT(
 	ctx context.Context,
+	logbookID string,
 	q model.QSO,
 	cred model.StationLocationCredential,
 ) (bool, bool, error) {
 	apiKey := trimBearerPrefix(cred.Secret)
+	var linkedAccountID string
+	if apiKey == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderPOTACAT)
+		if err != nil {
+			return false, false, err
+		}
+		apiKey = trimBearerPrefix(acct.Secret)
+		linkedAccountID = acct.ID
+	}
 	if apiKey == "" {
 		return false, false, nil
 	}
@@ -338,12 +348,15 @@ func (s *Service) pushRealtimePOTACAT(
 
 	authFail, rateLimited, _, _, _, reason := classifyPOTACATError(status, body)
 	if authFail {
+		if linkedAccountID != "" {
+			s.disableProviderAccount(ctx, linkedAccountID, ProviderPOTACAT, reason)
+		}
 		return false, true, fmt.Errorf("potacat rejected credentials: %s", reason)
 	}
 	if rateLimited {
 		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 	}
-	if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusRequestEntityTooLarge {
+	if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity {
 		return false, false, fmt.Errorf("%w: potacat rejected realtime QSO (HTTP %d): %s", ErrPermanentRejection, status, reason)
 	}
 	return false, false, fmt.Errorf("potacat rejected realtime QSO (HTTP %d): %s", status, reason)
