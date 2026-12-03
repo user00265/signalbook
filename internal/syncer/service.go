@@ -645,7 +645,7 @@ func (s *Service) setProviderAccountBlockedUntil(ctx context.Context, accountID 
 	}
 }
 
-func (s *Service) disableLogbookProviderLink(ctx context.Context, linkID, reason string) {
+func (s *Service) disableLogbookProviderLink(ctx context.Context, linkID, direction, reason string) {
 	if s.db == nil || strings.TrimSpace(linkID) == "" {
 		return
 	}
@@ -654,24 +654,38 @@ func (s *Service) disableLogbookProviderLink(ctx context.Context, linkID, reason
 	if reason == "" {
 		reason = "provider permanently rejected sync for this logbook"
 	}
+	updates := map[string]any{
+		"last_sync_result": reason,
+		"updated_at":       now,
+	}
+	cols := []string{"last_sync_result", "updated_at"}
+	switch direction {
+	case "download":
+		updates["download_enabled"] = false
+		cols = append(cols, "download_enabled")
+	case "upload":
+		updates["upload_enabled"] = false
+		cols = append(cols, "upload_enabled")
+	default:
+		updates["upload_enabled"] = false
+		updates["download_enabled"] = false
+		cols = append(cols, "upload_enabled", "download_enabled")
+	}
 	if err := s.db.WithContext(ctx).
 		Model(&model.LogbookProviderLink{}).
 		Where("id = ?", linkID).
-		Select("upload_enabled", "download_enabled", "last_sync_result", "updated_at").
-		Updates(map[string]any{
-			"upload_enabled":   false,
-			"download_enabled": false,
-			"last_sync_result": reason,
-			"updated_at":       now,
-		}).Error; err != nil {
+		Select(cols).
+		Updates(updates).Error; err != nil {
 		s.logger.WarnContext(ctx, "failed to disable logbook provider link",
 			"link_id", linkID,
+			"direction", direction,
 			"error", err,
 		)
 		return
 	}
 	s.logger.WarnContext(ctx, "auto-disabled logbook provider link after permanent rejection",
 		"link_id", linkID,
+		"direction", direction,
 		"reason", reason,
 	)
 }

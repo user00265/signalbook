@@ -179,6 +179,9 @@ func (s *Service) pushRealtimeClubLog(
 	if token == "" || operatorCall == "" || strings.Contains(operatorCall, "@") {
 		return false, false, ErrNoCredentials
 	}
+	if !strings.HasPrefix(token, "cl_") {
+		return false, true, fmt.Errorf("%w: ClubLog v1 API token must start with cl_", ErrAccountDisabled)
+	}
 	uploaded, authFail, rateLimited, err := s.uploadClubLogSingleQSO(ctx, logbookID, token, operatorCall, acct.ID, q, now)
 	if errors.Is(err, errClubLogForbidden) {
 		authFail = true

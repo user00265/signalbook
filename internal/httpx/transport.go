@@ -162,6 +162,22 @@ func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return resp, nil
 }
 
+type noRetryContextKey struct{}
+
+// WithoutRetry returns a derived context that instructs the HTTP client's
+// retry transport to bypass automatic retries for requests using it.
+func WithoutRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRetryContextKey{}, true)
+}
+
+func retryDisabled(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	disabled, _ := ctx.Value(noRetryContextKey{}).(bool)
+	return disabled
+}
+
 type retryTransport struct {
 	next        http.RoundTripper
 	maxRetries  int
@@ -171,7 +187,7 @@ type retryTransport struct {
 }
 
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.maxRetries <= 0 || !canRetryRequest(req) {
+	if t.maxRetries <= 0 || retryDisabled(req.Context()) || !canRetryRequest(req) {
 		return t.next.RoundTrip(req)
 	}
 

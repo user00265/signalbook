@@ -670,11 +670,30 @@ func parseJSONID(raw json.RawMessage) string {
 
 func isClubLogAcceptedStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "", "created", "updated", "duplicate", "accepted", "ok":
+	case "created", "updated", "duplicate", "ok":
 		return true
 	default:
 		return false
 	}
+}
+
+func parseClubLogBodyRetryAfter(body []byte) (time.Duration, bool) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return 0, false
+	}
+	var payload struct {
+		Details struct {
+			RetryAfter *float64 `json:"retry_after"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Details.RetryAfter == nil {
+		return 0, false
+	}
+	secs := *payload.Details.RetryAfter
+	if secs <= 0 {
+		return 0, false
+	}
+	return time.Duration(secs * float64(time.Second)), true
 }
 
 func (s *Service) doClubLogRequest(
@@ -683,12 +702,13 @@ func (s *Service) doClubLogRequest(
 	bodyBytes []byte,
 ) (status int, respBody []byte, headers http.Header, rateLimited bool, err error) {
 	ua := clubLogUserAgent(s.version, operatorCall)
+	reqCtx := httpx.WithoutRetry(ctx)
 	for attempt := range 2 {
 		var bodyReader io.Reader
 		if len(bodyBytes) > 0 {
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
-		req, reqErr := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+		req, reqErr := http.NewRequestWithContext(reqCtx, method, endpoint, bodyReader)
 		if reqErr != nil {
 			return 0, nil, nil, false, reqErr
 		}
@@ -698,7 +718,7 @@ func (s *Service) doClubLogRequest(
 			req.Header.Set("Content-Type", contentType)
 		}
 
-		status, respBody, headers, err = s.doHTTPRequest(ctx, req, maxResponseBytes)
+		status, respBody, headers, err = s.doHTTPRequest(reqCtx, req, maxResponseBytes)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				until := time.Now().UTC().Add(clubLogBlock444Cooldown)
@@ -726,6 +746,9 @@ func (s *Service) doClubLogRequest(
 
 		now := time.Now().UTC()
 		delay, ok := httpx.ParseRetryAfter(headers.Get("Retry-After"), now)
+		if !ok {
+			delay, ok = parseClubLogBodyRetryAfter(respBody)
+		}
 		if attempt == 0 && ok && delay > 0 && delay <= clubLogMaxRetryAfterWait {
 			timer := time.NewTimer(delay)
 			select {
@@ -795,17 +818,34 @@ func (s *Service) uploadClubLogSingleQSO(
 	}
 
 	var resp struct {
-		Status string          `json:"status"`
-		QSOID  json.RawMessage `json:"qsoid"`
-		Reason string          `json:"reason"`
-		Error  string          `json:"error"`
+		Status   string          `json:"status"`
+		QSOID    json.RawMessage `json:"qsoid"`
+		TestMode bool            `json:"test_mode"`
+		Message  string          `json:"message"`
+		Reason   string          `json:"reason"`
+		Error    string          `json:"error"`
 	}
 	if len(bytes.TrimSpace(body)) > 0 {
 		if unmarshalErr := json.Unmarshal(body, &resp); unmarshalErr == nil {
+			if strings.Contains(strings.ToLower(resp.Message), "dropped") {
+				return false, false, false, fmt.Errorf("syncer: ClubLog dropped QSO: %s", strings.TrimSpace(resp.Message))
+			}
+			if resp.TestMode {
+				s.logger.InfoContext(ctx, "ClubLog accepted QSO in test mode; not marking uploaded",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"status", resp.Status,
+					"message", strings.TrimSpace(resp.Message),
+				)
+				return false, false, false, nil
+			}
 			if !isClubLogAcceptedStatus(resp.Status) {
 				reason := strings.TrimSpace(resp.Reason)
 				if reason == "" {
 					reason = strings.TrimSpace(resp.Error)
+				}
+				if reason == "" {
+					reason = strings.TrimSpace(resp.Message)
 				}
 				if reason == "" {
 					reason = "status=" + resp.Status
@@ -899,11 +939,14 @@ func (s *Service) uploadClubLogBatch(
 	}
 
 	var batchResp struct {
-		Results []struct {
-			Status string          `json:"status"`
-			QSOID  json.RawMessage `json:"qsoid"`
-			Reason string          `json:"reason"`
-			Error  string          `json:"error"`
+		TestMode bool `json:"test_mode"`
+		Results  []struct {
+			Status   string          `json:"status"`
+			QSOID    json.RawMessage `json:"qsoid"`
+			TestMode bool            `json:"test_mode"`
+			Message  string          `json:"message"`
+			Reason   string          `json:"reason"`
+			Error    string          `json:"error"`
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &batchResp); err != nil {
@@ -919,13 +962,39 @@ func (s *Service) uploadClubLogBatch(
 			continue
 		}
 		res := batchResp.Results[i]
+		if strings.Contains(strings.ToLower(res.Message), "dropped") {
+			errCount++
+			s.logger.WarnContext(ctx, "ClubLog batch dropped QSO",
+				"logbook_id", logbookID,
+				"qso_id", q.ID,
+				"status", res.Status,
+				"message", strings.TrimSpace(res.Message),
+			)
+			continue
+		}
+		if batchResp.TestMode || res.TestMode {
+			s.logger.InfoContext(ctx, "ClubLog batch accepted QSO in test mode; not marking uploaded",
+				"logbook_id", logbookID,
+				"qso_id", q.ID,
+				"status", res.Status,
+				"message", strings.TrimSpace(res.Message),
+			)
+			continue
+		}
 		if !isClubLogAcceptedStatus(res.Status) {
 			errCount++
+			reason := strings.TrimSpace(res.Reason)
+			if reason == "" {
+				reason = strings.TrimSpace(res.Error)
+			}
+			if reason == "" {
+				reason = strings.TrimSpace(res.Message)
+			}
 			s.logger.WarnContext(ctx, "ClubLog batch rejected QSO",
 				"logbook_id", logbookID,
 				"qso_id", q.ID,
 				"status", res.Status,
-				"reason", strings.TrimSpace(res.Reason),
+				"reason", reason,
 			)
 			continue
 		}
@@ -939,6 +1008,7 @@ func (s *Service) uploadClubLogBatch(
 
 type clubLogUploadRecord struct {
 	Index    *int            `json:"index"`
+	Result   string          `json:"result"`
 	Status   string          `json:"status"`
 	QSOID    json.RawMessage `json:"qsoid"`
 	DXCall   string          `json:"dxcall"`
@@ -1018,6 +1088,7 @@ func (s *Service) uploadClubLogFile(
 
 	type uploadStatusPage struct {
 		Status     string                `json:"status"`
+		QSOs       []clubLogUploadRecord `json:"qsos"`
 		Records    []clubLogUploadRecord `json:"records"`
 		Results    []clubLogUploadRecord `json:"results"`
 		Items      []clubLogUploadRecord `json:"items"`
@@ -1094,6 +1165,9 @@ func (s *Service) uploadClubLogFile(
 	}
 
 	collectRecords := func(p uploadStatusPage) []clubLogUploadRecord {
+		if len(p.QSOs) > 0 {
+			return p.QSOs
+		}
 		if len(p.Records) > 0 {
 			return p.Records
 		}
@@ -1157,7 +1231,11 @@ func (s *Service) uploadClubLogFile(
 
 	matchedIdx := make([]bool, len(group))
 	for i, rec := range allRecords {
-		if !isClubLogAcceptedStatus(rec.Status) {
+		recStatus := strings.TrimSpace(rec.Result)
+		if recStatus == "" {
+			recStatus = strings.TrimSpace(rec.Status)
+		}
+		if !isClubLogAcceptedStatus(recStatus) {
 			errCount++
 			continue
 		}
@@ -1230,6 +1308,9 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 	if token == "" || operatorCall == "" || strings.Contains(operatorCall, "@") {
 		return report, ErrNoCredentials
 	}
+	if !strings.HasPrefix(token, "cl_") {
+		return report, fmt.Errorf("%w: ClubLog v1 API token must start with cl_", ErrAccountDisabled)
+	}
 
 	var qsos []model.QSO
 	if err := s.db.WithContext(ctx).
@@ -1270,7 +1351,7 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 			if errors.Is(upErr, errClubLogForbidden) {
 				report.Errors++
 				report.Message = upErr.Error()
-				s.disableLogbookProviderLink(ctx, link.ID, report.Message)
+				s.disableLogbookProviderLink(ctx, link.ID, "", report.Message)
 				return report, upErr
 			}
 			if authFail || rateLimited || errors.Is(upErr, ErrPermanentRejection) {
@@ -1298,7 +1379,7 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 			report.Errors += errCount
 			if errors.Is(upErr, errClubLogForbidden) {
 				report.Message = upErr.Error()
-				s.disableLogbookProviderLink(ctx, link.ID, report.Message)
+				s.disableLogbookProviderLink(ctx, link.ID, "", report.Message)
 				return report, upErr
 			}
 			if authFail || rateLimited || errors.Is(upErr, ErrPermanentRejection) {
@@ -1321,7 +1402,7 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 			report.Errors += errCount
 			if errors.Is(upErr, errClubLogForbidden) {
 				report.Message = upErr.Error()
-				s.disableLogbookProviderLink(ctx, link.ID, report.Message)
+				s.disableLogbookProviderLink(ctx, link.ID, "", report.Message)
 				return report, upErr
 			}
 			if authFail || rateLimited || errors.Is(upErr, ErrPermanentRejection) {
@@ -1363,6 +1444,9 @@ func (s *Service) downloadClubLog(ctx context.Context, logbookID string, fullRec
 	if token == "" || operatorCall == "" || strings.Contains(operatorCall, "@") {
 		return report, ErrNoCredentials
 	}
+	if !strings.HasPrefix(token, "cl_") {
+		return report, fmt.Errorf("%w: ClubLog v1 API token must start with cl_", ErrAccountDisabled)
+	}
 
 	var callsigns []string
 	if err := s.db.WithContext(ctx).
@@ -1398,7 +1482,7 @@ func (s *Service) downloadClubLog(ctx context.Context, logbookID string, fullRec
 
 		if err := s.downloadClubLogMatches(ctx, logbookID, token, operatorCall, acct.ID, callsign, since, now, &report); err != nil {
 			if errors.Is(err, errClubLogForbidden) {
-				s.disableLogbookProviderLink(ctx, link.ID, err.Error())
+				s.disableLogbookProviderLink(ctx, link.ID, "download", err.Error())
 			} else {
 				s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
 			}
@@ -1406,11 +1490,21 @@ func (s *Service) downloadClubLog(ctx context.Context, logbookID string, fullRec
 		}
 		if err := s.downloadClubLogLoTWState(ctx, logbookID, token, operatorCall, acct.ID, callsign, since, now, &report); err != nil {
 			if errors.Is(err, errClubLogForbidden) {
-				s.disableLogbookProviderLink(ctx, link.ID, err.Error())
+				s.disableLogbookProviderLink(ctx, link.ID, "", err.Error())
 			} else {
 				s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
 			}
 			return report, err
+		}
+		if fullReconcile {
+			if err := s.downloadClubLogQSOs(ctx, logbookID, token, operatorCall, acct.ID, callsign, now, &report); err != nil {
+				if errors.Is(err, errClubLogForbidden) {
+					s.disableLogbookProviderLink(ctx, link.ID, "", err.Error())
+				} else {
+					s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+				}
+				return report, err
+			}
 		}
 	}
 
@@ -1623,6 +1717,7 @@ func (s *Service) downloadClubLogLoTWState(
 
 		type lotwItem struct {
 			QSOID     json.RawMessage `json:"qsoid"`
+			LoTW      string          `json:"lotw"`
 			State     string          `json:"state"`
 			LoTWState string          `json:"lotw_state"`
 			DXCall    string          `json:"dxcall"`
@@ -1651,7 +1746,10 @@ func (s *Service) downloadClubLogLoTWState(
 		}
 
 		for _, item := range items {
-			st := strings.ToUpper(strings.TrimSpace(item.State))
+			st := strings.ToUpper(strings.TrimSpace(item.LoTW))
+			if st == "" {
+				st = strings.ToUpper(strings.TrimSpace(item.State))
+			}
 			if st == "" {
 				st = strings.ToUpper(strings.TrimSpace(item.LoTWState))
 			}
@@ -1709,6 +1807,138 @@ func (s *Service) downloadClubLogLoTWState(
 			}
 			if confirmed {
 				report.Confirmed++
+			}
+		}
+
+		nextCursor := parseJSONID(page.NextCursor)
+		if nextCursor == "" || nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
+	}
+	return nil
+}
+
+func (s *Service) downloadClubLogQSOs(
+	ctx context.Context,
+	logbookID, token, operatorCall, acctID, callsign string,
+	now time.Time,
+	report *SyncReport,
+) error {
+	baseURL := fmt.Sprintf("%s/logs/%s/qsos", clubLogAPIBase, clubLogCallPath(callsign))
+	cursor := ""
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		params := url.Values{"limit": {"500"}}
+		if cursor != "" {
+			params.Set("cursor", cursor)
+		}
+
+		status, body, _, rateLimited, err := s.doClubLogRequest(
+			ctx,
+			http.MethodGet,
+			baseURL+"?"+params.Encode(),
+			token,
+			operatorCall,
+			acctID,
+			"",
+			nil,
+		)
+		if rateLimited {
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("syncer: fetch ClubLog QSOs: %w", err)
+		}
+		if status == http.StatusUnauthorized {
+			reason := extractProblemJSONReason(body, "ClubLog rejected token (HTTP 401)")
+			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+			return fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if status == http.StatusForbidden {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog callsign %s not on account (HTTP 403)", callsign))
+			return fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+		}
+		if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog QSOs returned HTTP %d", status))
+			return fmt.Errorf("%w: ClubLog QSOs failed (HTTP %d): %s", ErrPermanentRejection, status, reason)
+		}
+		if status != http.StatusOK {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog QSOs returned HTTP %d", status))
+			return fmt.Errorf("syncer: ClubLog QSOs failed (HTTP %d): %s", status, reason)
+		}
+
+		type qsoItem struct {
+			QSOID    json.RawMessage `json:"qsoid"`
+			DXCall   string          `json:"dxcall"`
+			Call     string          `json:"call"`
+			Time     string          `json:"time"`
+			Datetime string          `json:"datetime"`
+			Band     string          `json:"band"`
+			Mode     string          `json:"mode"`
+			Submode  string          `json:"submode"`
+		}
+		var page struct {
+			QSOs       []qsoItem       `json:"qsos"`
+			Items      []qsoItem       `json:"items"`
+			Data       []qsoItem       `json:"data"`
+			NextCursor json.RawMessage `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return fmt.Errorf("syncer: parse ClubLog QSOs response: %w", err)
+		}
+
+		items := page.QSOs
+		if len(items) == 0 {
+			items = page.Items
+		}
+		if len(items) == 0 {
+			items = page.Data
+		}
+
+		for _, item := range items {
+			dxCall := strings.TrimSpace(item.DXCall)
+			if dxCall == "" {
+				dxCall = strings.TrimSpace(item.Call)
+			}
+			rawTime := strings.TrimSpace(item.Time)
+			if rawTime == "" {
+				rawTime = strings.TrimSpace(item.Datetime)
+			}
+			qsoTime, ok := parseClubLogTimestamp(rawTime)
+			if dxCall == "" || !ok {
+				report.Skipped++
+				continue
+			}
+
+			qsoDate, timeOn := adif.FormatDateTime(qsoTime)
+			fields := map[string]string{
+				"CALL":             dxCall,
+				"STATION_CALLSIGN": callsign,
+				"BAND":             normalizeClubLogBand(item.Band),
+				"MODE":             strings.ToUpper(strings.TrimSpace(item.Mode)),
+				"SUBMODE":          strings.ToUpper(strings.TrimSpace(item.Submode)),
+				"QSO_DATE":         qsoDate,
+				"TIME_ON":          timeOn,
+			}
+
+			_, reconciled, matchErr := s.reconcileRemoteQSO(ctx, logbookID, adif.Record{Fields: fields}, reconcileSpec{
+				sentStatusCol: "clublog_upload_status",
+				sentDateCol:   "clublog_upload_date",
+				extIDCol:      "clublog_qso_id",
+				extIDVal:      parseJSONID(item.QSOID),
+				isConfirmed:   false,
+			}, now)
+			if matchErr != nil {
+				return matchErr
+			}
+			if reconciled {
+				report.Reconciled++
+			} else {
+				report.Skipped++
 			}
 		}
 
