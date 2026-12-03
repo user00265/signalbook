@@ -1,15 +1,16 @@
 package refdata
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/user00265/go-gabbi/service"
 	"gorm.io/gorm/clause"
 
 	"github.com/user00265/signalbook/internal/callsign"
@@ -17,49 +18,38 @@ import (
 )
 
 const (
-	lotwActivityURL   = "https://lotw.arrl.org/lotw-user-activity.csv"
 	eqslActivityURL   = "https://www.eqsl.cc/DownloadedFiles/eQSLMemberList.csv"
 	activityBatchSize = 1000
 	serviceLoTW       = "lotw"
 	serviceEQSL       = "eqsl"
 )
 
-// SyncLoTWActivity fetches the ARRL LoTW user activity CSV and upserts rows into user_activities.
+// SyncLoTWActivity fetches the ARRL LoTW user activity CSV via go-gabbi/service
+// and upserts rows into user_activities.
 func (s *Service) SyncLoTWActivity(ctx context.Context) (string, error) {
-	raw, err := s.fetchBytes(ctx, lotwActivityURL)
+	if s.httpClient == nil {
+		return "", errors.New("http client is required")
+	}
+
+	client := &service.Client{HTTP: s.httpClient}
+	act, err := client.UserActivity(ctx, time.Time{})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("fetch lotw user activity: %w", err)
 	}
 
 	now := time.Now().UTC()
-	byCall := make(map[string]model.UserActivity)
-
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		parts := strings.Split(line, ",")
-		if len(parts) < 2 {
-			continue
-		}
-		call := strings.ToUpper(strings.TrimSpace(parts[0]))
-		if call == "" || call == "CALLSIGN" || len(call) > 32 {
+	byCall := make(map[string]model.UserActivity, len(act.Users))
+	for _, u := range act.Users {
+		call := strings.ToUpper(strings.TrimSpace(u.Callsign))
+		if call == "" || len(call) > 32 {
 			continue
 		}
 
-		datePart := strings.TrimSpace(parts[1])
-		timePart := ""
-		if len(parts) >= 3 {
-			timePart = strings.TrimSpace(parts[2])
+		var lastAct *time.Time
+		if !u.LastUpload.IsZero() {
+			t := u.LastUpload.UTC()
+			lastAct = &t
 		}
-
-		tsStr := datePart
-		if timePart != "" {
-			tsStr = datePart + " " + timePart
-		}
-		lastAct := ParseFlexibleTime(tsStr)
 
 		entry := model.UserActivity{
 			Service:        serviceLoTW,
@@ -70,9 +60,6 @@ func (s *Service) SyncLoTWActivity(ctx context.Context) (string, error) {
 		if prev, exists := byCall[call]; !exists || isNewerActivity(entry.LastActivityAt, prev.LastActivityAt) {
 			byCall[call] = entry
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("scan lotw activity csv: %w", err)
 	}
 
 	rows := make([]model.UserActivity, 0, len(byCall))

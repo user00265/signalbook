@@ -54,7 +54,7 @@ func (s *Service) UploadQSOs(
 
 	var certRows []model.LoTWCert
 	if err := s.db.WithContext(ctx).
-		Where("owner_type = ? AND owner_id = ?", ownerType, ownerID).
+		Where("owner_type = ? AND owner_id = ? AND status <> ?", ownerType, ownerID, "superseded").
 		Order("not_after DESC").
 		Find(&certRows).Error; err != nil {
 		return UploadReport{}, fmt.Errorf("lotw: load certificates: %w", err)
@@ -699,18 +699,31 @@ func toGabbiQSO(q model.QSO) gabbi.QSO {
 }
 
 func matchCertID(certs []model.LoTWCert, callsign string, dxcc int) string {
+	now := time.Now().UTC()
+	eligible := func(c model.LoTWCert) bool {
+		if strings.EqualFold(c.Status, "superseded") {
+			return false
+		}
+		if !c.NotAfter.IsZero() && c.NotAfter.Before(now) {
+			return false
+		}
+		return true
+	}
 	for _, c := range certs {
+		if !eligible(c) {
+			continue
+		}
 		if strings.EqualFold(c.Callsign, callsign) && (dxcc == 0 || c.DXCC == dxcc) {
 			return c.ID
 		}
 	}
 	for _, c := range certs {
+		if !eligible(c) {
+			continue
+		}
 		if strings.EqualFold(c.Callsign, callsign) {
 			return c.ID
 		}
-	}
-	if len(certs) > 0 {
-		return certs[0].ID
 	}
 	return ""
 }
