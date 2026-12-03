@@ -172,51 +172,98 @@ func (s *Service) uploadHRDLogQSO(
 func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderHRDLog, Direction: "upload"}
 
-	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredHRDLog)
-	if err != nil {
-		return report, err
+	type hrdLogTarget struct {
+		cred        model.StationLocationCredential
+		onAuthFail  func(reason string)
+		onSyncState func(result string, syncAt *time.Time)
 	}
-	if len(creds) == 0 {
+
+	creds, locErr := s.loadStationLocationCredentials(ctx, logbookID, locCredHRDLog)
+	if locErr != nil && !errors.Is(locErr, ErrAccountDisabled) {
+		return report, locErr
+	}
+
+	targets := make([]hrdLogTarget, 0, len(creds))
+	for _, c := range creds {
+		if strings.TrimSpace(c.Secret) == "" {
+			continue
+		}
+		credID := c.ID
+		targets = append(targets, hrdLogTarget{
+			cred: c,
+			onAuthFail: func(reason string) {
+				s.disableLocationCredential(ctx, credID, locCredHRDLog, reason)
+			},
+			onSyncState: func(result string, syncAt *time.Time) {
+				s.updateLocationCredSyncState(ctx, credID, result, "", syncAt)
+			},
+		})
+	}
+
+	if len(targets) == 0 {
+		// Fallback to logbook-linked HRDlog ProviderAccount when no station-location credential exists.
+		link, acct, acctErr := s.loadProviderAccount(ctx, logbookID, ProviderHRDLog)
+		if acctErr == nil && strings.TrimSpace(acct.Secret) != "" {
+			acctID := acct.ID
+			linkID := link.ID
+			targets = append(targets, hrdLogTarget{
+				cred: model.StationLocationCredential{
+					Provider: locCredHRDLog,
+					Username: acct.Username,
+					Secret:   acct.Secret,
+				},
+				onAuthFail: func(reason string) {
+					s.disableProviderAccount(ctx, acctID, ProviderHRDLog, reason)
+				},
+				onSyncState: func(result string, syncAt *time.Time) {
+					s.updateLinkSyncState(ctx, linkID, "upload", result, syncAt != nil, syncAt)
+				},
+			})
+		} else if acctErr != nil && !errors.Is(acctErr, ErrNoCredentials) {
+			return report, acctErr
+		}
+	}
+
+	if len(targets) == 0 {
+		if locErr != nil {
+			return report, locErr
+		}
 		return report, ErrNoCredentials
 	}
 
 	now := time.Now().UTC()
-	for _, cred := range creds {
-		if strings.TrimSpace(cred.Secret) == "" {
-			continue
+	for _, target := range targets {
+		query := s.db.WithContext(ctx).
+			Where("logbook_id = ? AND hrdlog_upload_status IN ?", logbookID, []string{"", adif.QSLSentNo, adif.QSLSentQueued})
+		if target.cred.StationLocationID != "" {
+			query = query.Where("station_location_id = ?", target.cred.StationLocationID)
 		}
 
 		var qsos []model.QSO
-		if err := s.db.WithContext(ctx).
-			Where(
-				"logbook_id = ? AND station_location_id = ? AND hrdlog_upload_status IN ?",
-				logbookID, cred.StationLocationID, []string{"", adif.QSLSentNo, adif.QSLSentQueued},
-			).
-			Order("qso_start ASC, id ASC").
-			Find(&qsos).Error; err != nil {
+		if err := query.Order("qso_start ASC, id ASC").Find(&qsos).Error; err != nil {
 			return report, fmt.Errorf("syncer: query pending HRDlog QSOs: %w", err)
 		}
 
 		var lastAcceptedAt *time.Time
 		for _, q := range qsos {
 			if err := ctx.Err(); err != nil {
-				s.updateLocationCredSyncState(ctx, cred.ID, err.Error(), "", lastAcceptedAt)
+				target.onSyncState(err.Error(), lastAcceptedAt)
 				return report, err
 			}
 
-			uploaded, duplicate, authFail, reqErr := s.uploadHRDLogQSO(ctx, logbookID, q, cred, now)
+			uploaded, duplicate, authFail, reqErr := s.uploadHRDLogQSO(ctx, logbookID, q, target.cred, now)
 			if authFail {
 				report.Errors++
 				reason := reqErr.Error()
-				s.disableLocationCredential(ctx, cred.ID, locCredHRDLog, reason)
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				target.onAuthFail(reason)
+				target.onSyncState(reason, lastAcceptedAt)
 				report.Message = reason
 				return report, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 			}
 			if errors.Is(reqErr, ErrRateLimited) {
 				report.Errors++
 				reason := reqErr.Error()
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				target.onSyncState(reason, lastAcceptedAt)
 				report.Message = reason
 				return report, reqErr
 			}
@@ -242,7 +289,7 @@ func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncRepor
 		}
 
 		credMsg := fmt.Sprintf("uploaded %d QSOs to HRDlog (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
-		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAcceptedAt)
+		target.onSyncState(credMsg, lastAcceptedAt)
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to HRDlog (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)

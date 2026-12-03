@@ -134,11 +134,30 @@ func (s *Service) pushRealtimeQRZ(
 	cred model.StationLocationCredential,
 	now time.Time,
 ) (bool, bool, error) {
+	if q.QRZUploadStatus == adif.QSLSentYes {
+		return false, false, nil
+	}
 	apiKey := strings.TrimSpace(cred.Secret)
-	if apiKey == "" || q.QRZUploadStatus == adif.QSLSentYes {
+	var linkedAccountID string
+	if apiKey == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderQRZ)
+		if err != nil {
+			return false, false, err
+		}
+		apiKey = strings.TrimSpace(acct.Secret)
+		linkedAccountID = acct.ID
+	}
+	if apiKey == "" {
 		return false, false, nil
 	}
 	uploaded, authFail, _, err := s.insertQRZQSO(ctx, logbookID, apiKey, q, now)
+	if authFail && linkedAccountID != "" {
+		reason := "QRZ rejected credentials"
+		if err != nil {
+			reason = err.Error()
+		}
+		s.disableProviderAccount(ctx, linkedAccountID, ProviderQRZ, reason)
+	}
 	return uploaded, authFail, err
 }
 

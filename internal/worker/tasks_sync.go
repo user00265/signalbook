@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -69,6 +70,41 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 		mail.SendCredentialErrorAlert(ctx, user, provider, syncErr.Error())
 	}
 
+	disableBrokenSchedule := func(ctx context.Context, logbookID, provider string, syncErr error) {
+		if db == nil || syncErr == nil || !shouldDisableSyncSchedule(syncErr) {
+			return
+		}
+		prov := strings.ToLower(strings.TrimSpace(provider))
+		if strings.TrimSpace(logbookID) == "" || prov == "" {
+			return
+		}
+		now := time.Now().UTC()
+		res := db.WithContext(ctx).
+			Model(&model.SyncSchedule{}).
+			Where("logbook_id = ? AND provider = ? AND enabled = ?", logbookID, prov, true).
+			Updates(map[string]any{
+				"enabled":     false,
+				"last_result": "auto-disabled: " + syncErr.Error(),
+				"updated_at":  now,
+			})
+		if res.Error != nil {
+			logger.WarnContext(ctx, "failed to auto-disable broken sync schedule",
+				"logbook_id", logbookID,
+				"provider", prov,
+				"error", res.Error,
+			)
+			return
+		}
+		if res.RowsAffected > 0 {
+			logger.WarnContext(ctx, "auto-disabled sync schedule after permanent credential or configuration error",
+				"logbook_id", logbookID,
+				"provider", prov,
+				"schedules_disabled", res.RowsAffected,
+				"reason", syncErr.Error(),
+			)
+		}
+	}
+
 	rt.Register(TaskSyncUpload, func(ctx context.Context, job queue.Job) error {
 		var payload SyncPayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
@@ -81,6 +117,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 		})
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
+			disableBrokenSchedule(ctx, payload.LogbookID, payload.Provider, err)
 			return classifySyncError(fmt.Errorf("worker: sync upload for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err))
 		}
 
@@ -108,6 +145,7 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider, payload.FullReconcile)
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
+			disableBrokenSchedule(ctx, payload.LogbookID, payload.Provider, err)
 			return classifySyncError(fmt.Errorf("worker: sync download for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err))
 		}
 
@@ -182,6 +220,18 @@ func classifySyncError(err error) error {
 		return queue.NoRetry(err)
 	}
 	return err
+}
+
+func shouldDisableSyncSchedule(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, syncer.ErrNoCredentials) ||
+		errors.Is(err, syncer.ErrAccountDisabled) ||
+		errors.Is(err, syncer.ErrDownloadUnsupported) ||
+		errors.Is(err, syncer.ErrUnsupportedProvider) ||
+		errors.Is(err, syncer.ErrMissingClubLogAPIKey) ||
+		errors.Is(err, syncer.ErrMissingDxQSOVendorToken)
 }
 
 func isPermanentSyncError(err error) bool {

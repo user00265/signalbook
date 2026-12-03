@@ -232,6 +232,9 @@ func jobFromTaskInfo(info *asynq.TaskInfo) Job {
 	if !info.CompletedAt.IsZero() {
 		t := info.CompletedAt.UTC()
 		completedAt = &t
+	} else if info.State == asynq.TaskStateArchived && !info.LastFailedAt.IsZero() {
+		t := info.LastFailedAt.UTC()
+		completedAt = &t
 	}
 
 	createdAt, ok := id.Timestamp(info.ID)
@@ -261,12 +264,17 @@ func jobFromTaskInfo(info *asynq.TaskInfo) Job {
 		runAt = createdAt
 	}
 
+	attempts := info.Retried
+	if info.State == asynq.TaskStateArchived && attempts == 0 && !info.LastFailedAt.IsZero() {
+		attempts = 1
+	}
+
 	return Job{
 		ID:          info.ID,
 		TaskType:    info.Type,
 		Payload:     info.Payload,
 		Status:      mapTaskState(info.State),
-		Attempts:    info.Retried,
+		Attempts:    attempts,
 		MaxAttempts: info.MaxRetry + 1,
 		LastError:   info.LastErr,
 		RunAt:       runAt,

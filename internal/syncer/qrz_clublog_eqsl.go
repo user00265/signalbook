@@ -216,32 +216,97 @@ func (s *Service) insertQRZQSO(
 	return true, false, status, nil
 }
 
-func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, error) {
-	report := SyncReport{Provider: ProviderQRZ, Direction: "upload"}
+type qrzSyncTarget struct {
+	apiKey            string
+	stationLocationID string
+	lastSyncAt        *time.Time
+	onAuthFail        func(reason string)
+	onSyncState       func(result, cursor string, syncAt *time.Time)
+}
 
-	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredQRZ)
-	if err != nil {
-		return report, err
-	}
-	if len(creds) == 0 {
-		return report, ErrNoCredentials
+func (s *Service) resolveQRZSyncTargets(ctx context.Context, logbookID, direction string) ([]qrzSyncTarget, error) {
+	creds, locErr := s.loadStationLocationCredentials(ctx, logbookID, locCredQRZ)
+	if locErr != nil && !errors.Is(locErr, ErrAccountDisabled) {
+		return nil, locErr
 	}
 
-	now := time.Now().UTC()
+	targets := make([]qrzSyncTarget, 0, len(creds))
 	for _, cred := range creds {
 		apiKey := strings.TrimSpace(cred.Secret)
 		if apiKey == "" {
 			continue
 		}
+		credID := cred.ID
+		targets = append(targets, qrzSyncTarget{
+			apiKey:            apiKey,
+			stationLocationID: cred.StationLocationID,
+			lastSyncAt:        cred.LastSyncAt,
+			onAuthFail: func(reason string) {
+				s.disableLocationCredential(ctx, credID, locCredQRZ, reason)
+			},
+			onSyncState: func(result, cursor string, syncAt *time.Time) {
+				s.updateLocationCredSyncState(ctx, credID, result, cursor, syncAt)
+			},
+		})
+	}
+	if len(targets) > 0 {
+		return targets, nil
+	}
+
+	// Fallback to logbook-linked QRZ.com Logbook ProviderAccount when no station-location key exists.
+	link, acct, acctErr := s.loadProviderAccount(ctx, logbookID, ProviderQRZ)
+	if acctErr == nil {
+		if apiKey := strings.TrimSpace(acct.Secret); apiKey != "" {
+			var lastSyncAt *time.Time
+			if direction == "download" {
+				lastSyncAt = link.LastDownloadAt
+			} else {
+				lastSyncAt = link.LastUploadAt
+			}
+			if lastSyncAt == nil || lastSyncAt.IsZero() {
+				lastSyncAt = link.LastSyncAt
+			}
+			acctID := acct.ID
+			linkID := link.ID
+			return []qrzSyncTarget{{
+				apiKey:     apiKey,
+				lastSyncAt: lastSyncAt,
+				onAuthFail: func(reason string) {
+					s.disableProviderAccount(ctx, acctID, ProviderQRZ, reason)
+				},
+				onSyncState: func(result, _ string, syncAt *time.Time) {
+					s.updateLinkSyncState(ctx, linkID, direction, result, syncAt != nil, syncAt)
+				},
+			}}, nil
+		}
+	} else if !errors.Is(acctErr, ErrNoCredentials) {
+		return nil, acctErr
+	}
+
+	if locErr != nil {
+		return nil, locErr
+	}
+	return nil, ErrNoCredentials
+}
+
+func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, error) {
+	report := SyncReport{Provider: ProviderQRZ, Direction: "upload"}
+
+	targets, err := s.resolveQRZSyncTargets(ctx, logbookID, "upload")
+	if err != nil {
+		return report, err
+	}
+
+	now := time.Now().UTC()
+	for _, target := range targets {
+		query := s.db.WithContext(ctx).
+			Where("logbook_id = ? AND qrz_upload_status IN ?", logbookID, []string{"", adif.QSLSentNo, adif.QSLSentQueued})
+		if target.stationLocationID != "" {
+			query = query.Where("station_location_id = ?", target.stationLocationID)
+		}
 
 		var qsos []model.QSO
-		if err := s.db.WithContext(ctx).
-			Where(
-				"logbook_id = ? AND station_location_id = ? AND qrz_upload_status IN ?",
-				logbookID, cred.StationLocationID, []string{"", adif.QSLSentNo, adif.QSLSentQueued},
-			).
-			Order("qso_start ASC, id ASC").
-			Find(&qsos).Error; err != nil {
+		if err := query.Order("qso_start ASC, id ASC").Find(&qsos).Error; err != nil {
 			return report, fmt.Errorf("syncer: query pending QRZ QSOs: %w", err)
 		}
 
@@ -254,18 +319,18 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 				return report, err
 			}
 
-			uploaded, authFail, status, insertErr := s.insertQRZQSO(ctx, logbookID, apiKey, q, now)
+			uploaded, authFail, status, insertErr := s.insertQRZQSO(ctx, logbookID, target.apiKey, q, now)
 			if authFail {
 				reason := insertErr.Error()
-				s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+				target.onAuthFail(reason)
+				target.onSyncState(reason, "", nil)
 				report.Errors++
 				report.Message = reason
 				return report, fmt.Errorf("syncer: QRZ upload: %w", insertErr)
 			}
 			if status == http.StatusTooManyRequests || errors.Is(insertErr, ErrRateLimited) {
 				reason := "QRZ rate limited (HTTP 429); stopping upload"
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+				target.onSyncState(reason, "", nil)
 				report.Errors++
 				report.Message = reason
 				return report, fmt.Errorf("syncer: %w: QRZ returned HTTP 429", ErrRateLimited)
@@ -283,7 +348,7 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 				)
 				if consecutive5xx >= qrzMaxConsecutive5xx {
 					reason := fmt.Sprintf("QRZ returned %d consecutive 5xx responses; stopping upload", consecutive5xx)
-					s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+					target.onSyncState(reason, "", nil)
 					report.Message = reason
 					return report, errors.New("syncer: " + reason)
 				}
@@ -309,7 +374,7 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 		}
 
 		credMsg := fmt.Sprintf("uploaded %d QSOs (%d errors)", credUploaded, credErrors)
-		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", &now)
+		target.onSyncState(credMsg, "", &now)
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to QRZ (%d errors)", report.Uploaded, report.Errors)
@@ -324,12 +389,9 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconcile bool) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderQRZ, Direction: "download"}
 
-	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredQRZ)
+	targets, err := s.resolveQRZSyncTargets(ctx, logbookID, "download")
 	if err != nil {
 		return report, err
-	}
-	if len(creds) == 0 {
-		return report, ErrNoCredentials
 	}
 
 	now := time.Now().UTC()
@@ -344,12 +406,7 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			Scan(&earliestQSO).Error
 	}
 
-	for _, cred := range creds {
-		apiKey := strings.TrimSpace(cred.Secret)
-		if apiKey == "" {
-			continue
-		}
-
+	for _, target := range targets {
 		baseOpts := make([]string, 0, 2)
 		if fullReconcile {
 			baseOpts = append(baseOpts, "TYPE:ADIF")
@@ -360,8 +417,8 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			}
 		} else {
 			baseOpts = append(baseOpts, "STATUS:CONFIRMED")
-			if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
-				modSince := cred.LastSyncAt.UTC().Add(-24 * time.Hour).Format("2006-01-02")
+			if target.lastSyncAt != nil && !target.lastSyncAt.IsZero() {
+				modSince := target.lastSyncAt.UTC().Add(-24 * time.Hour).Format("2006-01-02")
 				baseOpts = append(baseOpts, "MODSINCE:"+modSince)
 			}
 		}
@@ -382,7 +439,7 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 
 			form := url.Values{
 				"ACTION": {"FETCH"},
-				"KEY":    {apiKey},
+				"KEY":    {target.apiKey},
 				"OPTION": {strings.Join(opts, ",")},
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
@@ -397,14 +454,14 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			}
 			if status == http.StatusTooManyRequests {
 				reason := "QRZ fetch rate limited (HTTP 429)"
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+				target.onSyncState(reason, "", nil)
 				return report, fmt.Errorf("syncer: %w: %s", ErrRateLimited, reason)
 			}
 			if status >= http.StatusInternalServerError {
 				consecutive5xx++
 				if consecutive5xx >= qrzMaxConsecutive5xx {
 					reason := fmt.Sprintf("QRZ fetch returned %d consecutive 5xx responses", consecutive5xx)
-					s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+					target.onSyncState(reason, "", nil)
 					return report, errors.New("syncer: " + reason)
 				}
 				continue
@@ -418,8 +475,8 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 				if reason == "" {
 					reason = fmt.Sprintf("QRZ rejected credentials (HTTP %d, RESULT=%s)", status, result)
 				}
-				s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+				target.onAuthFail(reason)
+				target.onSyncState(reason, "", nil)
 				return report, fmt.Errorf("syncer: QRZ fetch: %w: %s", ErrAccountDisabled, reason)
 			}
 			if status != http.StatusOK {
@@ -433,7 +490,7 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 				if msg == "" {
 					msg = "RESULT=" + result
 				}
-				s.updateLocationCredSyncState(ctx, cred.ID, "QRZ fetch failed: "+msg, "", nil)
+				target.onSyncState("QRZ fetch failed: "+msg, "", nil)
 				if result == "FAIL" {
 					return report, fmt.Errorf("%w: QRZ fetch failed: %s", ErrPermanentRejection, msg)
 				}
@@ -515,7 +572,7 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			cursor = strconv.FormatInt(afterLogID, 10)
 		}
 		credMsg := fmt.Sprintf("downloaded %d confirmed, %d reconciled", credConfirmed, credReconciled)
-		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, cursor, &now)
+		target.onSyncState(credMsg, cursor, &now)
 	}
 
 	report.Message = fmt.Sprintf("QRZ download: %d confirmed, %d marked uploaded (%d unmatched)", report.Confirmed, report.Reconciled, report.Skipped)

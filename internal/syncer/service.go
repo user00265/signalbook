@@ -687,12 +687,33 @@ func (s *Service) loadStationLocationCredentials(
 		return nil, nil
 	}
 
-	var creds []model.StationLocationCredential
+	var all []model.StationLocationCredential
 	if err := s.db.WithContext(ctx).
-		Where("station_location_id IN ? AND provider = ? AND disabled = ?", locIDs, credProvider, false).
+		Where("station_location_id IN ? AND provider = ?", locIDs, credProvider).
 		Order("station_location_id ASC").
-		Find(&creds).Error; err != nil {
+		Find(&all).Error; err != nil {
 		return nil, fmt.Errorf("syncer: load station location credentials: %w", err)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+
+	creds := make([]model.StationLocationCredential, 0, len(all))
+	disabledReason := ""
+	for _, c := range all {
+		if c.Disabled {
+			if disabledReason == "" {
+				disabledReason = strings.TrimSpace(c.DisabledReason)
+			}
+			continue
+		}
+		creds = append(creds, c)
+	}
+	if len(creds) == 0 {
+		if disabledReason == "" {
+			disabledReason = "station location credential disabled"
+		}
+		return nil, fmt.Errorf("%w: %s", ErrAccountDisabled, disabledReason)
 	}
 	return creds, nil
 }
