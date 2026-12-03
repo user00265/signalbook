@@ -468,8 +468,15 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			}
 			consecutive5xx = 0
 
-			vals := parseQRZResponse(body)
-			result := strings.ToUpper(vals["RESULT"])
+	vals := parseQRZResponse(body)
+	if dataRaw := strings.TrimSpace(vals["DATA"]); dataRaw != "" {
+		for k, v := range parseQRZResponse([]byte(dataRaw)) {
+			if _, exists := vals[k]; !exists {
+				vals[k] = v
+			}
+		}
+	}
+	result := strings.ToUpper(vals["RESULT"])
 			reason := strings.TrimSpace(vals["REASON"])
 			if isQRZAuthFailure(status, result, reason) {
 				if reason == "" {
@@ -503,7 +510,7 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			}
 
 			pageCount := 0
-			maxLogID := afterLogID
+			var maxLogID int64
 			reader := adif.NewReader(strings.NewReader(adifPayload))
 			for {
 				if err := ctx.Err(); err != nil {
@@ -558,18 +565,18 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			if reportedCount, convErr := strconv.Atoi(strings.TrimSpace(vals["COUNT"])); convErr == nil && reportedCount >= 0 {
 				count = reportedCount
 			}
-			if count < qrzFetchPageSize || maxLogID <= afterLogID {
-				if maxLogID > afterLogID {
-					afterLogID = maxLogID
+			if count < qrzFetchPageSize || maxLogID == 0 || maxLogID < afterLogID {
+				if maxLogID > 0 && maxLogID >= afterLogID {
+					afterLogID = maxLogID + 1
 				}
 				break
 			}
-			afterLogID = maxLogID
+			afterLogID = maxLogID + 1
 		}
 
 		cursor := ""
 		if afterLogID > 0 {
-			cursor = strconv.FormatInt(afterLogID, 10)
+			cursor = strconv.FormatInt(afterLogID-1, 10)
 		}
 		credMsg := fmt.Sprintf("downloaded %d confirmed, %d reconciled", credConfirmed, credReconciled)
 		target.onSyncState(credMsg, cursor, &now)
