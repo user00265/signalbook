@@ -503,10 +503,18 @@ func (s *Service) lookupQRZRu(ctx context.Context, username, password, call stri
 		body, err := s.doRequest(ctx, http.MethodGet, endpoint, nil, nil)
 		if err != nil {
 			var statusErr *httpStatusError
-			if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusForbidden {
-				var doc qrzRuResponse
-				_ = decodeXML(statusErr.Body, &doc)
-				return Result{}, newAuthError(sourceQRZRu, firstNonEmpty(doc.sessionError(), "access denied (HTTP 403)"))
+			if errors.As(err, &statusErr) {
+				switch statusErr.StatusCode {
+				case http.StatusForbidden:
+					var doc qrzRuResponse
+					_ = decodeXML(statusErr.Body, &doc)
+					if isSessionError(doc.sessionError()) {
+						return Result{}, errSessionExpired
+					}
+					return Result{}, newAuthError(sourceQRZRu, firstNonEmpty(doc.sessionError(), "access denied (HTTP 403)"))
+				case http.StatusNotFound:
+					return Result{}, ErrNotFound
+				}
 			}
 			return Result{}, fmt.Errorf("qrz.ru query: %w", err)
 		}
