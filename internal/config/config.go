@@ -29,8 +29,9 @@ type Config struct {
 	OIDC          OIDCConfig       `yaml:"oidc"`
 	Proxy         ProxyConfig      `yaml:"proxy"`
 	Worker        WorkerConfig     `yaml:"worker"`
-	Log           LogConfig        `yaml:"log"`
-	ClubLogAPIKey string           `yaml:"clublog_api_key"`
+	Log              LogConfig        `yaml:"log"`
+	ClubLogAPIKey    string           `yaml:"clublog_api_key"`
+	DxQSOVendorToken string           `yaml:"dxqso_vendor_token"`
 }
 
 // ServerConfig configures the HTTP server for the frontend role.
@@ -445,6 +446,7 @@ func applyEnv(cfg *Config) error {
 	envString("SIGNALBOOK_LOG_FORMAT", &cfg.Log.Format)
 
 	envString("SIGNALBOOK_CLUBLOG_API_KEY", &cfg.ClubLogAPIKey)
+	envString("SIGNALBOOK_DXQSO_VENDOR_TOKEN", &cfg.DxQSOVendorToken)
 
 	return nil
 }

@@ -3,6 +3,7 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,27 +20,197 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/blobstore"
-	"github.com/user00265/signalbook/internal/buildkeys"
+	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
 const (
-	qrzLogbookEndpoint   = "https://logbook.qrz.com/api"
-	clubLogEndpoint      = "https://clublog.org/realtime.php"
-	clubLogBulkEndpoint  = "https://clublog.org/putlogs.php"
-	clubLogBulkBatchSize = 1000
-	eqslBaseURL          = "https://www.eqsl.cc/qslcard/"
-	eqslImportEndpoint   = "https://www.eqsl.cc/qslcard/ImportADIF.cfm"
-	eqslInboxEndpoint    = "https://www.eqsl.cc/qslcard/DownloadInBox.cfm"
-	eqslGetCardEndpoint  = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
+	qrzLogbookEndpoint       = "https://logbook.qrz.com/api"
+	qrzFetchPageSize         = 250
+	qrzMaxConsecutive5xx     = 3
+	clubLogAPIBase           = "https://clublog.org/api/v1"
+	clubLogBatchMax          = 100
+	clubLogPollInterval      = 5 * time.Second
+	clubLogPollTimeout       = 30 * time.Minute
+	clubLogMaxRetryAfterWait = 2 * time.Minute
+	eqslBaseURL              = "https://www.eqsl.cc/qslcard/"
+	eqslImportEndpoint       = "https://www.eqsl.cc/qslcard/ImportADIF.cfm"
+	eqslInboxEndpoint        = "https://www.eqsl.cc/qslcard/DownloadInBox.cfm"
+	eqslGetCardEndpoint      = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
 )
 
 var (
+	reQRZKey      = regexp.MustCompile(`(?:^|&)([A-Z][A-Z0-9_]*)=`)
 	reEQSLADILink = regexp.MustCompile(`(?i)href\s*=\s*["']?([^"'\s>]+\.adi)["']?`)
 	reEQSLImgSrc  = regexp.MustCompile(`(?i)<img[^>]+src\s*=\s*["']([^"']+)["']`)
+	reEQSLResult  = regexp.MustCompile(`(?i)Result:\s*(\d+)\s+out\s+of\s+(\d+)\s+records?\s+added`)
+	reHTMLTag     = regexp.MustCompile(`<[^>]*>`)
 )
+
+// QRZStatus holds logbook summary metadata returned by QRZ Logbook ACTION=STATUS.
+type QRZStatus struct {
+	BookID    string `json:"book_id"`
+	Callsign  string `json:"callsign"`
+	Owner     string `json:"owner"`
+	Count     int    `json:"count"`
+	Confirmed int    `json:"confirmed"`
+	DXCCCount int    `json:"dxcc_count"`
+	StartDate string `json:"start_date"`
+	EndDate   string `json:"end_date"`
+}
+
+// parseQRZResponse parses QRZ Logbook key=value&key2=value2 responses without
+// url.QueryUnescape so HTML-escaped ADIF payloads and signed "+09" RST reports
+// are preserved intact.
+func parseQRZResponse(body []byte) map[string]string {
+	raw := strings.TrimSpace(string(body))
+	vals := make(map[string]string)
+	if raw == "" {
+		return vals
+	}
+	matches := reQRZKey.FindAllStringSubmatchIndex(raw, -1)
+	if len(matches) == 0 {
+		return vals
+	}
+	for i, m := range matches {
+		key := raw[m[2]:m[3]]
+		valStart := m[1]
+		valEnd := len(raw)
+		if i+1 < len(matches) {
+			valEnd = matches[i+1][0]
+		}
+		vals[key] = html.UnescapeString(strings.TrimSpace(raw[valStart:valEnd]))
+	}
+	return vals
+}
+
+// CheckQRZStatus queries QRZ Logbook ACTION=STATUS to verify an API key and
+// return remote logbook counters.
+func (s *Service) CheckQRZStatus(ctx context.Context, apiKey string) (QRZStatus, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return QRZStatus{}, fmt.Errorf("%w: api_key is required", ErrInvalidInput)
+	}
+	if s.httpClient == nil {
+		return QRZStatus{}, errors.New("syncer: http client is required")
+	}
+
+	form := url.Values{
+		"ACTION": {"STATUS"},
+		"KEY":    {apiKey},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return QRZStatus{}, fmt.Errorf("syncer: build QRZ status request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		return QRZStatus{}, fmt.Errorf("syncer: QRZ status request failed: %w", err)
+	}
+	if status == http.StatusTooManyRequests {
+		return QRZStatus{}, fmt.Errorf("%w: QRZ returned HTTP 429", ErrRateLimited)
+	}
+
+	vals := parseQRZResponse(body)
+	result := strings.ToUpper(vals["RESULT"])
+	reason := strings.TrimSpace(vals["REASON"])
+	if isQRZAuthFailure(status, result, reason) {
+		if reason == "" {
+			reason = fmt.Sprintf("QRZ rejected credentials (HTTP %d, RESULT=%s)", status, result)
+		}
+		return QRZStatus{}, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status != http.StatusOK || result != "OK" {
+		if reason == "" {
+			reason = fmt.Sprintf("HTTP %d, RESULT=%s", status, result)
+		}
+		return QRZStatus{}, fmt.Errorf("syncer: QRZ status failed: %s", reason)
+	}
+
+	out := QRZStatus{
+		BookID:    vals["BOOKID"],
+		Callsign:  vals["CALLSIGN"],
+		Owner:     vals["OWNER"],
+		StartDate: vals["START_DATE"],
+		EndDate:   vals["END_DATE"],
+	}
+	if n, convErr := strconv.Atoi(vals["COUNT"]); convErr == nil {
+		out.Count = n
+	}
+	if n, convErr := strconv.Atoi(vals["CONFIRMED"]); convErr == nil {
+		out.Confirmed = n
+	}
+	if n, convErr := strconv.Atoi(vals["DXCC_COUNT"]); convErr == nil {
+		out.DXCCCount = n
+	}
+	return out, nil
+}
+
+// insertQRZQSO inserts a single QSO into QRZ Logbook via ACTION=INSERT without
+// OPTION=REPLACE and persists qrz_upload_status, qrz_upload_date, and qrz_log_id.
+func (s *Service) insertQRZQSO(
+	ctx context.Context,
+	logbookID, apiKey string,
+	q model.QSO,
+	now time.Time,
+) (uploaded bool, authFail bool, httpStatus int, err error) {
+	form := url.Values{
+		"ACTION": {"INSERT"},
+		"KEY":    {apiKey},
+		"ADIF":   {formatQSOAsADIF(q)},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return false, false, 0, fmt.Errorf("syncer: build QRZ insert request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		return false, false, status, err
+	}
+
+	vals := parseQRZResponse(body)
+	result := strings.ToUpper(vals["RESULT"])
+	reason := strings.TrimSpace(vals["REASON"])
+	if isQRZAuthFailure(status, result, reason) {
+		if reason == "" {
+			reason = fmt.Sprintf("QRZ rejected credentials (HTTP %d, RESULT=%s)", status, result)
+		}
+		return false, true, status, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status == http.StatusTooManyRequests {
+		return false, false, status, fmt.Errorf("%w: QRZ returned HTTP 429", ErrRateLimited)
+	}
+	if status != http.StatusOK {
+		return false, false, status, fmt.Errorf("syncer: QRZ insert returned HTTP %d (result=%s reason=%s)", status, result, reason)
+	}
+
+	isDuplicate := result == "FAIL" && strings.Contains(strings.ToLower(reason), "duplicate")
+	if result != "OK" && result != "REPLACE" && !isDuplicate {
+		return false, false, status, fmt.Errorf("syncer: QRZ rejected QSO (result=%s reason=%s)", result, reason)
+	}
+
+	updates := map[string]any{
+		"qrz_upload_status": radio.QSLSentYes,
+		"qrz_upload_date":   &now,
+		"updated_at":        now,
+	}
+	if logID := strings.TrimSpace(vals["LOGID"]); logID != "" {
+		updates["qrz_log_id"] = logID
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("id = ? AND logbook_id = ?", q.ID, logbookID).
+		Updates(updates).Error; err != nil {
+		return false, false, status, fmt.Errorf("syncer: mark QRZ QSO uploaded: %w", err)
+	}
+	return true, false, status, nil
+}
 
 func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderQRZ, Direction: "upload"}
@@ -69,70 +241,71 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 			return report, fmt.Errorf("syncer: query pending QRZ QSOs: %w", err)
 		}
 
+		consecutive5xx := 0
+		credUploaded := 0
+		credErrors := 0
+
 		for _, q := range qsos {
 			if err := ctx.Err(); err != nil {
 				return report, err
 			}
 
-			form := url.Values{
-				"ACTION": {"INSERT"},
-				"KEY":    {apiKey},
-				"OPTION": {"REPLACE"},
-				"ADIF":   {formatQSOAsADIF(q)},
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
-			if err != nil {
+			uploaded, authFail, status, insertErr := s.insertQRZQSO(ctx, logbookID, apiKey, q, now)
+			if authFail {
+				reason := insertErr.Error()
+				s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
 				report.Errors++
-				continue
+				report.Message = reason
+				return report, fmt.Errorf("syncer: QRZ upload: %w", insertErr)
 			}
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-			if err != nil {
+			if status == http.StatusTooManyRequests || errors.Is(insertErr, ErrRateLimited) {
+				reason := "QRZ rate limited (HTTP 429); stopping upload"
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
 				report.Errors++
-				s.logger.WarnContext(ctx, "QRZ logbook upload request failed",
+				report.Message = reason
+				return report, fmt.Errorf("syncer: %w: QRZ returned HTTP 429", ErrRateLimited)
+			}
+			if status >= http.StatusInternalServerError {
+				consecutive5xx++
+				report.Errors++
+				credErrors++
+				s.logger.WarnContext(ctx, "QRZ logbook upload returned server error",
 					"logbook_id", logbookID,
 					"qso_id", q.ID,
-					"error", err,
+					"status", status,
+					"consecutive_5xx", consecutive5xx,
+					"error", insertErr,
 				)
+				if consecutive5xx >= qrzMaxConsecutive5xx {
+					reason := fmt.Sprintf("QRZ returned %d consecutive 5xx responses; stopping upload", consecutive5xx)
+					s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+					report.Message = reason
+					return report, errors.New("syncer: " + reason)
+				}
 				continue
 			}
+			consecutive5xx = 0
 
-			vals, _ := url.ParseQuery(strings.TrimSpace(string(body)))
-			result := strings.ToUpper(vals.Get("RESULT"))
-			reason := strings.TrimSpace(vals.Get("REASON"))
-			if isQRZAuthFailure(status, result, reason) {
-				if reason == "" {
-					reason = fmt.Sprintf("QRZ rejected credentials (HTTP %d, RESULT=%s)", status, result)
-				}
-				s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
+			if insertErr != nil {
 				report.Errors++
-				break
-			}
-			if status != http.StatusOK || (result != "OK" && result != "PARTIAL" && result != "REPLACE") {
-				report.Errors++
+				credErrors++
 				s.logger.WarnContext(ctx, "QRZ logbook upload rejected QSO",
 					"logbook_id", logbookID,
 					"qso_id", q.ID,
 					"status", status,
-					"result", result,
-					"reason", reason,
+					"error", insertErr,
 				)
 				continue
 			}
-
-			if err := s.db.WithContext(ctx).
-				Model(&model.QSO{}).
-				Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-				Updates(map[string]any{
-					"qrz_upload_status": radio.QSLSentYes,
-					"qrz_upload_date":   &now,
-					"updated_at":        now,
-				}).Error; err != nil {
-				return report, fmt.Errorf("syncer: mark QRZ QSO uploaded: %w", err)
+			if uploaded {
+				report.Uploaded++
+				credUploaded++
 			}
-			report.Uploaded++
 		}
+
+		credMsg := fmt.Sprintf("uploaded %d QSOs (%d errors)", credUploaded, credErrors)
+		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", &now)
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to QRZ (%d errors)", report.Uploaded, report.Errors)
@@ -159,27 +332,13 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 	var earliestQSO struct {
 		MinStart *time.Time
 	}
-	_ = s.db.WithContext(ctx).
-		Model(&model.QSO{}).
-		Select("MIN(qso_start) AS min_start").
-		Where("logbook_id = ?", logbookID).
-		Scan(&earliestQSO).Error
-
-	// Bound the QRZ query to the logbook's QSO date span when local QSOs exist.
-	// Routine downloads request only confirmed QSOs (STATUS:CONFIRMED); explicit
-	// full_reconcile fetches TYPE:ADIF over the bounded span to mark uploaded QSOs sent.
-	optionParts := make([]string, 0, 2)
 	if fullReconcile {
-		optionParts = append(optionParts, "TYPE:ADIF")
-	} else {
-		optionParts = append(optionParts, "STATUS:CONFIRMED")
+		_ = s.db.WithContext(ctx).
+			Model(&model.QSO{}).
+			Select("MIN(qso_start) AS min_start").
+			Where("logbook_id = ?", logbookID).
+			Scan(&earliestQSO).Error
 	}
-	if earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero() {
-		startStr := earliestQSO.MinStart.UTC().Add(-24 * time.Hour).Format("2006-01-02")
-		endStr := now.Add(24 * time.Hour).Format("2006-01-02")
-		optionParts = append(optionParts, fmt.Sprintf("BETWEEN:%s+%s", startStr, endStr))
-	}
-	optionStr := strings.Join(optionParts, ",")
 
 	for _, cred := range creds {
 		apiKey := strings.TrimSpace(cred.Secret)
@@ -187,94 +346,169 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			continue
 		}
 
-		form := url.Values{
-			"ACTION": {"FETCH"},
-			"KEY":    {apiKey},
-			"OPTION": {optionStr},
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return report, fmt.Errorf("syncer: build QRZ fetch request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-		if err != nil {
-			return report, fmt.Errorf("syncer: fetch QRZ confirmations: %w", err)
-		}
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			reason := fmt.Sprintf("QRZ rejected credentials (HTTP %d)", status)
-			s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
-			return report, fmt.Errorf("syncer: %s", reason)
-		}
-		if status != http.StatusOK {
-			return report, fmt.Errorf("syncer: QRZ fetch returned HTTP %d", status)
-		}
-
-		vals, err := url.ParseQuery(strings.TrimSpace(string(body)))
-		if err != nil {
-			return report, fmt.Errorf("syncer: parse QRZ fetch response: %w", err)
-		}
-		result := strings.ToUpper(vals.Get("RESULT"))
-		reason := strings.TrimSpace(vals.Get("REASON"))
-		if isQRZAuthFailure(status, result, reason) {
-			if reason == "" {
-				reason = fmt.Sprintf("QRZ rejected credentials (RESULT=%s)", result)
+		baseOpts := make([]string, 0, 2)
+		if fullReconcile {
+			baseOpts = append(baseOpts, "TYPE:ADIF")
+			if earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero() {
+				startStr := earliestQSO.MinStart.UTC().Add(-24 * time.Hour).Format("2006-01-02")
+				endStr := now.Add(24 * time.Hour).Format("2006-01-02")
+				baseOpts = append(baseOpts, fmt.Sprintf("BETWEEN:%s+%s", startStr, endStr))
 			}
-			s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
-			return report, fmt.Errorf("syncer: QRZ fetch auth failed: %s", reason)
-		}
-		if result == "FAIL" {
-			if strings.Contains(strings.ToLower(reason), "no records") {
-				continue
+		} else {
+			baseOpts = append(baseOpts, "STATUS:CONFIRMED")
+			if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
+				modSince := cred.LastSyncAt.UTC().Add(-24 * time.Hour).Format("2006-01-02")
+				baseOpts = append(baseOpts, "MODSINCE:"+modSince)
 			}
-			return report, fmt.Errorf("syncer: QRZ fetch failed: %s", reason)
 		}
 
-		adifPayload := html.UnescapeString(vals.Get("ADIF"))
-		if strings.TrimSpace(adifPayload) == "" {
-			continue
-		}
+		var afterLogID int64
+		consecutive5xx := 0
+		credConfirmed := 0
+		credReconciled := 0
 
-		reader := adif.NewReader(strings.NewReader(adifPayload))
 		for {
 			if err := ctx.Err(); err != nil {
 				return report, err
 			}
-			rec, err := reader.Next()
-			if errors.Is(err, io.EOF) {
+
+			opts := make([]string, 0, len(baseOpts)+2)
+			opts = append(opts, baseOpts...)
+			opts = append(opts, fmt.Sprintf("MAX:%d", qrzFetchPageSize), fmt.Sprintf("AFTERLOGID:%d", afterLogID))
+
+			form := url.Values{
+				"ACTION": {"FETCH"},
+				"KEY":    {apiKey},
+				"OPTION": {strings.Join(opts, ",")},
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
+			if err != nil {
+				return report, fmt.Errorf("syncer: build QRZ fetch request: %w", err)
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+			if err != nil {
+				return report, fmt.Errorf("syncer: fetch QRZ confirmations: %w", err)
+			}
+			if status == http.StatusTooManyRequests {
+				reason := "QRZ fetch rate limited (HTTP 429)"
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+				return report, fmt.Errorf("syncer: %w: %s", ErrRateLimited, reason)
+			}
+			if status >= http.StatusInternalServerError {
+				consecutive5xx++
+				if consecutive5xx >= qrzMaxConsecutive5xx {
+					reason := fmt.Sprintf("QRZ fetch returned %d consecutive 5xx responses", consecutive5xx)
+					s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+					return report, errors.New("syncer: " + reason)
+				}
+				continue
+			}
+			consecutive5xx = 0
+
+			vals := parseQRZResponse(body)
+			result := strings.ToUpper(vals["RESULT"])
+			reason := strings.TrimSpace(vals["REASON"])
+			if isQRZAuthFailure(status, result, reason) {
+				if reason == "" {
+					reason = fmt.Sprintf("QRZ rejected credentials (HTTP %d, RESULT=%s)", status, result)
+				}
+				s.disableLocationCredential(ctx, cred.ID, locCredQRZ, reason)
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", nil)
+				return report, fmt.Errorf("syncer: QRZ fetch: %w: %s", ErrAccountDisabled, reason)
+			}
+			if status != http.StatusOK {
+				return report, fmt.Errorf("syncer: QRZ fetch returned HTTP %d", status)
+			}
+			if result == "FAIL" && strings.Contains(strings.ToLower(reason), "no records") {
 				break
 			}
-			if err != nil {
-				report.Errors++
-				s.logger.WarnContext(ctx, "failed to parse QRZ confirmation ADIF record",
-					"logbook_id", logbookID,
-					"error", err,
-				)
+			if result != "OK" {
+				msg := reason
+				if msg == "" {
+					msg = "RESULT=" + result
+				}
+				s.updateLocationCredSyncState(ctx, cred.ID, "QRZ fetch failed: "+msg, "", nil)
+				return report, fmt.Errorf("syncer: QRZ fetch failed: %s", msg)
+			}
+
+			adifPayload := vals["ADIF"]
+			if strings.TrimSpace(adifPayload) == "" {
 				break
 			}
 
-			isConfirmed := strings.EqualFold(strings.TrimSpace(rec.Fields["APP_QRZLOG_STATUS"]), "C")
-			confirmed, reconciled, matchErr := s.reconcileRemoteQSO(ctx, logbookID, rec, reconcileSpec{
-				sentStatusCol: "qrz_upload_status",
-				sentDateCol:   "qrz_upload_date",
-				rcvdStatusCol: "qrz_qsl_rcvd",
-				rcvdDateCol:   "qrz_qsl_rcvd_date",
-				isConfirmed:   isConfirmed,
-			}, now)
-			if matchErr != nil {
-				return report, matchErr
+			pageCount := 0
+			maxLogID := afterLogID
+			reader := adif.NewReader(strings.NewReader(adifPayload))
+			for {
+				if err := ctx.Err(); err != nil {
+					return report, err
+				}
+				rec, err := reader.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					report.Errors++
+					s.logger.WarnContext(ctx, "failed to parse QRZ confirmation ADIF record",
+						"logbook_id", logbookID,
+						"error", err,
+					)
+					break
+				}
+				pageCount++
+
+				logIDStr := strings.TrimSpace(rec.Fields["APP_QRZLOG_LOGID"])
+				if parsedID, convErr := strconv.ParseInt(logIDStr, 10, 64); convErr == nil && parsedID > maxLogID {
+					maxLogID = parsedID
+				}
+
+				isConfirmed := strings.EqualFold(strings.TrimSpace(rec.Fields["APP_QRZLOG_STATUS"]), "C")
+				confirmed, reconciled, matchErr := s.reconcileRemoteQSO(ctx, logbookID, rec, reconcileSpec{
+					sentStatusCol: "qrz_upload_status",
+					sentDateCol:   "qrz_upload_date",
+					rcvdStatusCol: "qrz_qsl_rcvd",
+					rcvdDateCol:   "qrz_qsl_rcvd_date",
+					extIDCol:      "qrz_log_id",
+					extIDVal:      logIDStr,
+					isConfirmed:   isConfirmed,
+				}, now)
+				if matchErr != nil {
+					return report, matchErr
+				}
+				if confirmed {
+					report.Confirmed++
+					credConfirmed++
+				}
+				if reconciled {
+					report.Reconciled++
+					credReconciled++
+				}
+				if !confirmed && !reconciled {
+					report.Skipped++
+				}
 			}
-			if confirmed {
-				report.Confirmed++
+
+			count := pageCount
+			if reportedCount, convErr := strconv.Atoi(strings.TrimSpace(vals["COUNT"])); convErr == nil && reportedCount >= 0 {
+				count = reportedCount
 			}
-			if reconciled {
-				report.Reconciled++
+			if count < qrzFetchPageSize || maxLogID <= afterLogID {
+				if maxLogID > afterLogID {
+					afterLogID = maxLogID
+				}
+				break
 			}
-			if !confirmed && !reconciled {
-				report.Skipped++
-			}
+			afterLogID = maxLogID
 		}
+
+		cursor := ""
+		if afterLogID > 0 {
+			cursor = strconv.FormatInt(afterLogID, 10)
+		}
+		credMsg := fmt.Sprintf("downloaded %d confirmed, %d reconciled", credConfirmed, credReconciled)
+		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, cursor, &now)
 	}
 
 	report.Message = fmt.Sprintf("QRZ download: %d confirmed, %d marked uploaded (%d unmatched)", report.Confirmed, report.Reconciled, report.Skipped)
@@ -288,21 +522,603 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 	return report, nil
 }
 
+// --- ClubLog v1 REST API ---
+
+type clubLogQSOInput struct {
+	Call        string   `json:"call"`
+	DXCall      string   `json:"dxcall"`
+	Datetime    string   `json:"datetime"`
+	DatetimeOff string   `json:"datetime_off,omitempty"`
+	Band        string   `json:"band"`
+	Freq        *float64 `json:"freq,omitempty"`
+	Mode        string   `json:"mode"`
+	Submode     string   `json:"submode,omitempty"`
+	RSTSent     string   `json:"rst_sent,omitempty"`
+	RSTRcvd     string   `json:"rst_rcvd,omitempty"`
+	Grid        string   `json:"grid,omitempty"`
+	Operator    string   `json:"operator,omitempty"`
+	PropMode    string   `json:"prop_mode,omitempty"`
+	SatName     string   `json:"sat_name,omitempty"`
+}
+
+func clubLogUserAgent(version, operatorCall string) string {
+	ver := strings.TrimLeft(strings.TrimSpace(version), "vV")
+	if ver == "" {
+		ver = "dev"
+	}
+	return fmt.Sprintf("SignalBook/%s (%s)", ver, strings.ToUpper(strings.TrimSpace(operatorCall)))
+}
+
+// clubLogCallPath escapes each slash-delimited segment of call so portable
+// callsigns like W1AW/P retain literal slashes in ClubLog v1 URL paths.
+func clubLogCallPath(call string) string {
+	parts := strings.Split(strings.ToUpper(strings.TrimSpace(call)), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
+func buildClubLogQSOInput(q model.QSO) clubLogQSOInput {
+	call := strings.ToUpper(strings.TrimSpace(q.StationCallsign))
+	in := clubLogQSOInput{
+		Call:     call,
+		DXCall:   strings.ToUpper(strings.TrimSpace(q.Call)),
+		Datetime: q.QSOStart.UTC().Format(time.RFC3339),
+		Band:     strings.ToLower(strings.TrimSpace(q.Band)),
+		Mode:     strings.ToUpper(strings.TrimSpace(q.Mode)),
+		Submode:  strings.ToUpper(strings.TrimSpace(q.Submode)),
+		RSTSent:  strings.TrimSpace(q.RSTSent),
+		RSTRcvd:  strings.TrimSpace(q.RSTRcvd),
+		Grid:     strings.TrimSpace(q.Grid),
+		PropMode: strings.ToUpper(strings.TrimSpace(q.PropMode)),
+		SatName:  strings.TrimSpace(q.SatName),
+	}
+	if q.QSOEnd != nil && !q.QSOEnd.IsZero() {
+		in.DatetimeOff = q.QSOEnd.UTC().Format(time.RFC3339)
+	}
+	if q.FreqHz > 0 {
+		if mhz, err := strconv.ParseFloat(radio.FormatHzToMHz(q.FreqHz), 64); err == nil {
+			in.Freq = &mhz
+		}
+	}
+	if op := strings.ToUpper(strings.TrimSpace(q.Operator)); op != "" && op != call {
+		in.Operator = op
+	}
+	return in
+}
+
+func parseJSONID(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return strconv.FormatInt(n, 10)
+	}
+	return strings.Trim(trimmed, "\" ")
+}
+
+func isClubLogAcceptedStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "created", "updated", "duplicate", "accepted", "ok":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) doClubLogRequest(
+	ctx context.Context,
+	method, endpoint, token, operatorCall, acctID, contentType string,
+	bodyBytes []byte,
+) (status int, respBody []byte, headers http.Header, rateLimited bool, err error) {
+	ua := clubLogUserAgent(s.version, operatorCall)
+	for attempt := range 2 {
+		var bodyReader io.Reader
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+		if reqErr != nil {
+			return 0, nil, nil, false, reqErr
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("User-Agent", ua)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+
+		status, respBody, headers, err = s.doHTTPRequest(ctx, req, maxResponseBytes)
+		if err != nil {
+			return status, respBody, headers, false, err
+		}
+		if status == 444 {
+			return status, respBody, headers, true, fmt.Errorf("%w: ClubLog blocked request (HTTP 444)", ErrRateLimited)
+		}
+		if status != http.StatusTooManyRequests {
+			return status, respBody, headers, false, nil
+		}
+
+		now := time.Now().UTC()
+		delay, ok := httpx.ParseRetryAfter(headers.Get("Retry-After"), now)
+		if attempt == 0 && ok && delay > 0 && delay <= clubLogMaxRetryAfterWait {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return status, respBody, headers, true, ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		if ok && delay > 0 {
+			s.setProviderAccountBlockedUntil(ctx, acctID, now.Add(delay))
+		}
+		reason := extractProblemJSONReason(respBody, "ClubLog rate limited (HTTP 429)")
+		return status, respBody, headers, true, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+	}
+	return status, respBody, headers, true, fmt.Errorf("%w: ClubLog rate limited (HTTP 429)", ErrRateLimited)
+}
+
+// uploadClubLogSingleQSO uploads a single QSO via POST /api/v1/qso and persists
+// clublog_upload_status, clublog_upload_date, and clublog_qso_id on success.
+func (s *Service) uploadClubLogSingleQSO(
+	ctx context.Context,
+	logbookID, token, operatorCall, acctID string,
+	q model.QSO,
+	now time.Time,
+) (uploaded bool, authFail bool, rateLimited bool, err error) {
+	payload, err := json.Marshal(buildClubLogQSOInput(q))
+	if err != nil {
+		return false, false, false, fmt.Errorf("syncer: encode ClubLog QSO payload: %w", err)
+	}
+
+	status, body, _, rateLimited, err := s.doClubLogRequest(
+		ctx,
+		http.MethodPost,
+		clubLogAPIBase+"/qso",
+		token,
+		operatorCall,
+		acctID,
+		"application/json",
+		payload,
+	)
+	if rateLimited {
+		return false, false, true, err
+	}
+	if err != nil {
+		return false, false, false, err
+	}
+	if status == http.StatusUnauthorized {
+		reason := extractProblemJSONReason(body, "ClubLog rejected token (HTTP 401)")
+		s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+		return false, true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status == http.StatusForbidden {
+		reason := extractProblemJSONReason(body, "ClubLog callsign not on account (HTTP 403)")
+		return false, false, false, fmt.Errorf("syncer: ClubLog forbidden: %s", reason)
+	}
+	if status != http.StatusCreated && status != http.StatusOK {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog returned HTTP %d", status))
+		return false, false, false, fmt.Errorf("syncer: ClubLog rejected QSO (HTTP %d): %s", status, reason)
+	}
+
+	var resp struct {
+		Status string          `json:"status"`
+		QSOID  json.RawMessage `json:"qsoid"`
+		Reason string          `json:"reason"`
+		Error  string          `json:"error"`
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if unmarshalErr := json.Unmarshal(body, &resp); unmarshalErr == nil {
+			if !isClubLogAcceptedStatus(resp.Status) {
+				reason := strings.TrimSpace(resp.Reason)
+				if reason == "" {
+					reason = strings.TrimSpace(resp.Error)
+				}
+				if reason == "" {
+					reason = "status=" + resp.Status
+				}
+				return false, false, false, fmt.Errorf("syncer: ClubLog rejected QSO: %s", reason)
+			}
+		}
+	}
+
+	updates := map[string]any{
+		"clublog_upload_status": radio.QSLSentYes,
+		"clublog_upload_date":   &now,
+		"updated_at":            now,
+	}
+	if qsoID := parseJSONID(resp.QSOID); qsoID != "" {
+		updates["clublog_qso_id"] = qsoID
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("id = ? AND logbook_id = ?", q.ID, logbookID).
+		Updates(updates).Error; err != nil {
+		return false, false, false, fmt.Errorf("syncer: mark ClubLog QSO uploaded: %w", err)
+	}
+	return true, false, false, nil
+}
+
+func (s *Service) markClubLogQSOUploaded(ctx context.Context, logbookID, qsoID, clubLogQSOID string, now time.Time) error {
+	updates := map[string]any{
+		"clublog_upload_status": radio.QSLSentYes,
+		"clublog_upload_date":   &now,
+		"updated_at":            now,
+	}
+	if strings.TrimSpace(clubLogQSOID) != "" {
+		updates["clublog_qso_id"] = strings.TrimSpace(clubLogQSOID)
+	}
+	return s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("id = ? AND logbook_id = ?", qsoID, logbookID).
+		Updates(updates).Error
+}
+
+func (s *Service) uploadClubLogBatch(
+	ctx context.Context,
+	logbookID, token, operatorCall, acctID string,
+	group []model.QSO,
+	now time.Time,
+) (uploaded int, errCount int, authFail bool, rateLimited bool, err error) {
+	items := make([]clubLogQSOInput, 0, len(group))
+	for _, q := range group {
+		items = append(items, buildClubLogQSOInput(q))
+	}
+	payload, err := json.Marshal(struct {
+		QSOs []clubLogQSOInput `json:"qsos"`
+	}{QSOs: items})
+	if err != nil {
+		return 0, len(group), false, false, fmt.Errorf("syncer: encode ClubLog batch payload: %w", err)
+	}
+
+	status, body, _, rateLimited, reqErr := s.doClubLogRequest(
+		ctx,
+		http.MethodPost,
+		clubLogAPIBase+"/qso/batch",
+		token,
+		operatorCall,
+		acctID,
+		"application/json",
+		payload,
+	)
+	if rateLimited {
+		return 0, len(group), false, true, reqErr
+	}
+	if reqErr != nil {
+		return 0, len(group), false, false, reqErr
+	}
+	if status == http.StatusUnauthorized {
+		reason := extractProblemJSONReason(body, "ClubLog rejected token (HTTP 401)")
+		s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+		return 0, len(group), true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status == http.StatusForbidden {
+		reason := extractProblemJSONReason(body, "ClubLog callsign not on account (HTTP 403)")
+		return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog batch forbidden: %s", reason)
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog batch returned HTTP %d", status))
+		return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog batch rejected (HTTP %d): %s", status, reason)
+	}
+
+	var batchResp struct {
+		Results []struct {
+			Status string          `json:"status"`
+			QSOID  json.RawMessage `json:"qsoid"`
+			Reason string          `json:"reason"`
+			Error  string          `json:"error"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &batchResp); err != nil {
+		return 0, len(group), false, false, fmt.Errorf("syncer: parse ClubLog batch response: %w", err)
+	}
+	if len(batchResp.Results) == 0 {
+		return 0, len(group), false, false, errors.New("syncer: ClubLog batch returned empty results")
+	}
+
+	for i, q := range group {
+		if i >= len(batchResp.Results) {
+			errCount++
+			continue
+		}
+		res := batchResp.Results[i]
+		if !isClubLogAcceptedStatus(res.Status) {
+			errCount++
+			s.logger.WarnContext(ctx, "ClubLog batch rejected QSO",
+				"logbook_id", logbookID,
+				"qso_id", q.ID,
+				"status", res.Status,
+				"reason", strings.TrimSpace(res.Reason),
+			)
+			continue
+		}
+		if err := s.markClubLogQSOUploaded(ctx, logbookID, q.ID, parseJSONID(res.QSOID), now); err != nil {
+			return uploaded, errCount, false, false, fmt.Errorf("syncer: mark ClubLog batch QSO uploaded: %w", err)
+		}
+		uploaded++
+	}
+	return uploaded, errCount, false, false, nil
+}
+
+type clubLogUploadRecord struct {
+	Index    *int            `json:"index"`
+	Status   string          `json:"status"`
+	QSOID    json.RawMessage `json:"qsoid"`
+	DXCall   string          `json:"dxcall"`
+	Call     string          `json:"call"`
+	Datetime string          `json:"datetime"`
+	Band     string          `json:"band"`
+	Mode     string          `json:"mode"`
+	Reason   string          `json:"reason"`
+}
+
+func (s *Service) uploadClubLogFile(
+	ctx context.Context,
+	logbookID, token, operatorCall, acctID, callsign string,
+	group []model.QSO,
+	now time.Time,
+) (uploaded int, errCount int, authFail bool, rateLimited bool, err error) {
+	var payload bytes.Buffer
+	mw := multipart.NewWriter(&payload)
+	part, partErr := mw.CreateFormFile("file", "signalbook.adi")
+	if partErr != nil {
+		return 0, len(group), false, false, fmt.Errorf("syncer: create ClubLog ADIF form part: %w", partErr)
+	}
+	if _, writeErr := io.WriteString(part, s.formatQSOsAsADIF(group, nil, nil)); writeErr != nil {
+		return 0, len(group), false, false, fmt.Errorf("syncer: write ClubLog ADIF form part: %w", writeErr)
+	}
+	if closeErr := mw.Close(); closeErr != nil {
+		return 0, len(group), false, false, fmt.Errorf("syncer: close ClubLog multipart payload: %w", closeErr)
+	}
+
+	callPath := clubLogCallPath(callsign)
+	queueEndpoint := fmt.Sprintf("%s/logs/%s/uploads", clubLogAPIBase, callPath)
+	status, body, _, rateLimited, reqErr := s.doClubLogRequest(
+		ctx,
+		http.MethodPost,
+		queueEndpoint,
+		token,
+		operatorCall,
+		acctID,
+		mw.FormDataContentType(),
+		payload.Bytes(),
+	)
+	if rateLimited {
+		return 0, len(group), false, true, reqErr
+	}
+	if reqErr != nil {
+		return 0, len(group), false, false, reqErr
+	}
+	if status == http.StatusUnauthorized {
+		reason := extractProblemJSONReason(body, "ClubLog rejected token (HTTP 401)")
+		s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+		return 0, len(group), true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status == http.StatusForbidden {
+		reason := extractProblemJSONReason(body, "ClubLog callsign not on account (HTTP 403)")
+		return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog file upload forbidden: %s", reason)
+	}
+	if status != http.StatusAccepted && status != http.StatusOK {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog file upload returned HTTP %d", status))
+		return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog file upload rejected (HTTP %d): %s", status, reason)
+	}
+
+	var queueResp struct {
+		UploadID json.RawMessage `json:"upload_id"`
+		Status   string          `json:"status"`
+	}
+	if err := json.Unmarshal(body, &queueResp); err != nil {
+		return 0, len(group), false, false, fmt.Errorf("syncer: parse ClubLog queue response: %w", err)
+	}
+	uploadID := parseJSONID(queueResp.UploadID)
+	if uploadID == "" {
+		return 0, len(group), false, false, errors.New("syncer: ClubLog upload queue response missing upload_id")
+	}
+
+	type uploadStatusPage struct {
+		Status     string                `json:"status"`
+		Records    []clubLogUploadRecord `json:"records"`
+		Results    []clubLogUploadRecord `json:"results"`
+		Items      []clubLogUploadRecord `json:"items"`
+		NextCursor json.RawMessage       `json:"next_cursor"`
+		Error      string                `json:"error"`
+	}
+
+	pollBase := fmt.Sprintf("%s/logs/%s/uploads/%s", clubLogAPIBase, callPath, url.PathEscape(uploadID))
+	deadline := time.Now().Add(clubLogPollTimeout)
+	var firstPage uploadStatusPage
+
+	for {
+		if time.Now().After(deadline) {
+			return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog upload %s timed out waiting for completion", uploadID)
+		}
+		timer := time.NewTimer(clubLogPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, len(group), false, false, ctx.Err()
+		case <-timer.C:
+		}
+
+		pollStatus, pollBody, _, rl, pollErr := s.doClubLogRequest(
+			ctx,
+			http.MethodGet,
+			pollBase+"?limit=500",
+			token,
+			operatorCall,
+			acctID,
+			"",
+			nil,
+		)
+		if rl {
+			return 0, len(group), false, true, pollErr
+		}
+		if pollErr != nil {
+			return 0, len(group), false, false, pollErr
+		}
+		if pollStatus == http.StatusUnauthorized {
+			reason := extractProblemJSONReason(pollBody, "ClubLog rejected token (HTTP 401)")
+			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+			return 0, len(group), true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if pollStatus != http.StatusOK {
+			reason := extractProblemJSONReason(pollBody, fmt.Sprintf("ClubLog upload poll returned HTTP %d", pollStatus))
+			return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog upload poll failed (HTTP %d): %s", pollStatus, reason)
+		}
+
+		var page uploadStatusPage
+		if err := json.Unmarshal(pollBody, &page); err != nil {
+			return 0, len(group), false, false, fmt.Errorf("syncer: parse ClubLog upload status: %w", err)
+		}
+		st := strings.ToLower(strings.TrimSpace(page.Status))
+		if st == "finished" {
+			firstPage = page
+			break
+		}
+		if st == "failed" || st == "error" {
+			reason := strings.TrimSpace(page.Error)
+			if reason == "" {
+				reason = "upload status=" + page.Status
+			}
+			return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog upload %s failed: %s", uploadID, reason)
+		}
+	}
+
+	collectRecords := func(p uploadStatusPage) []clubLogUploadRecord {
+		if len(p.Records) > 0 {
+			return p.Records
+		}
+		if len(p.Results) > 0 {
+			return p.Results
+		}
+		return p.Items
+	}
+
+	allRecords := append([]clubLogUploadRecord(nil), collectRecords(firstPage)...)
+	cursor := parseJSONID(firstPage.NextCursor)
+	for cursor != "" {
+		if err := ctx.Err(); err != nil {
+			return 0, len(group), false, false, err
+		}
+		pageURL := fmt.Sprintf("%s?limit=500&cursor=%s", pollBase, url.QueryEscape(cursor))
+		pStatus, pBody, _, rl, pErr := s.doClubLogRequest(
+			ctx,
+			http.MethodGet,
+			pageURL,
+			token,
+			operatorCall,
+			acctID,
+			"",
+			nil,
+		)
+		if rl {
+			return 0, len(group), false, true, pErr
+		}
+		if pErr != nil {
+			return 0, len(group), false, false, pErr
+		}
+		if pStatus == http.StatusUnauthorized {
+			reason := extractProblemJSONReason(pBody, "ClubLog rejected token (HTTP 401)")
+			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+			return 0, len(group), true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if pStatus != http.StatusOK {
+			reason := extractProblemJSONReason(pBody, fmt.Sprintf("ClubLog upload page returned HTTP %d", pStatus))
+			return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog upload pagination failed (HTTP %d): %s", pStatus, reason)
+		}
+		var page uploadStatusPage
+		if err := json.Unmarshal(pBody, &page); err != nil {
+			return 0, len(group), false, false, fmt.Errorf("syncer: parse ClubLog upload page: %w", err)
+		}
+		allRecords = append(allRecords, collectRecords(page)...)
+		nextCursor := parseJSONID(page.NextCursor)
+		if nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
+	}
+
+	matchedIdx := make([]bool, len(group))
+	for i, rec := range allRecords {
+		if !isClubLogAcceptedStatus(rec.Status) {
+			errCount++
+			continue
+		}
+		idx := matchClubLogUploadRecord(group, matchedIdx, i, rec)
+		if idx < 0 {
+			continue
+		}
+		matchedIdx[idx] = true
+		if err := s.markClubLogQSOUploaded(ctx, logbookID, group[idx].ID, parseJSONID(rec.QSOID), now); err != nil {
+			return uploaded, errCount, false, false, fmt.Errorf("syncer: mark ClubLog file QSO uploaded: %w", err)
+		}
+		uploaded++
+	}
+	return uploaded, errCount, false, false, nil
+}
+
+func matchClubLogUploadRecord(group []model.QSO, matched []bool, pos int, rec clubLogUploadRecord) int {
+	recCall := radio.ParseCallsign(rec.DXCall).Normalized
+	if recCall == "" {
+		recCall = radio.ParseCallsign(rec.Call).Normalized
+	}
+
+	if rec.Index != nil && *rec.Index >= 0 && *rec.Index < len(group) && !matched[*rec.Index] {
+		return *rec.Index
+	}
+	if pos >= 0 && pos < len(group) && !matched[pos] {
+		if recCall == "" || radio.ParseCallsign(group[pos].Call).Normalized == recCall {
+			return pos
+		}
+	}
+	if recCall == "" {
+		return -1
+	}
+
+	recBand := normalizeClubLogBand(rec.Band)
+	recTime, hasTime := parseClubLogTimestamp(rec.Datetime)
+	for idx, q := range group {
+		if matched[idx] {
+			continue
+		}
+		if radio.ParseCallsign(q.Call).Normalized != recCall {
+			continue
+		}
+		if recBand != "" && radio.NormalizeBand(q.Band) != recBand {
+			continue
+		}
+		if hasTime {
+			diff := q.QSOStart.UTC().Sub(recTime)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > dedupeWindow {
+				continue
+			}
+		}
+		return idx
+	}
+	return -1
+}
+
 func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderClubLog, Direction: "upload"}
-
-	apiKey := buildkeys.Resolve(s.clubLogAPIKey, buildkeys.ClubLogAPIKey)
-	if apiKey == "" {
-		return report, ErrMissingClubLogAPIKey
-	}
 
 	link, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderClubLog)
 	if err != nil {
 		return report, err
 	}
-	email := strings.TrimSpace(acct.Username)
-	password := acct.Secret
-	if email == "" || password == "" {
+	operatorCall := strings.ToUpper(strings.TrimSpace(acct.Username))
+	token := strings.TrimSpace(acct.Secret)
+	if token == "" || operatorCall == "" || strings.Contains(operatorCall, "@") {
 		return report, ErrNoCredentials
 	}
 
@@ -339,177 +1155,68 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 		}
 
 		group := byCall[callsign]
-		if len(group) == 1 {
-			q := group[0]
-			form := url.Values{
-				"email":    {email},
-				"password": {password},
-				"callsign": {callsign},
-				"api":      {apiKey},
-				"adif":     {formatQSOAsADIF(q)},
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, clubLogEndpoint, strings.NewReader(form.Encode()))
-			if err != nil {
+		switch {
+		case len(group) == 1:
+			uploaded, authFail, rateLimited, upErr := s.uploadClubLogSingleQSO(ctx, logbookID, token, operatorCall, acct.ID, group[0], now)
+			if authFail || rateLimited {
 				report.Errors++
-				continue
+				report.Message = upErr.Error()
+				s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
+				return report, upErr
 			}
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-			if err != nil {
+			if upErr != nil {
 				report.Errors++
-				s.logger.WarnContext(ctx, "ClubLog upload request failed",
+				s.logger.WarnContext(ctx, "ClubLog single QSO upload failed",
 					"logbook_id", logbookID,
-					"qso_id", q.ID,
-					"error", err,
+					"qso_id", group[0].ID,
+					"error", upErr,
 				)
 				continue
 			}
-			if status == http.StatusUnauthorized || status == http.StatusForbidden {
-				reason := extractJSONErrorReason(body, fmt.Sprintf("ClubLog rejected credentials (HTTP %d)", status))
-				s.disableProviderAccount(ctx, acct.ID, ProviderClubLog, reason)
-				report.Errors++
-				report.Message = reason
-				s.updateLinkSyncState(ctx, link.ID, reason, now)
-				return report, fmt.Errorf("syncer: %s", reason)
-			}
-			if status == http.StatusTooManyRequests || status == 444 {
-				reason := fmt.Sprintf("ClubLog rate limit or block (HTTP %d); stopping upload", status)
-				report.Errors++
-				report.Message = reason
-				s.updateLinkSyncState(ctx, link.ID, reason, now)
-				return report, fmt.Errorf("syncer: %s", reason)
-			}
-			if status != http.StatusOK {
-				report.Errors++
-				s.logger.WarnContext(ctx, "ClubLog rejected QSO upload",
-					"logbook_id", logbookID,
-					"qso_id", q.ID,
-					"status", status,
-					"response", strings.TrimSpace(string(body)),
-				)
-				continue
+			if uploaded {
+				report.Uploaded++
 			}
 
-			if err := s.db.WithContext(ctx).
-				Model(&model.QSO{}).
-				Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-				Updates(map[string]any{
-					"clublog_upload_status": radio.QSLSentYes,
-					"clublog_upload_date":   &now,
-					"updated_at":            now,
-				}).Error; err != nil {
-				return report, fmt.Errorf("syncer: mark ClubLog QSO uploaded: %w", err)
+		case len(group) <= clubLogBatchMax:
+			uploaded, errCount, authFail, rateLimited, upErr := s.uploadClubLogBatch(ctx, logbookID, token, operatorCall, acct.ID, group, now)
+			report.Uploaded += uploaded
+			report.Errors += errCount
+			if authFail || rateLimited {
+				report.Message = upErr.Error()
+				s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
+				return report, upErr
 			}
-			report.Uploaded++
-			continue
-		}
-
-		// Use ClubLog's bulk multipart putlogs.php endpoint (clear=0) for batches to avoid
-		// triggering IP bans from per-QSO realtime.php loops.
-		for start := 0; start < len(group); start += clubLogBulkBatchSize {
-			if err := ctx.Err(); err != nil {
-				return report, err
-			}
-			end := start + clubLogBulkBatchSize
-			if end > len(group) {
-				end = len(group)
-			}
-			batch := group[start:end]
-
-			var payload bytes.Buffer
-			mw := multipart.NewWriter(&payload)
-			for k, v := range map[string]string{
-				"email":    email,
-				"password": password,
-				"callsign": callsign,
-				"api":      apiKey,
-				"clear":    "0",
-			} {
-				if err := mw.WriteField(k, v); err != nil {
-					report.Errors += len(batch)
-					break
-				}
-			}
-			part, partErr := mw.CreateFormFile("file", "signalbook.adi")
-			if partErr != nil {
-				report.Errors += len(batch)
-				continue
-			}
-			if _, writeErr := io.WriteString(part, s.formatQSOsAsADIF(batch, nil)); writeErr != nil {
-				report.Errors += len(batch)
-				continue
-			}
-			if closeErr := mw.Close(); closeErr != nil {
-				report.Errors += len(batch)
-				continue
-			}
-
-			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, clubLogBulkEndpoint, &payload)
-			if reqErr != nil {
-				report.Errors += len(batch)
-				continue
-			}
-			req.Header.Set("Content-Type", mw.FormDataContentType())
-
-			status, body, _, httpErr := s.doHTTPRequest(ctx, req, maxResponseBytes)
-			if httpErr != nil {
-				report.Errors += len(batch)
-				s.logger.WarnContext(ctx, "ClubLog bulk upload request failed",
+			if upErr != nil {
+				s.logger.WarnContext(ctx, "ClubLog batch upload failed",
 					"logbook_id", logbookID,
 					"callsign", callsign,
-					"batch_size", len(batch),
-					"error", httpErr,
+					"batch_size", len(group),
+					"error", upErr,
 				)
-				continue
-			}
-			if status == http.StatusUnauthorized || status == http.StatusForbidden {
-				reason := extractJSONErrorReason(body, fmt.Sprintf("ClubLog rejected credentials (HTTP %d)", status))
-				s.disableProviderAccount(ctx, acct.ID, ProviderClubLog, reason)
-				report.Errors += len(batch)
-				report.Message = reason
-				s.updateLinkSyncState(ctx, link.ID, reason, now)
-				return report, fmt.Errorf("syncer: %s", reason)
-			}
-			if status == http.StatusTooManyRequests || status == 444 {
-				reason := fmt.Sprintf("ClubLog rate limit or block (HTTP %d); stopping bulk upload", status)
-				report.Errors += len(batch)
-				report.Message = reason
-				s.updateLinkSyncState(ctx, link.ID, reason, now)
-				return report, fmt.Errorf("syncer: %s", reason)
-			}
-			if status != http.StatusOK {
-				report.Errors += len(batch)
-				s.logger.WarnContext(ctx, "ClubLog rejected bulk ADIF upload",
-					"logbook_id", logbookID,
-					"callsign", callsign,
-					"batch_size", len(batch),
-					"status", status,
-					"response", strings.TrimSpace(string(body)),
-				)
-				continue
 			}
 
-			ids := make([]string, 0, len(batch))
-			for _, q := range batch {
-				ids = append(ids, q.ID)
+		default:
+			uploaded, errCount, authFail, rateLimited, upErr := s.uploadClubLogFile(ctx, logbookID, token, operatorCall, acct.ID, callsign, group, now)
+			report.Uploaded += uploaded
+			report.Errors += errCount
+			if authFail || rateLimited {
+				report.Message = upErr.Error()
+				s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
+				return report, upErr
 			}
-			if err := s.db.WithContext(ctx).
-				Model(&model.QSO{}).
-				Where("id IN ? AND logbook_id = ?", ids, logbookID).
-				Updates(map[string]any{
-					"clublog_upload_status": radio.QSLSentYes,
-					"clublog_upload_date":   &now,
-					"updated_at":            now,
-				}).Error; err != nil {
-				return report, fmt.Errorf("syncer: mark ClubLog batch uploaded: %w", err)
+			if upErr != nil {
+				s.logger.WarnContext(ctx, "ClubLog file upload failed",
+					"logbook_id", logbookID,
+					"callsign", callsign,
+					"count", len(group),
+					"error", upErr,
+				)
 			}
-			report.Uploaded += len(batch)
 		}
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to ClubLog (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
-	s.updateLinkSyncState(ctx, link.ID, report.Message, now)
+	s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, report.Errors == 0, &now)
 	s.logger.InfoContext(ctx, "completed ClubLog upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
@@ -517,6 +1224,479 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 		"errors", report.Errors,
 	)
 	return report, nil
+}
+
+func (s *Service) downloadClubLog(ctx context.Context, logbookID string, fullReconcile bool) (SyncReport, error) {
+	report := SyncReport{Provider: ProviderClubLog, Direction: "download"}
+
+	link, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderClubLog)
+	if err != nil {
+		return report, err
+	}
+	operatorCall := strings.ToUpper(strings.TrimSpace(acct.Username))
+	token := strings.TrimSpace(acct.Secret)
+	if token == "" || operatorCall == "" || strings.Contains(operatorCall, "@") {
+		return report, ErrNoCredentials
+	}
+
+	var callsigns []string
+	if err := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Distinct("station_callsign").
+		Where("logbook_id = ? AND station_callsign <> ''", logbookID).
+		Pluck("station_callsign", &callsigns).Error; err != nil {
+		return report, fmt.Errorf("syncer: query logbook station callsigns for ClubLog: %w", err)
+	}
+	if len(callsigns) == 0 {
+		var lb model.Logbook
+		if err := s.db.WithContext(ctx).Select("callsign").Where("id = ?", logbookID).First(&lb).Error; err == nil && strings.TrimSpace(lb.Callsign) != "" {
+			callsigns = []string{strings.ToUpper(strings.TrimSpace(lb.Callsign))}
+		} else {
+			callsigns = []string{operatorCall}
+		}
+	}
+
+	since := ""
+	if !fullReconcile && link.LastDownloadAt != nil && !link.LastDownloadAt.IsZero() {
+		since = link.LastDownloadAt.UTC().Format(time.RFC3339)
+	}
+
+	now := time.Now().UTC()
+	for _, rawCall := range callsigns {
+		callsign := strings.ToUpper(strings.TrimSpace(rawCall))
+		if callsign == "" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+
+		if err := s.downloadClubLogMatches(ctx, logbookID, token, operatorCall, acct.ID, callsign, since, now, &report); err != nil {
+			s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+			return report, err
+		}
+		if err := s.downloadClubLogLoTWState(ctx, logbookID, token, operatorCall, acct.ID, callsign, since, now, &report); err != nil {
+			s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+			return report, err
+		}
+	}
+
+	report.Message = fmt.Sprintf("ClubLog download: %d confirmed, %d marked uploaded (%d unmatched)", report.Confirmed, report.Reconciled, report.Skipped)
+	s.updateLinkSyncState(ctx, link.ID, "download", report.Message, true, &now)
+	s.logger.InfoContext(ctx, "completed ClubLog confirmation download",
+		"logbook_id", logbookID,
+		"confirmed", report.Confirmed,
+		"reconciled", report.Reconciled,
+		"skipped", report.Skipped,
+		"errors", report.Errors,
+	)
+	return report, nil
+}
+
+func (s *Service) downloadClubLogMatches(
+	ctx context.Context,
+	logbookID, token, operatorCall, acctID, callsign, since string,
+	now time.Time,
+	report *SyncReport,
+) error {
+	baseURL := fmt.Sprintf("%s/logs/%s/matches", clubLogAPIBase, clubLogCallPath(callsign))
+	cursor := ""
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		params := url.Values{"limit": {"500"}}
+		if since != "" {
+			params.Set("since", since)
+		}
+		if cursor != "" {
+			params.Set("cursor", cursor)
+		}
+
+		status, body, _, rateLimited, err := s.doClubLogRequest(
+			ctx,
+			http.MethodGet,
+			baseURL+"?"+params.Encode(),
+			token,
+			operatorCall,
+			acctID,
+			"",
+			nil,
+		)
+		if rateLimited {
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("syncer: fetch ClubLog matches: %w", err)
+		}
+		if status == http.StatusUnauthorized {
+			reason := extractProblemJSONReason(body, "ClubLog rejected token (HTTP 401)")
+			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+			return fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if status == http.StatusForbidden || status == http.StatusNotFound {
+			s.logger.WarnContext(ctx, "skipping ClubLog matches for callsign",
+				"logbook_id", logbookID,
+				"callsign", callsign,
+				"status", status,
+			)
+			return nil
+		}
+		if status != http.StatusOK {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog matches returned HTTP %d", status))
+			return fmt.Errorf("syncer: ClubLog matches failed (HTTP %d): %s", status, reason)
+		}
+
+		type matchItem struct {
+			QSOID     json.RawMessage `json:"qsoid"`
+			DXCall    string          `json:"dxcall"`
+			Call      string          `json:"call"`
+			Datetime  string          `json:"datetime"`
+			Band      string          `json:"band"`
+			Mode      string          `json:"mode"`
+			Submode   string          `json:"submode"`
+			MatchedAt string          `json:"matched_at"`
+		}
+		var page struct {
+			Matches    []matchItem     `json:"matches"`
+			Items      []matchItem     `json:"items"`
+			Data       []matchItem     `json:"data"`
+			NextCursor json.RawMessage `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return fmt.Errorf("syncer: parse ClubLog matches response: %w", err)
+		}
+
+		items := page.Matches
+		if len(items) == 0 {
+			items = page.Items
+		}
+		if len(items) == 0 {
+			items = page.Data
+		}
+
+		for _, item := range items {
+			dxCall := strings.TrimSpace(item.DXCall)
+			if dxCall == "" {
+				dxCall = strings.TrimSpace(item.Call)
+			}
+			qsoTime, ok := parseClubLogTimestamp(item.Datetime)
+			if dxCall == "" || !ok {
+				report.Skipped++
+				continue
+			}
+
+			qsoDate, timeOn := adif.FormatDateTime(qsoTime)
+			fields := map[string]string{
+				"CALL":             dxCall,
+				"STATION_CALLSIGN": callsign,
+				"BAND":             normalizeClubLogBand(item.Band),
+				"MODE":             strings.ToUpper(strings.TrimSpace(item.Mode)),
+				"SUBMODE":          strings.ToUpper(strings.TrimSpace(item.Submode)),
+				"QSO_DATE":         qsoDate,
+				"TIME_ON":          timeOn,
+			}
+			if matchedAt, hasMatchDate := parseClubLogTimestamp(item.MatchedAt); hasMatchDate {
+				fields["QSLRDATE"] = matchedAt.UTC().Format("20060102")
+			}
+
+			confirmed, reconciled, matchErr := s.reconcileRemoteQSO(ctx, logbookID, adif.Record{Fields: fields}, reconcileSpec{
+				sentStatusCol: "clublog_upload_status",
+				sentDateCol:   "clublog_upload_date",
+				rcvdStatusCol: "clublog_qsl_rcvd",
+				rcvdDateCol:   "clublog_qsl_rcvd_date",
+				extIDCol:      "clublog_qso_id",
+				extIDVal:      parseJSONID(item.QSOID),
+				isConfirmed:   true,
+			}, now)
+			if matchErr != nil {
+				return matchErr
+			}
+			if confirmed {
+				report.Confirmed++
+			}
+			if reconciled {
+				report.Reconciled++
+			}
+			if !confirmed && !reconciled {
+				report.Skipped++
+			}
+		}
+
+		nextCursor := parseJSONID(page.NextCursor)
+		if nextCursor == "" || nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
+	}
+	return nil
+}
+
+func (s *Service) downloadClubLogLoTWState(
+	ctx context.Context,
+	logbookID, token, operatorCall, acctID, callsign, since string,
+	now time.Time,
+	report *SyncReport,
+) error {
+	baseURL := fmt.Sprintf("%s/logs/%s/lotw-state", clubLogAPIBase, clubLogCallPath(callsign))
+	cursor := ""
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		params := url.Values{"limit": {"500"}}
+		if since != "" {
+			params.Set("since", since)
+		}
+		if cursor != "" {
+			params.Set("cursor", cursor)
+		}
+
+		status, body, _, rateLimited, err := s.doClubLogRequest(
+			ctx,
+			http.MethodGet,
+			baseURL+"?"+params.Encode(),
+			token,
+			operatorCall,
+			acctID,
+			"",
+			nil,
+		)
+		if rateLimited {
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("syncer: fetch ClubLog LoTW state: %w", err)
+		}
+		if status == http.StatusUnauthorized {
+			reason := extractProblemJSONReason(body, "ClubLog rejected token (HTTP 401)")
+			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
+			return fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if status == http.StatusForbidden || status == http.StatusNotFound {
+			return nil
+		}
+		if status != http.StatusOK {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog lotw-state returned HTTP %d", status))
+			return fmt.Errorf("syncer: ClubLog lotw-state failed (HTTP %d): %s", status, reason)
+		}
+
+		type lotwItem struct {
+			QSOID     json.RawMessage `json:"qsoid"`
+			State     string          `json:"state"`
+			LoTWState string          `json:"lotw_state"`
+			DXCall    string          `json:"dxcall"`
+			Call      string          `json:"call"`
+			Datetime  string          `json:"datetime"`
+			Band      string          `json:"band"`
+			Mode      string          `json:"mode"`
+			Submode   string          `json:"submode"`
+		}
+		var page struct {
+			Items      []lotwItem      `json:"items"`
+			QSOs       []lotwItem      `json:"qsos"`
+			Data       []lotwItem      `json:"data"`
+			NextCursor json.RawMessage `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return fmt.Errorf("syncer: parse ClubLog lotw-state response: %w", err)
+		}
+
+		items := page.Items
+		if len(items) == 0 {
+			items = page.QSOs
+		}
+		if len(items) == 0 {
+			items = page.Data
+		}
+
+		for _, item := range items {
+			st := strings.ToUpper(strings.TrimSpace(item.State))
+			if st == "" {
+				st = strings.ToUpper(strings.TrimSpace(item.LoTWState))
+			}
+			// ClubLog LoTW state: S = uploaded, C = matched, G = verified match.
+			if st != "C" && st != "G" {
+				continue
+			}
+
+			qsoID := parseJSONID(item.QSOID)
+			if qsoID != "" {
+				res := s.db.WithContext(ctx).
+					Model(&model.QSO{}).
+					Where("logbook_id = ? AND clublog_qso_id = ? AND lotw_qsl_rcvd <> ?", logbookID, qsoID, radio.QSLRcvdYes).
+					Updates(map[string]any{
+						"lotw_qsl_rcvd":      radio.QSLRcvdYes,
+						"lotw_qsl_rcvd_date": &now,
+						"updated_at":         now,
+					})
+				if res.Error != nil {
+					return fmt.Errorf("syncer: update LoTW state from ClubLog qsoid: %w", res.Error)
+				}
+				if res.RowsAffected > 0 {
+					report.Confirmed += int(res.RowsAffected)
+					continue
+				}
+			}
+
+			dxCall := strings.TrimSpace(item.DXCall)
+			if dxCall == "" {
+				dxCall = strings.TrimSpace(item.Call)
+			}
+			qsoTime, ok := parseClubLogTimestamp(item.Datetime)
+			if dxCall == "" || !ok {
+				continue
+			}
+			qsoDate, timeOn := adif.FormatDateTime(qsoTime)
+			fields := map[string]string{
+				"CALL":             dxCall,
+				"STATION_CALLSIGN": callsign,
+				"BAND":             normalizeClubLogBand(item.Band),
+				"MODE":             strings.ToUpper(strings.TrimSpace(item.Mode)),
+				"SUBMODE":          strings.ToUpper(strings.TrimSpace(item.Submode)),
+				"QSO_DATE":         qsoDate,
+				"TIME_ON":          timeOn,
+			}
+			confirmed, _, matchErr := s.reconcileRemoteQSO(ctx, logbookID, adif.Record{Fields: fields}, reconcileSpec{
+				rcvdStatusCol: "lotw_qsl_rcvd",
+				rcvdDateCol:   "lotw_qsl_rcvd_date",
+				extIDCol:      "clublog_qso_id",
+				extIDVal:      qsoID,
+				isConfirmed:   true,
+			}, now)
+			if matchErr != nil {
+				return matchErr
+			}
+			if confirmed {
+				report.Confirmed++
+			}
+		}
+
+		nextCursor := parseJSONID(page.NextCursor)
+		if nextCursor == "" || nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
+	}
+	return nil
+}
+
+func parseClubLogTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func normalizeClubLogBand(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if b := radio.NormalizeBand(s); b != "" {
+		return b
+	}
+	switch s {
+	case "70", "23", "13":
+		return radio.NormalizeBand(s + "cm")
+	default:
+		if _, err := strconv.Atoi(s); err == nil {
+			return radio.NormalizeBand(s + "m")
+		}
+	}
+	return ""
+}
+
+// --- eQSL.cc ---
+
+type eqslUploadResult struct {
+	added     int
+	total     int
+	hasResult bool
+	errors    []string
+	warnings  []string
+	cautions  []string
+}
+
+func stripHTMLToLines(raw string) []string {
+	cleaned := strings.ReplaceAll(raw, "<br>", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "<BR>", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "<br/>", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "<br />", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "</p>", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "</div>", "\n")
+	cleaned = reHTMLTag.ReplaceAllString(cleaned, " ")
+	cleaned = html.UnescapeString(cleaned)
+
+	rawLines := strings.Split(cleaned, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, l := range rawLines {
+		trimmed := strings.TrimSpace(strings.Join(strings.Fields(l), " "))
+		if trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	return lines
+}
+
+func parseEQSLUploadResponse(body string) eqslUploadResult {
+	var res eqslUploadResult
+	for _, line := range stripHTMLToLines(body) {
+		lower := strings.ToLower(line)
+		switch {
+		case strings.HasPrefix(lower, "error:") || strings.Contains(lower, " error:"):
+			res.errors = append(res.errors, line)
+		case strings.HasPrefix(lower, "caution:") || strings.Contains(lower, " caution:"):
+			res.cautions = append(res.cautions, line)
+		case strings.HasPrefix(lower, "warning:") || strings.Contains(lower, " warning:"):
+			res.warnings = append(res.warnings, line)
+		}
+		if m := reEQSLResult.FindStringSubmatch(line); len(m) == 3 {
+			if added, err := strconv.Atoi(m[1]); err == nil {
+				if total, err2 := strconv.Atoi(m[2]); err2 == nil {
+					res.added = added
+					res.total = total
+					res.hasResult = true
+				}
+			}
+		}
+	}
+	return res
+}
+
+func isEQSLRateLimited(body string) (string, bool) {
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "processor overload") {
+		return "eQSL processor overload; throttling requested", true
+	}
+	if strings.Contains(lower, "throttling invoked") {
+		return "eQSL throttling invoked", true
+	}
+	return "", false
+}
+
+func eqslExplicitError(body string) (string, bool) {
+	for _, line := range stripHTMLToLines(body) {
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "error:") || strings.Contains(lower, " error:") {
+			return line, true
+		}
+	}
+	return "", false
 }
 
 func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport, error) {
@@ -568,31 +1748,49 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		byLoc[q.StationLocationID] = append(byLoc[q.StationLocationID], q)
 	}
 
+	headerFields := map[string]string{
+		"EQSL_USER": username,
+		"EQSL_PSWD": password,
+	}
+
 	now := time.Now().UTC()
+	var notes []string
+
 	for _, locID := range locOrder {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 
 		group := byLoc[locID]
-		extra := map[string]string{
-			"EQSL_USER": username,
-			"EQSL_PSWD": password,
-		}
+		var recordFields map[string]string
 		if nick := qthByLoc[locID]; nick != "" {
-			extra["APP_EQSL_QTH_NICKNAME"] = nick
+			recordFields = map[string]string{"APP_EQSL_QTH_NICKNAME": nick}
 		}
 
-		adifPayload := s.formatQSOsAsADIF(group, extra)
-		form := url.Values{
-			"ADIFData": {adifPayload},
+		adifPayload := s.formatQSOsAsADIF(group, headerFields, recordFields)
+
+		var payload bytes.Buffer
+		mw := multipart.NewWriter(&payload)
+		part, partErr := mw.CreateFormFile("Filename", "signalbook.adi")
+		if partErr != nil {
+			report.Errors += len(group)
+			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, eqslImportEndpoint, strings.NewReader(form.Encode()))
+		if _, writeErr := io.WriteString(part, adifPayload); writeErr != nil {
+			report.Errors += len(group)
+			continue
+		}
+		if closeErr := mw.Close(); closeErr != nil {
+			report.Errors += len(group)
+			continue
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, eqslImportEndpoint, &payload)
 		if err != nil {
 			report.Errors += len(group)
 			continue
 		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Content-Type", mw.FormDataContentType())
 
 		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
 		if err != nil {
@@ -610,15 +1808,42 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 			s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, authReason)
 			report.Errors += len(group)
 			report.Message = authReason
-			s.updateLinkSyncState(ctx, link.ID, authReason, now)
-			return report, fmt.Errorf("syncer: %s", authReason)
+			s.updateLinkSyncState(ctx, link.ID, "upload", authReason, false, nil)
+			return report, fmt.Errorf("%w: %s", ErrAccountDisabled, authReason)
 		}
-		if status != http.StatusOK || strings.Contains(strings.ToLower(bodyStr), "error:") {
+		if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL {
 			report.Errors += len(group)
+			report.Message = rlReason
+			s.updateLinkSyncState(ctx, link.ID, "upload", rlReason, false, nil)
+			return report, fmt.Errorf("%w: %s", ErrRateLimited, rlReason)
+		}
+
+		parsed := parseEQSLUploadResponse(bodyStr)
+		if len(parsed.warnings) > 0 {
+			notes = append(notes, parsed.warnings...)
+		}
+		rejected := status != http.StatusOK ||
+			len(parsed.errors) > 0 ||
+			len(parsed.cautions) > 0 ||
+			!parsed.hasResult ||
+			parsed.added < parsed.total
+		if rejected {
+			report.Errors += len(group)
+			notes = append(notes, parsed.errors...)
+			notes = append(notes, parsed.cautions...)
+			if len(parsed.errors) == 0 && len(parsed.cautions) == 0 {
+				if parsed.hasResult {
+					notes = append(notes, fmt.Sprintf("eQSL added %d of %d records", parsed.added, parsed.total))
+				} else {
+					notes = append(notes, fmt.Sprintf("eQSL rejected upload (HTTP %d)", status))
+				}
+			}
 			s.logger.WarnContext(ctx, "eQSL rejected ADIF upload",
 				"logbook_id", logbookID,
 				"station_location_id", locID,
 				"status", status,
+				"added", parsed.added,
+				"total", parsed.total,
 			)
 			continue
 		}
@@ -641,12 +1866,18 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to eQSL (%d errors)", report.Uploaded, report.Errors)
-	s.updateLinkSyncState(ctx, link.ID, report.Message, now)
+	if len(notes) > 0 {
+		report.Message += ": " + strings.Join(notes, "; ")
+	}
+	s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, report.Errors == 0, &now)
 	s.logger.InfoContext(ctx, "completed eQSL upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
 		"errors", report.Errors,
 	)
+	if report.Errors > 0 && report.Uploaded == 0 {
+		return report, fmt.Errorf("%w: %s", ErrEQSLRejected, report.Message)
+	}
 	return report, nil
 }
 
@@ -663,100 +1894,163 @@ func (s *Service) downloadEQSL(ctx context.Context, logbookID string) (SyncRepor
 		return report, ErrNoCredentials
 	}
 
-	params := url.Values{
-		"UserName":      {username},
-		"Password":      {password},
-		"ConfirmedOnly": {"1"},
-	}
-	if link.LastSyncAt != nil && !link.LastSyncAt.IsZero() {
-		params.Set("RcvdSince", link.LastSyncAt.UTC().Format("200601021504"))
-	}
-
-	reqURL := eqslInboxEndpoint + "?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	qthCreds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredEQSLQTH)
 	if err != nil {
-		return report, fmt.Errorf("syncer: build eQSL inbox request: %w", err)
+		return report, err
+	}
+	seenNick := make(map[string]struct{}, len(qthCreds))
+	nicknames := make([]string, 0, len(qthCreds))
+	for _, c := range qthCreds {
+		nick := strings.TrimSpace(c.Username)
+		if nick == "" {
+			nick = strings.TrimSpace(c.Secret)
+		}
+		if nick == "" {
+			continue
+		}
+		if _, dup := seenNick[nick]; dup {
+			continue
+		}
+		seenNick[nick] = struct{}{}
+		nicknames = append(nicknames, nick)
+	}
+	if len(nicknames) == 0 {
+		nicknames = []string{""}
 	}
 
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	if err != nil {
-		return report, fmt.Errorf("syncer: download eQSL inbox: %w", err)
-	}
-	if authReason, isAuth := eqslAuthError(status, string(body)); isAuth {
-		s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, authReason)
-		s.updateLinkSyncState(ctx, link.ID, authReason, time.Now().UTC())
-		return report, fmt.Errorf("syncer: %s", authReason)
-	}
-	if status != http.StatusOK {
-		return report, fmt.Errorf("syncer: eQSL inbox returned HTTP %d", status)
-	}
-
-	adifBytes := body
-	upperBody := strings.ToUpper(string(body))
-	if !strings.Contains(upperBody, "<EOH>") && !strings.Contains(upperBody, "<EOR>") {
-		match := reEQSLADILink.FindSubmatch(body)
-		if len(match) < 2 {
-			now := time.Now().UTC()
-			report.Message = "no eQSL confirmations available"
-			s.updateLinkSyncState(ctx, link.ID, report.Message, now)
-			return report, nil
-		}
-
-		adiURL, err := resolveURL(eqslBaseURL, html.UnescapeString(string(match[1])))
-		if err != nil {
-			return report, fmt.Errorf("syncer: resolve eQSL ADIF URL: %w", err)
-		}
-		adiReq, err := http.NewRequestWithContext(ctx, http.MethodGet, adiURL, nil)
-		if err != nil {
-			return report, fmt.Errorf("syncer: build eQSL ADIF request: %w", err)
-		}
-		adiStatus, adiBody, _, err := s.doHTTPRequest(ctx, adiReq, maxResponseBytes)
-		if err != nil {
-			return report, fmt.Errorf("syncer: download eQSL ADIF file: %w", err)
-		}
-		if adiStatus != http.StatusOK {
-			return report, fmt.Errorf("syncer: eQSL ADIF file returned HTTP %d", adiStatus)
-		}
-		adifBytes = adiBody
+	rcvdSince := ""
+	if link.LastDownloadAt != nil && !link.LastDownloadAt.IsZero() {
+		rcvdSince = link.LastDownloadAt.UTC().Format("200601021504")
 	}
 
 	now := time.Now().UTC()
-	reader := adif.NewReader(bytes.NewReader(adifBytes))
-	for {
+	for _, nick := range nicknames {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		rec, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			break
+
+		params := url.Values{
+			"UserName":      {username},
+			"Password":      {password},
+			"ConfirmedOnly": {"1"},
 		}
+		if rcvdSince != "" {
+			params.Set("RcvdSince", rcvdSince)
+		}
+		if nick != "" {
+			params.Set("QTHNickname", nick)
+		}
+
+		reqURL := eqslInboxEndpoint + "?" + params.Encode()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err != nil {
-			report.Errors++
-			s.logger.WarnContext(ctx, "failed to parse eQSL confirmation ADIF record",
-				"logbook_id", logbookID,
-				"error", err,
-			)
-			break
+			return report, fmt.Errorf("syncer: build eQSL inbox request: %w", err)
 		}
 
-		if status := strings.TrimSpace(rec.Fields["EQSL_QSL_RCVD"]); status != "" && !radio.IsQSLConfirmed(status) {
-			report.Skipped++
-			continue
+		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+		if err != nil {
+			return report, fmt.Errorf("syncer: download eQSL inbox: %w", err)
 		}
 
-		matched, matchErr := s.matchAndConfirmQSO(ctx, logbookID, rec, "eqsl_qsl_rcvd", "eqsl_qsl_rcvd_date", now)
-		if matchErr != nil {
-			return report, matchErr
+		bodyStr := string(body)
+		if authReason, isAuth := eqslAuthError(status, bodyStr); isAuth {
+			s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, authReason)
+			s.updateLinkSyncState(ctx, link.ID, "download", authReason, false, nil)
+			return report, fmt.Errorf("%w: %s", ErrAccountDisabled, authReason)
 		}
-		if matched {
-			report.Confirmed++
-		} else {
-			report.Skipped++
+		if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL {
+			s.updateLinkSyncState(ctx, link.ID, "download", rlReason, false, nil)
+			return report, fmt.Errorf("%w: %s", ErrRateLimited, rlReason)
+		}
+		if status != http.StatusOK {
+			msg := fmt.Sprintf("eQSL inbox returned HTTP %d", status)
+			s.updateLinkSyncState(ctx, link.ID, "download", msg, false, nil)
+			return report, fmt.Errorf("syncer: %s", msg)
+		}
+		if errLine, hasErr := eqslExplicitError(bodyStr); hasErr {
+			s.updateLinkSyncState(ctx, link.ID, "download", errLine, false, nil)
+			return report, fmt.Errorf("%w: %s", ErrEQSLRejected, errLine)
+		}
+
+		adifBytes := body
+		upperBody := strings.ToUpper(bodyStr)
+		lowerBody := strings.ToLower(bodyStr)
+		if !strings.Contains(upperBody, "<EOH>") && !strings.Contains(upperBody, "<EOR>") {
+			if strings.Contains(lowerBody, "you have no log entries") {
+				continue
+			}
+			if !strings.Contains(lowerBody, "your adif log file has been built") {
+				msg := "unrecognized eQSL inbox response (missing ADIF confirmation marker)"
+				s.updateLinkSyncState(ctx, link.ID, "download", msg, false, nil)
+				return report, fmt.Errorf("%w: %s", ErrEQSLRejected, msg)
+			}
+			match := reEQSLADILink.FindSubmatch(body)
+			if len(match) < 2 {
+				msg := "eQSL inbox response missing ADIF download link"
+				s.updateLinkSyncState(ctx, link.ID, "download", msg, false, nil)
+				return report, fmt.Errorf("%w: %s", ErrEQSLRejected, msg)
+			}
+
+			adiURL, err := resolveURL(eqslBaseURL, html.UnescapeString(string(match[1])))
+			if err != nil {
+				return report, fmt.Errorf("syncer: resolve eQSL ADIF URL: %w", err)
+			}
+			adiReq, err := http.NewRequestWithContext(ctx, http.MethodGet, adiURL, nil)
+			if err != nil {
+				return report, fmt.Errorf("syncer: build eQSL ADIF request: %w", err)
+			}
+			adiStatus, adiBody, _, err := s.doHTTPRequest(ctx, adiReq, maxResponseBytes)
+			if err != nil {
+				return report, fmt.Errorf("syncer: download eQSL ADIF file: %w", err)
+			}
+			if adiStatus != http.StatusOK {
+				return report, fmt.Errorf("syncer: eQSL ADIF file returned HTTP %d", adiStatus)
+			}
+			adifBytes = adiBody
+		}
+
+		reader := adif.NewReader(bytes.NewReader(adifBytes))
+		for {
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
+			rec, err := reader.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				report.Errors++
+				s.logger.WarnContext(ctx, "failed to parse eQSL confirmation ADIF record",
+					"logbook_id", logbookID,
+					"error", err,
+				)
+				break
+			}
+
+			if qslStatus := strings.TrimSpace(rec.Fields["EQSL_QSL_RCVD"]); qslStatus != "" && !radio.IsQSLConfirmed(qslStatus) {
+				report.Skipped++
+				continue
+			}
+
+			confirmed, _, matchErr := s.reconcileRemoteQSO(ctx, logbookID, rec, reconcileSpec{
+				rcvdStatusCol:     "eqsl_qsl_rcvd",
+				rcvdDateCol:       "eqsl_qsl_rcvd_date",
+				isConfirmed:       true,
+				storeEQSLMetadata: true,
+			}, now)
+			if matchErr != nil {
+				return report, matchErr
+			}
+			if confirmed {
+				report.Confirmed++
+			} else {
+				report.Skipped++
+			}
 		}
 	}
 
 	report.Message = fmt.Sprintf("confirmed %d QSOs from eQSL (%d unmatched)", report.Confirmed, report.Skipped)
-	s.updateLinkSyncState(ctx, link.ID, report.Message, now)
+	s.updateLinkSyncState(ctx, link.ID, "download", report.Message, true, &now)
 	s.logger.InfoContext(ctx, "completed eQSL confirmation download",
 		"logbook_id", logbookID,
 		"confirmed", report.Confirmed,
@@ -768,7 +2062,8 @@ func (s *Service) downloadEQSL(ctx context.Context, logbookID string) (SyncRepor
 
 // FetchEQSLCardImage retrieves the eQSL card image for qsoID via GeteQSL.cfm,
 // stores it in the configured blobstore under NamespaceUploads, and persists a
-// model.QSLImage record with source = "eqsl".
+// model.QSLImage record with source = "eqsl". If an eQSL image already exists
+// for the QSO, it is returned without calling eQSL.
 func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID string) (model.QSLImage, error) {
 	logbookID = strings.TrimSpace(logbookID)
 	qsoID = strings.TrimSpace(qsoID)
@@ -780,6 +2075,15 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 	}
 	if s.blobs == nil {
 		return model.QSLImage{}, errors.New("syncer: blobstore is required")
+	}
+
+	var existing model.QSLImage
+	if err := s.db.WithContext(ctx).
+		Where("qso_id = ? AND logbook_id = ? AND source = ?", qsoID, logbookID, "eqsl").
+		First(&existing).Error; err == nil {
+		return existing, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.QSLImage{}, fmt.Errorf("syncer: check existing eQSL image: %w", err)
 	}
 
 	var q model.QSO
@@ -802,13 +2106,18 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 		return model.QSLImage{}, ErrNoCredentials
 	}
 
+	qsoMode := strings.ToUpper(strings.TrimSpace(q.Submode))
+	if qsoMode == "" {
+		qsoMode = strings.ToUpper(strings.TrimSpace(q.Mode))
+	}
+
 	ts := q.QSOStart.UTC()
 	params := url.Values{
 		"Username":     {username},
 		"Password":     {password},
 		"CallsignFrom": {strings.ToUpper(strings.TrimSpace(q.Call))},
 		"QSOBand":      {strings.ToUpper(strings.TrimSpace(q.Band))},
-		"QSOMode":      {strings.ToUpper(strings.TrimSpace(q.Mode))},
+		"QSOMode":      {qsoMode},
 		"QSOYear":      {ts.Format("2006")},
 		"QSOMonth":     {ts.Format("01")},
 		"QSODay":       {ts.Format("02")},
@@ -825,8 +2134,18 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 	if err != nil {
 		return model.QSLImage{}, fmt.Errorf("syncer: call GeteQSL: %w", err)
 	}
+	bodyStr := string(body)
+	if authReason, isAuth := eqslAuthError(status, bodyStr); isAuth {
+		return model.QSLImage{}, fmt.Errorf("%w: %s", ErrAccountDisabled, authReason)
+	}
+	if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL {
+		return model.QSLImage{}, fmt.Errorf("%w: %s", ErrRateLimited, rlReason)
+	}
 	if status != http.StatusOK {
 		return model.QSLImage{}, fmt.Errorf("syncer: GeteQSL returned HTTP %d", status)
+	}
+	if errLine, hasErr := eqslExplicitError(bodyStr); hasErr {
+		return model.QSLImage{}, fmt.Errorf("%w: %s", ErrEQSLRejected, errLine)
 	}
 
 	imgMatch := reEQSLImgSrc.FindSubmatch(body)
@@ -843,7 +2162,7 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 	if err != nil {
 		return model.QSLImage{}, fmt.Errorf("syncer: build eQSL image request: %w", err)
 	}
-	imgStatus, imgBytes, contentType, err := s.doHTTPRequest(ctx, imgReq, maxImageBytes)
+	imgStatus, imgBytes, imgHeaders, err := s.doHTTPRequest(ctx, imgReq, maxImageBytes)
 	if err != nil {
 		return model.QSLImage{}, fmt.Errorf("syncer: download eQSL card image: %w", err)
 	}
@@ -854,6 +2173,7 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 		return model.QSLImage{}, errors.New("syncer: downloaded eQSL card image is empty")
 	}
 
+	contentType := imgHeaders.Get("Content-Type")
 	if contentType == "" || strings.HasPrefix(contentType, "text/") {
 		contentType = http.DetectContentType(imgBytes)
 	}

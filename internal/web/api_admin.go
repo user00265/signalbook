@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/auth"
+	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/settings"
@@ -675,11 +676,7 @@ func (s *server) handleAdminVersionCheck(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
-		if currentVersion != "" {
-			req.Header.Set("User-Agent", "SignalBook/"+currentVersion)
-		} else {
-			req.Header.Set("User-Agent", "SignalBook")
-		}
+		req.Header.Set("User-Agent", httpx.FormatUserAgent(currentVersion))
 
 		resp, err := s.deps.HTTPClient.Do(req)
 		if err != nil {

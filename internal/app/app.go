@@ -194,23 +194,41 @@ func New(ctx context.Context, opts Options) (*App, error) {
 
 	a.HTTPClient = httpx.NewClient(httpx.Options{
 		Timeout:   2 * time.Minute,
-		UserAgent: "signalbook/" + Version,
+		UserAgent: httpx.FormatUserAgent(Version),
 		HostLimits: map[string]httpx.HostLimit{
-			"clublog.org":      {RequestsPerSecond: 0.5, Burst: 2},
-			"cdn.clublog.org":  {RequestsPerSecond: 0.5, Burst: 2},
-			"logbook.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
-			"xmldata.qrz.com":  {RequestsPerSecond: 2, Burst: 5},
-			"api.qrz.ru":       {RequestsPerSecond: 1, Burst: 3},
-			"www.eqsl.cc":      {RequestsPerSecond: 1, Burst: 3},
-			"robot.hrdlog.net": {RequestsPerSecond: 1, Burst: 3},
-			"www.hamqth.com":   {RequestsPerSecond: 1, Burst: 3},
-			"lotw.arrl.org":    {RequestsPerSecond: 1, Burst: 3},
-			"callook.info":     {RequestsPerSecond: 2, Burst: 5},
-			"dxqso.org":        {RequestsPerSecond: 1, Burst: 3},
+			"clublog.org":                 {RequestsPerSecond: 0.5, Burst: 2},
+			"cdn.clublog.org":             {RequestsPerSecond: 0.5, Burst: 2},
+			"logbook.qrz.com":             {RequestsPerSecond: 2, Burst: 5},
+			"xmldata.qrz.com":             {RequestsPerSecond: 2, Burst: 5},
+			"api.qrz.ru":                  {RequestsPerSecond: 1.0 / 3.0, Burst: 1, MaxConcurrency: 1},
+			"www.eqsl.cc":                 {RequestsPerSecond: 1, Burst: 3},
+			"robot.hrdlog.net":            {RequestsPerSecond: 1, Burst: 3},
+			"www.hamqth.com":              {RequestsPerSecond: 1, Burst: 3},
+			"lotw.arrl.org":               {RequestsPerSecond: 1, Burst: 3},
+			"callook.info":                {RequestsPerSecond: 2, Burst: 5},
+			"api.dxqso.net":               {RequestsPerSecond: 1, Burst: 3},
 			"api.potacat.com":             {RequestsPerSecond: 1, Burst: 3},
 			"dcl.darc.de":                 {RequestsPerSecond: 1, Burst: 3},
 			"qo100dx.club":                {RequestsPerSecond: 1, Burst: 3},
 			"nominatim.openstreetmap.org": {RequestsPerSecond: 1, Burst: 1},
+			"www.hamqsl.com":              {RequestsPerSecond: 0.5, Burst: 1},
+			"hams.at":                     {RequestsPerSecond: 1, Burst: 2},
+			"www.amsat.org":               {RequestsPerSecond: 1, Burst: 2},
+			"status.amsat.org":            {RequestsPerSecond: 1, Burst: 2},
+			"celestrak.org":               {RequestsPerSecond: 1, Burst: 2},
+			"storage.sota.org.uk":         {RequestsPerSecond: 1, Burst: 2},
+			"wwff.co":                     {RequestsPerSecond: 1, Burst: 2},
+			"pota.app":                    {RequestsPerSecond: 1, Burst: 2},
+			"www.iota-world.org":          {RequestsPerSecond: 1, Burst: 2},
+			"www.df2et.de":                {RequestsPerSecond: 1, Burst: 2},
+			"www.rdaward.org":             {RequestsPerSecond: 1, Burst: 2},
+			"www.supercheckpartial.com":   {RequestsPerSecond: 1, Burst: 2},
+			"ham2k.com":                   {RequestsPerSecond: 1, Burst: 2},
+			"www.contestcalendar.com":     {RequestsPerSecond: 1, Burst: 2},
+			"www.ng3k.com":                {RequestsPerSecond: 1, Burst: 2},
+		},
+		PathLimits: map[string]httpx.HostLimit{
+			"www.eqsl.cc/qslcard/geteqsl.cfm": {RequestsPerSecond: 1.0 / 12.0, Burst: 1, MaxConcurrency: 1},
 		},
 	}, logger)
 
@@ -315,10 +333,14 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	lotwSvc := lotw.NewService(gormDB, a.HTTPClient, refDataSvc, qsoSvc, Version, logger)
 	a.LoTW = lotwSvc
 
-	callbookSvc := callbook.NewService(gormDB, a.Redis, a.HTTPClient, settingsSvc, logger)
+	callbookSvc := callbook.NewService(gormDB, a.Redis, a.HTTPClient, settingsSvc, Version, logger)
 	a.Callbook = callbookSvc
 
-	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, cfg.ClubLogAPIKey, Version, logger)
+	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, syncer.Config{
+		ClubLogAPIKey:    cfg.ClubLogAPIKey,
+		DxQSOVendorToken: cfg.DxQSOVendorToken,
+		Version:          Version,
+	}, logger)
 	a.Syncer = syncerSvc
 
 	analysisSvc := analysis.NewService(gormDB)

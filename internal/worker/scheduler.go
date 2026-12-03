@@ -19,6 +19,7 @@ type ScheduledTask struct {
 	Interval      time.Duration
 	CheckInterval time.Duration
 	LeaseTTL      time.Duration
+	MaxAttempts   int
 	Payload       []byte
 	RunOnStartup  bool
 	StartupDelay  time.Duration
@@ -128,7 +129,9 @@ func (r *Runtime) tryEnqueueScheduledTask(ctx context.Context, task ScheduledTas
 		return
 	}
 
-	jobID, err := r.queue.Enqueue(ctx, task.TaskType, task.Payload, queue.EnqueueOptions{})
+	jobID, err := r.queue.Enqueue(ctx, task.TaskType, task.Payload, queue.EnqueueOptions{
+		MaxAttempts: task.MaxAttempts,
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return

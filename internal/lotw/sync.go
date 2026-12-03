@@ -234,6 +234,9 @@ func (s *Service) signAndUploadGroup(
 		uploadRes, uploadErr := s.client.Upload(ctx, bytes.NewReader(tq8Buf.Bytes()), filename)
 		if uploadErr != nil {
 			tx.Rollback()
+			if certID != "" {
+				s.recordCertUploadError(ctx, certID, formatLoTWUploadError(uploadErr))
+			}
 			return UploadReport{
 				Duplicates: signRep.Duplicates,
 				Errors:     signRep.Failed + signRep.OutOfRange,
@@ -328,7 +331,7 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 		if reason == "" {
 			reason = "account disabled after authentication failure"
 		}
-		return DownloadReport{}, fmt.Errorf("lotw: %s (update credentials in Settings)", reason)
+		return DownloadReport{}, fmt.Errorf("%w: %s (update credentials in Settings)", ErrAccountDisabled, reason)
 	}
 	if strings.TrimSpace(acct.Username) == "" || acct.Secret == "" {
 		return DownloadReport{}, fmt.Errorf("%w: missing LoTW login credentials", ErrNoProviderAccount)
@@ -354,6 +357,7 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 		OwnCall:   strings.ToUpper(strings.TrimSpace(lb.Callsign)),
 		QSLDetail: true,
 		MyDetail:  true,
+		WithOwn:   true,
 	}
 	if fullReconcile {
 		if earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero() {
@@ -361,6 +365,8 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 		}
 	} else {
 		switch {
+		case link.LastDownloadAt != nil && !link.LastDownloadAt.IsZero():
+			query.QSLSince = link.LastDownloadAt.UTC()
 		case link.LastSyncAt != nil && !link.LastSyncAt.IsZero():
 			query.QSLSince = link.LastSyncAt.UTC()
 		case earliestQSO.MinStart != nil && !earliestQSO.MinStart.IsZero():
@@ -393,6 +399,7 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 				"logbook_id", logbookID,
 			)
 		}
+		s.recordLinkDownloadError(ctx, link.ID, formatLoTWDownloadError(err))
 		return DownloadReport{}, fmt.Errorf("lotw: download confirmations: %w", err)
 	}
 	defer func() {
@@ -415,6 +422,7 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 			break
 		}
 		if err != nil {
+			s.recordLinkDownloadError(ctx, link.ID, fmt.Sprintf("LoTW ADIF parse error: %v", err))
 			return report, fmt.Errorf("lotw: parse confirmation ADIF: %w", err)
 		}
 
@@ -434,12 +442,27 @@ func (s *Service) DownloadConfirmations(ctx context.Context, logbookID string, f
 		}
 	}
 
+	if !reader.HasMarker("APP_LOTW_EOF") {
+		const truncMsg = "LoTW confirmation stream truncated (missing APP_LoTW_EOF)"
+		s.recordLinkDownloadError(ctx, link.ID, truncMsg)
+		return report, errors.New("lotw: confirmation stream truncated: missing APP_LoTW_EOF")
+	}
+
+	header := reader.Header()
+	watermark := now
+	if t, ok := parseLoTWHeaderTime(header["APP_LOTW_LASTQSL"]); ok {
+		watermark = t
+	} else if t, ok := parseLoTWHeaderTime(header["APP_LOTW_LASTQSORX"]); ok {
+		watermark = t
+	}
+
 	syncMsg := fmt.Sprintf("downloaded %d LoTW records (%d confirmed, %d marked sent, %d unmatched)", report.Total, report.Confirmed, report.Reconciled, report.Unmatched)
 	if err := s.db.WithContext(ctx).
 		Model(&model.LogbookProviderLink{}).
 		Where("id = ?", link.ID).
 		Updates(map[string]any{
-			"last_sync_at":     &now,
+			"last_download_at": &watermark,
+			"last_sync_at":     &watermark,
 			"last_sync_result": syncMsg,
 			"updated_at":       now,
 		}).Error; err != nil {
@@ -487,8 +510,17 @@ func (s *Service) applyConfirmation(
 		return false, false, nil
 	}
 
-	mainMode := radio.MainMode(rec.Fields["MODE"], rec.Fields["SUBMODE"])
-	if mainMode == "" {
+	mode := strings.TrimSpace(rec.Fields["MODE"])
+	if mode == "" {
+		mode = strings.TrimSpace(rec.Fields["APP_LOTW_MODE"])
+	}
+	submode := strings.TrimSpace(rec.Fields["SUBMODE"])
+	mainMode := radio.MainMode(mode, submode)
+	modeGroup := strings.ToUpper(strings.TrimSpace(rec.Fields["APP_LOTW_MODEGROUP"]))
+	if modeGroup == "" {
+		modeGroup = radio.LoTWModeGroup(mode, submode)
+	}
+	if mainMode == "" && modeGroup == "" {
 		return false, false, nil
 	}
 
@@ -501,28 +533,56 @@ func (s *Service) applyConfirmation(
 	windowStart := qsoTime.Add(-dedupeWindow)
 	windowEnd := qsoTime.Add(dedupeWindow)
 
-	q := s.db.WithContext(ctx).
-		Where(map[string]any{"call": call}).
-		Where(
-			"logbook_id = ? AND band = ? AND main_mode = ? AND qso_start >= ? AND qso_start <= ?",
-			logbookID, band, mainMode, windowStart, windowEnd,
-		)
-	if stationCall != "" {
-		q = q.Where("station_callsign = ?", stationCall)
-	}
-	if strings.EqualFold(strings.TrimSpace(rec.Fields["PROP_MODE"]), "SAT") {
-		q = q.Where("prop_mode = ?", "SAT")
-		if satName := strings.ToUpper(strings.TrimSpace(rec.Fields["SAT_NAME"])); satName != "" {
-			q = q.Where("sat_name = ?", satName)
+	baseQuery := func() *gorm.DB {
+		q := s.db.WithContext(ctx).
+			Where(map[string]any{"call": call}).
+			Where(
+				"logbook_id = ? AND band = ? AND qso_start >= ? AND qso_start <= ?",
+				logbookID, band, windowStart, windowEnd,
+			)
+		if stationCall != "" {
+			q = q.Where("station_callsign = ?", stationCall)
 		}
+		if strings.EqualFold(strings.TrimSpace(rec.Fields["PROP_MODE"]), "SAT") {
+			q = q.Where("prop_mode = ?", "SAT")
+			if satName := strings.ToUpper(strings.TrimSpace(rec.Fields["SAT_NAME"])); satName != "" {
+				q = q.Where("sat_name = ?", satName)
+			}
+		}
+		return q
 	}
 
-	var existing model.QSO
-	if err := q.Order("qso_start ASC, id ASC").First(&existing).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, false, nil
+	var (
+		existing model.QSO
+		matched  bool
+	)
+	if mainMode != "" {
+		err = baseQuery().Where("main_mode = ?", mainMode).Order("qso_start ASC, id ASC").First(&existing).Error
+		if err == nil {
+			matched = true
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, false, fmt.Errorf("lotw: match confirmation QSO: %w", err)
 		}
-		return false, false, fmt.Errorf("lotw: match confirmation QSO: %w", err)
+	}
+	if !matched && modeGroup != "" {
+		var candidates []model.QSO
+		if err = baseQuery().Order("qso_start ASC, id ASC").Find(&candidates).Error; err != nil {
+			return false, false, fmt.Errorf("lotw: match confirmation QSO by mode group: %w", err)
+		}
+		for _, cand := range candidates {
+			candGroup := radio.LoTWModeGroup(cand.Mode, cand.Submode)
+			if candGroup == "" {
+				candGroup = radio.LoTWModeGroup(cand.MainMode, "")
+			}
+			if candGroup == modeGroup {
+				existing = cand
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched {
+		return false, false, nil
 	}
 
 	updates := map[string]any{}
@@ -686,4 +746,80 @@ func parseADIFDate(dateStr string) time.Time {
 		return t.UTC()
 	}
 	return time.Time{}
+}
+
+func parseLoTWHeaderTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05",
+		time.RFC3339,
+		"2006-01-02",
+		"20060102 150405",
+		"20060102150405",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func formatLoTWUploadError(err error) string {
+	var rej *service.RejectedError
+	if errors.As(err, &rej) && strings.TrimSpace(rej.Message) != "" {
+		return strings.TrimSpace(rej.Message)
+	}
+	if errors.Is(err, service.ErrRateLimited) {
+		return "LoTW rate limit reached; retry scheduled"
+	}
+	return err.Error()
+}
+
+func formatLoTWDownloadError(err error) string {
+	if errors.Is(err, service.ErrBadLogin) {
+		return "LoTW username or password rejected"
+	}
+	if errors.Is(err, service.ErrRateLimited) {
+		return "LoTW rate limit reached; retry scheduled"
+	}
+	return err.Error()
+}
+
+func (s *Service) recordCertUploadError(ctx context.Context, certID, status string) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	if err := s.db.WithContext(persistCtx).
+		Model(&model.LoTWCert{}).
+		Where("id = ?", certID).
+		Updates(map[string]any{
+			"last_upload_status": status,
+			"updated_at":         now,
+		}).Error; err != nil {
+		s.logger.WarnContext(persistCtx, "failed to record LoTW cert upload error",
+			"cert_id", certID,
+			"error", err,
+		)
+	}
+}
+
+func (s *Service) recordLinkDownloadError(ctx context.Context, linkID, result string) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	if err := s.db.WithContext(persistCtx).
+		Model(&model.LogbookProviderLink{}).
+		Where("id = ?", linkID).
+		Updates(map[string]any{
+			"last_sync_result": result,
+			"updated_at":       now,
+		}).Error; err != nil {
+		s.logger.WarnContext(persistCtx, "failed to record LoTW download error",
+			"link_id", linkID,
+			"error", err,
+		)
+	}
 }

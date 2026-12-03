@@ -1,7 +1,6 @@
 package syncer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,7 +27,7 @@ type RealtimeReport struct {
 }
 
 // PushRealtimeQSO pushes a single newly logged QSO to every realtime-capable provider
-// enabled on the QSO's station location (QRZ, ClubLog, HRDlog, WebADIF/QO-100, DxQSO).
+// enabled on the QSO's station location (QRZ, ClubLog, HRDlog, WebADIF/QO-100, DxQSO, POTACAT, HamQTH).
 // Bulk imports (ADIF, SimpleFLE, CLI) must not invoke this; they rely on batch uploaders.
 // On an explicit authentication rejection, realtime_enabled is automatically turned off
 // on that station-location credential to prevent repeated failed requests.
@@ -85,6 +84,10 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 			pushed, authFail, pushErr = s.pushRealtimeWebADIF(ctx, q, cred)
 		case locCredDxQSO:
 			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, q, cred)
+		case locCredPOTACAT:
+			pushed, authFail, pushErr = s.pushRealtimePOTACAT(ctx, q, cred)
+		case locCredHamQTH:
+			pushed, authFail, pushErr = s.pushRealtimeHamQTH(ctx, logbookID, q, cred)
 		default:
 			continue
 		}
@@ -136,45 +139,8 @@ func (s *Service) pushRealtimeQRZ(
 	if apiKey == "" || q.QRZUploadStatus == radio.QSLSentYes {
 		return false, false, nil
 	}
-	form := url.Values{
-		"ACTION": {"INSERT"},
-		"KEY":    {apiKey},
-		"OPTION": {"REPLACE"},
-		"ADIF":   {formatQSOAsADIF(q)},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, qrzLogbookEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return false, false, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	if err != nil {
-		return false, false, err
-	}
-	vals, _ := url.ParseQuery(strings.TrimSpace(string(body)))
-	result := strings.ToUpper(vals.Get("RESULT"))
-	reason := strings.TrimSpace(vals.Get("REASON"))
-	if isQRZAuthFailure(status, result, reason) {
-		if reason == "" {
-			reason = fmt.Sprintf("HTTP %d, RESULT=%s", status, result)
-		}
-		return false, true, fmt.Errorf("QRZ rejected credentials: %s", reason)
-	}
-	if status != http.StatusOK || (result != "OK" && result != "PARTIAL" && result != "REPLACE") {
-		return false, false, fmt.Errorf("qrz rejected realtime QSO (status=%d result=%s reason=%s)", status, result, reason)
-	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.QSO{}).
-		Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-		Updates(map[string]any{
-			"qrz_upload_status": radio.QSLSentYes,
-			"qrz_upload_date":   &now,
-			"updated_at":        now,
-		}).Error; err != nil {
-		return false, false, err
-	}
-	return true, false, nil
+	uploaded, authFail, _, err := s.insertQRZQSO(ctx, logbookID, apiKey, q, now)
+	return uploaded, authFail, err
 }
 
 func (s *Service) pushRealtimeClubLog(
@@ -186,57 +152,20 @@ func (s *Service) pushRealtimeClubLog(
 	if q.ClubLogUploadStatus == radio.QSLSentYes {
 		return false, false, nil
 	}
-	apiKey := buildkeys.Resolve(s.clubLogAPIKey, buildkeys.ClubLogAPIKey)
-	if apiKey == "" {
-		return false, false, ErrMissingClubLogAPIKey
-	}
 	_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderClubLog)
 	if err != nil {
 		return false, false, err
 	}
-	email := strings.TrimSpace(acct.Username)
-	password := acct.Secret
-	callsign := strings.ToUpper(strings.TrimSpace(q.StationCallsign))
-	if email == "" || password == "" || callsign == "" {
+	token := strings.TrimSpace(acct.Secret)
+	operatorCall := strings.ToUpper(strings.TrimSpace(acct.Username))
+	if token == "" || operatorCall == "" || strings.Contains(operatorCall, "@") {
 		return false, false, ErrNoCredentials
 	}
-
-	form := url.Values{
-		"email":    {email},
-		"password": {password},
-		"callsign": {callsign},
-		"api":      {apiKey},
-		"adif":     {formatQSOAsADIF(q)},
+	uploaded, authFail, rateLimited, err := s.uploadClubLogSingleQSO(ctx, logbookID, token, operatorCall, acct.ID, q, now)
+	if rateLimited && err == nil {
+		err = ErrRateLimited
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, clubLogEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return false, false, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	if err != nil {
-		return false, false, err
-	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		reason := extractJSONErrorReason(body, fmt.Sprintf("ClubLog rejected credentials (HTTP %d)", status))
-		s.disableProviderAccount(ctx, acct.ID, ProviderClubLog, reason)
-		return false, true, fmt.Errorf("clublog rejected credentials: %s", reason)
-	}
-	if status != http.StatusOK {
-		return false, false, fmt.Errorf("clublog rejected realtime QSO (HTTP %d): %s", status, strings.TrimSpace(string(body)))
-	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.QSO{}).
-		Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-		Updates(map[string]any{
-			"clublog_upload_status": radio.QSLSentYes,
-			"clublog_upload_date":   &now,
-			"updated_at":            now,
-		}).Error; err != nil {
-		return false, false, err
-	}
-	return true, false, nil
+	return uploaded, authFail, err
 }
 
 func (s *Service) pushRealtimeHRDLog(
@@ -304,7 +233,12 @@ func (s *Service) pushRealtimeWebADIF(
 	if endpoint == "" {
 		endpoint = defaultWebADIFBaseURL
 	}
-	endpoint += "/qso"
+	if !strings.HasSuffix(strings.ToLower(endpoint), "/qso") {
+		endpoint += "/qso"
+	}
+	if isQO100Endpoint(endpoint) && !isQO100QSO(q) {
+		return false, false, nil
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(formatQSOAsADIF(q)))
 	if err != nil {
@@ -313,15 +247,21 @@ func (s *Service) pushRealtimeWebADIF(
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	req.Header.Set("X-API-Key", apiKey)
 
-	status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
 	if err != nil {
 		return false, false, err
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return false, true, fmt.Errorf("webadif rejected credentials (HTTP %d)", status)
+		reason := extractJSONErrorReason(body, fmt.Sprintf("webadif rejected credentials (HTTP %d)", status))
+		return false, true, fmt.Errorf("webadif rejected credentials: %s", reason)
+	}
+	if status == http.StatusTooManyRequests {
+		reason := extractJSONErrorReason(body, "webadif rate limited (HTTP 429)")
+		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return false, false, fmt.Errorf("webadif rejected realtime QSO (HTTP %d)", status)
+		reason := extractJSONErrorReason(body, fmt.Sprintf("HTTP %d", status))
+		return false, false, fmt.Errorf("webadif rejected realtime QSO (HTTP %d): %s", status, reason)
 	}
 	return true, false, nil
 }
@@ -331,36 +271,144 @@ func (s *Service) pushRealtimeDxQSO(
 	q model.QSO,
 	cred model.StationLocationCredential,
 ) (bool, bool, error) {
-	token := strings.TrimSpace(cred.Secret)
-	if token == "" {
+	vendorToken := buildkeys.Resolve(s.dxQSOVendorToken, buildkeys.DxQSOVendorToken)
+	if vendorToken == "" {
+		return false, false, ErrMissingDxQSOVendorToken
+	}
+	stationToken := trimBearerPrefix(cred.Secret)
+	if stationToken == "" {
 		return false, false, nil
 	}
 	endpoint := strings.TrimSpace(cred.EndpointURL)
 	if endpoint == "" {
 		endpoint = defaultDxQSOEndpoint
 	}
-	payload, err := json.Marshal(map[string]any{
-		"adif": formatQSOAsADIF(q),
-	})
-	if err != nil {
-		return false, false, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return false, false, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
 
-	status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	resp, status, body, err := s.postDxQSOUpload(ctx, endpoint, vendorToken, stationToken, []model.QSO{q})
 	if err != nil {
 		return false, false, err
-	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return false, true, fmt.Errorf("dxqso rejected credentials (HTTP %d)", status)
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return false, false, fmt.Errorf("dxqso rejected realtime QSO (HTTP %d)", status)
+		authFail, rateLimited, reason := classifyDxQSOError(status, body)
+		if authFail {
+			return false, true, fmt.Errorf("dxqso rejected credentials: %s", reason)
+		}
+		if rateLimited {
+			return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+		}
+		return false, false, fmt.Errorf("dxqso rejected realtime QSO (HTTP %d): %s", status, reason)
+	}
+	if resp.Rejected > 0 {
+		reason := "rejected by DxQSO"
+		if len(resp.Results) > 0 {
+			r := resp.Results[0]
+			switch {
+			case strings.TrimSpace(r.Reason) != "" && strings.TrimSpace(r.Message) != "":
+				reason = strings.TrimSpace(r.Reason) + ": " + strings.TrimSpace(r.Message)
+			case strings.TrimSpace(r.Message) != "":
+				reason = strings.TrimSpace(r.Message)
+			case strings.TrimSpace(r.Reason) != "":
+				reason = strings.TrimSpace(r.Reason)
+			}
+		}
+		return false, false, fmt.Errorf("dxqso rejected realtime QSO: %s", reason)
 	}
 	return true, false, nil
+}
+
+func (s *Service) pushRealtimePOTACAT(
+	ctx context.Context,
+	q model.QSO,
+	cred model.StationLocationCredential,
+) (bool, bool, error) {
+	apiKey := trimBearerPrefix(cred.Secret)
+	if apiKey == "" {
+		return false, false, nil
+	}
+	endpoint := strings.TrimSpace(cred.EndpointURL)
+	if endpoint == "" {
+		endpoint = defaultPOTACATEndpoint
+	}
+
+	rawJSON, err := json.Marshal(qsoToPOTACATContact(q))
+	if err != nil {
+		return false, false, err
+	}
+
+	status, body, err := s.postPOTACAT(ctx, endpoint, apiKey, q.ID, rawJSON)
+	if err != nil {
+		return false, false, err
+	}
+	if status == http.StatusOK || status == http.StatusCreated {
+		return true, false, nil
+	}
+
+	authFail, rateLimited, _, _, _, reason := classifyPOTACATError(status, body)
+	if authFail {
+		return false, true, fmt.Errorf("potacat rejected credentials: %s", reason)
+	}
+	if rateLimited {
+		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+	}
+	return false, false, fmt.Errorf("potacat rejected realtime QSO (HTTP %d): %s", status, reason)
+}
+
+func (s *Service) pushRealtimeHamQTH(
+	ctx context.Context,
+	logbookID string,
+	q model.QSO,
+	cred model.StationLocationCredential,
+) (bool, bool, error) {
+	username := strings.TrimSpace(cred.Username)
+	secret := cred.Secret
+	var linkedAccountID string
+	if strings.TrimSpace(secret) == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderHamQTH)
+		if err != nil {
+			return false, false, err
+		}
+		username = strings.TrimSpace(acct.Username)
+		secret = acct.Secret
+		linkedAccountID = acct.ID
+	}
+	if strings.TrimSpace(secret) == "" || (!strings.HasPrefix(strings.TrimSpace(secret), "hqk_") && username == "") {
+		return false, false, nil
+	}
+
+	token, _, authFail, rateLimited, err := s.resolveHamQTHBearerToken(ctx, username, secret)
+	if err != nil {
+		if authFail {
+			if linkedAccountID != "" {
+				s.disableProviderAccount(ctx, linkedAccountID, ProviderHamQTH, err.Error())
+			}
+			return false, true, err
+		}
+		if rateLimited {
+			return false, false, err
+		}
+		return false, false, err
+	}
+
+	status, body, err := s.postHamQTHSingleQSO(ctx, token, username, q)
+	if err != nil {
+		return false, false, err
+	}
+	switch status {
+	case http.StatusCreated, http.StatusOK:
+		return true, false, nil
+	case http.StatusConflict:
+		return false, false, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+		if linkedAccountID != "" {
+			s.disableProviderAccount(ctx, linkedAccountID, ProviderHamQTH, reason)
+		}
+		return false, true, fmt.Errorf("hamqth rejected credentials: %s", reason)
+	case http.StatusTooManyRequests:
+		reason := extractProblemJSONReason(body, "HamQTH rate limited (HTTP 429)")
+		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+	default:
+		reason := extractProblemJSONReason(body, fmt.Sprintf("HTTP %d", status))
+		return false, false, fmt.Errorf("hamqth rejected realtime QSO (HTTP %d): %s", status, reason)
+	}
 }

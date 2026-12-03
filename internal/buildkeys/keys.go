@@ -24,6 +24,9 @@ var (
 
 	// HamDashAPIKey is the application API key for HamDash live contest scoring.
 	HamDashAPIKey string
+
+	// DxQSOVendorToken is the application vendor bearer token for DxQSO uploads.
+	DxQSOVendorToken string
 )
 
 // Resolve returns override when non-blank, otherwise baked. Both values are

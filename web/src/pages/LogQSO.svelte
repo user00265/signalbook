@@ -409,6 +409,7 @@
   let autoLookup = $state(false);
   let callbookLoading = $state(false);
   let callbookError = $state('');
+  let callbookWarnings = $state([]);
   let liveCallbook = $state(null);
 
   // Live context stack state (map + recent QSOs + worked-before matches)
@@ -925,6 +926,7 @@
     if (clean.length < 3) {
       liveCallbook = null;
       callbookError = '';
+      callbookWarnings = [];
       return;
     }
     if (!autoLookup) return;
@@ -1013,6 +1015,7 @@
     if (liveCallbook && liveCallbook.query !== call.trim().toUpperCase()) {
       liveCallbook = null;
       callbookError = '';
+      callbookWarnings = [];
     }
     if (fieldErrors.call) {
       fieldErrors = { ...fieldErrors, call: '' };
@@ -1051,6 +1054,7 @@
 
     callbookLoading = true;
     callbookError = '';
+    callbookWarnings = [];
     try {
       const data = await api.get(`/callbook/${encodeURIComponent(clean)}`, { signal });
       if (signal?.aborted) return;
@@ -1068,6 +1072,8 @@
         dxcc: Number(data?.dxcc) || 0,
         cq_zone: Number(data?.cq_zone) || 0,
         itu_zone: Number(data?.itu_zone) || 0,
+        iota: data?.iota || '',
+        dok: data?.dok || '',
         qsl_info: data?.qsl_info || '',
         source: data?.source || 'callbook',
         warnings: Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : []
@@ -1079,8 +1085,14 @@
     } catch (err) {
       if (err?.name === 'AbortError') return;
       liveCallbook = null;
+      callbookWarnings =
+        err instanceof ApiError && Array.isArray(err.data?.warnings)
+          ? err.data.warnings.filter(Boolean)
+          : [];
       if (err instanceof ApiError && err.status === 404) {
         callbookError = `No callbook record found for ${clean}.`;
+      } else if (err instanceof ApiError && err.status === 503) {
+        callbookError = 'Callbook providers are temporarily unavailable. Try again shortly.';
       } else {
         callbookError =
           err instanceof Error ? err.message : 'Callbook lookup failed. Try again.';
@@ -1349,6 +1361,7 @@
       notes = '';
       liveCallbook = null;
       callbookError = '';
+      callbookWarnings = [];
       workedMatches = [];
       syncDefaultRst(mode, submode, propMode);
       fieldErrors = {};
@@ -1386,6 +1399,7 @@
     notes = '';
     liveCallbook = null;
     callbookError = '';
+    callbookWarnings = [];
     workedMatches = [];
     syncDefaultRst(mode, submode, propMode);
     fieldErrors = {};
@@ -1427,6 +1441,7 @@
     notes = '';
     liveCallbook = null;
     callbookError = '';
+    callbookWarnings = [];
     workedMatches = [];
     equipmentTouched = false;
     applyLocationEquipmentDefaults(selectedLocation);
@@ -2671,6 +2686,13 @@
               <div class="alert alert-warning py-2 px-3 text-xs" role="status">
                 <p>{callbookError}</p>
               </div>
+              {#if callbookWarnings.length > 0}
+                <div class="p-2.5 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink flex flex-col gap-1" role="alert">
+                  {#each callbookWarnings as warn}
+                    <p class="m-0">{warn}</p>
+                  {/each}
+                </div>
+              {/if}
             {:else if callbookLoading && !liveCallbook}
               <p class="text-sm text-muted">Looking up {cleanTypedCall}...</p>
             {:else if liveCallbook}
@@ -2727,6 +2749,12 @@
                     {liveCallbook.dxcc || '--'} / {liveCallbook.cq_zone || '--'} / {liveCallbook.itu_zone || '--'}
                   </dd>
                 </div>
+                {#if liveCallbook.iota}
+                  <div>
+                    <dt class="text-xs text-muted">IOTA</dt>
+                    <dd class="m-0 mono font-medium text-ink">{liveCallbook.iota}</dd>
+                  </div>
+                {/if}
                 {#if liveCallbook.qsl_info}
                   <div class="col-span-2">
                     <dt class="text-xs text-muted">QSL info</dt>

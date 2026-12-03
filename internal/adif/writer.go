@@ -21,8 +21,9 @@ func NewWriter(w io.Writer) *Writer {
 }
 
 // WriteHeader writes an ADIF 3.1.8 header with ADIF_VER, CREATED_TIMESTAMP (UTC),
-// optional PROGRAMID and PROGRAMVERSION, and a terminating <EOH>.
-func (w *Writer) WriteHeader(programID, programVersion string) error {
+// optional PROGRAMID and PROGRAMVERSION, any sorted extra header fields, and a
+// terminating <EOH>.
+func (w *Writer) WriteHeader(programID, programVersion string, extra ...map[string]string) error {
 	var buf bytes.Buffer
 	// Leading non-'<' preamble satisfies ADIF 3.1.8 header detection rules.
 	buf.WriteString("ADIF Export\n")
@@ -40,6 +41,33 @@ func (w *Writer) WriteHeader(programID, programVersion string) error {
 	if programVersion != "" {
 		writeTag(&buf, "PROGRAMVERSION", programVersion)
 		buf.WriteByte('\n')
+	}
+
+	if len(extra) > 0 {
+		merged := make(map[string]string)
+		for _, m := range extra {
+			for k, v := range m {
+				if v == "" {
+					continue
+				}
+				key := strings.ToUpper(strings.TrimSpace(k))
+				if key == "" {
+					continue
+				}
+				merged[key] = v
+			}
+		}
+		if len(merged) > 0 {
+			keys := make([]string, 0, len(merged))
+			for k := range merged {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				writeTag(&buf, k, merged[k])
+				buf.WriteByte('\n')
+			}
+		}
 	}
 
 	buf.WriteString("<EOH>\n")

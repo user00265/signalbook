@@ -35,7 +35,10 @@ type LogbookProviderLink struct {
 	UploadEnabled     bool       `gorm:"not null;default:false" json:"upload_enabled"`
 	DownloadEnabled   bool       `gorm:"not null;default:false" json:"download_enabled"`
 	LastSyncAt        *time.Time `gorm:"" json:"last_sync_at"`
+	LastUploadAt      *time.Time `gorm:"" json:"last_upload_at"`
+	LastDownloadAt    *time.Time `gorm:"" json:"last_download_at"`
 	LastSyncResult    string     `gorm:"type:text" json:"last_sync_result"`
+	SyncCursor        string     `gorm:"type:varchar(255);not null;default:''" json:"sync_cursor"`
 	CreatedAt         time.Time  `gorm:"not null" json:"created_at"`
 	UpdatedAt         time.Time  `gorm:"not null" json:"updated_at"`
 }
@@ -91,9 +94,10 @@ func (LoTWPendingRenewal) TableName() string {
 
 // LoTWDupe records QSOs already signed and uploaded to LoTW to prevent duplicate submissions.
 type LoTWDupe struct {
-	DupeKey  string    `gorm:"type:varchar(128);primaryKey" json:"dupe_key"`
-	CertID   string    `gorm:"type:char(36);not null;index" json:"cert_id"`
-	SignedAt time.Time `gorm:"not null" json:"signed_at"`
+	DupeKey        string    `gorm:"type:varchar(128);primaryKey" json:"dupe_key"`
+	CertID         string    `gorm:"type:char(36);not null;index" json:"cert_id"`
+	SignedAt       time.Time `gorm:"not null" json:"signed_at"`
+	StationDetails string    `gorm:"type:text" json:"station_details"`
 }
 
 // TableName returns the database table name for LoTWDupe.

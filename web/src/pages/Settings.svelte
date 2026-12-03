@@ -1,5 +1,5 @@
 <script>
-  import { Copy, Pencil, Plus, RefreshCw, Save, Star, Trash2, X } from '@lucide/svelte';
+  import { AlertTriangle, Copy, Pencil, Plus, RefreshCw, Save, Star, Trash2, X } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import { formatNumber, formatNumbersInText } from '../lib/format.js';
   import { lookupGrid } from '../lib/refdata.js';
@@ -419,15 +419,36 @@
     { value: 'hrdlog', label: 'HRDlog', userLabel: 'Callsign', secretLabel: 'Upload code', supportsEndpoint: false },
     { value: 'eqsl_qth', label: 'eQSL.cc QTH', userLabel: 'QTH nickname', secretLabel: 'Password override (optional)', supportsEndpoint: false },
     { value: 'webadif', label: 'WebADIF / QO-100', userLabel: 'Station ID (optional)', secretLabel: 'API key', supportsEndpoint: true },
-    { value: 'potacat', label: 'POTACAT', userLabel: 'Username (optional)', secretLabel: 'API token', supportsEndpoint: true },
-    { value: 'dxqso', label: 'DxQSO', userLabel: 'Username (optional)', secretLabel: 'API token', supportsEndpoint: true },
+    {
+      value: 'potacat',
+      label: 'POTACAT',
+      userLabel: 'Username (optional)',
+      secretLabel: 'API token',
+      supportsEndpoint: true,
+      hint: 'Uploads all QSOs from this location. Defaults to https://api.potacat.com/v1/contacts.'
+    },
+    {
+      value: 'dxqso',
+      label: 'DxQSO',
+      userLabel: 'Username (optional)',
+      secretLabel: 'Station token or API key',
+      supportsEndpoint: true,
+      hint: 'Enter your DxQSO station token or account API key without the "Bearer " prefix. Defaults to https://api.dxqso.net/upload.'
+    },
     { value: 'dcl', label: 'DARC DCL', userLabel: 'Username (optional)', secretLabel: 'API key', supportsEndpoint: true },
-    { value: 'hamqth', label: 'HamQTH', userLabel: 'Username', secretLabel: 'Password', supportsEndpoint: false }
+    {
+      value: 'hamqth',
+      label: 'HamQTH',
+      userLabel: 'Username (optional for API key)',
+      secretLabel: 'API key (hqk_...) or password',
+      supportsEndpoint: false,
+      hint: 'An hqk_... API key is recommended (leave username blank). Password login requires a username.'
+    }
   ];
 
   const EXTERNAL_SYNC_PROVIDERS = [
     { value: 'qrz', aliases: ['qrz', 'qrz_logbook'], label: 'QRZ.com Logbook', scope: 'Station location API key', supportsDownload: true },
-    { value: 'clublog', aliases: ['clublog'], label: 'ClubLog', scope: 'Linked account', supportsDownload: false },
+    { value: 'clublog', aliases: ['clublog'], label: 'ClubLog', scope: 'Linked account', supportsDownload: true, hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).' },
     { value: 'eqsl', aliases: ['eqsl', 'eqsl_qth'], label: 'eQSL.cc', scope: 'Linked account + optional QTH nickname', supportsDownload: true },
     { value: 'hrdlog', aliases: ['hrdlog'], label: 'HRDlog', scope: 'Station location upload code', supportsDownload: false },
     { value: 'hamqth', aliases: ['hamqth'], label: 'HamQTH', scope: 'Linked account or station location', supportsDownload: false },
@@ -457,7 +478,12 @@
       hint: 'Uploads use callsign certificates; account is used for confirmation downloads.'
     },
     { value: 'qrz', label: 'QRZ.com Logbook', supportsDownload: true, hint: '' },
-    { value: 'clublog', label: 'ClubLog', supportsDownload: false, hint: '' },
+    {
+      value: 'clublog',
+      label: 'ClubLog',
+      supportsDownload: true,
+      hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).'
+    },
     { value: 'eqsl', label: 'eQSL.cc', supportsDownload: true, hint: '' },
     { value: 'hrdlog', label: 'HRDlog', supportsDownload: false, hint: '' },
     { value: 'hamqth', label: 'HamQTH', supportsDownload: false, hint: '' },
@@ -495,6 +521,9 @@
   let logbookSyncDrafts = $state({});
   let savingLogbookSyncProvider = $state('');
   let reconcilingSyncProvider = $state('');
+  let hamqthReplaceModalOpen = $state(false);
+  let hamqthReplacing = $state(false);
+  let hamqthReplaceError = $state('');
 
   let reusableSyncAccounts = $derived(
     providerAccounts.filter((acct) => {
@@ -2272,6 +2301,40 @@
     }
   }
 
+  function openHamqthReplaceModal() {
+    clearFeedback();
+    hamqthReplaceError = '';
+    hamqthReplaceModalOpen = true;
+  }
+
+  function closeHamqthReplaceModal() {
+    if (hamqthReplacing) return;
+    hamqthReplaceModalOpen = false;
+    hamqthReplaceError = '';
+  }
+
+  async function handleConfirmHamqthFullReplace() {
+    const lb = selectedMembersLogbook;
+    if (!lb?.id) return;
+    hamqthReplaceError = '';
+    hamqthReplacing = true;
+    try {
+      const res = await api.post(`/logbooks/${encodeURIComponent(lb.id)}/sync/hamqth/upload`, {
+        full_replace: true
+      });
+      const jobSuffix = res?.job_id ? ` (job ${res.job_id})` : '';
+      hamqthReplaceModalOpen = false;
+      sectionMessage = `Queued HamQTH full remote logbook replacement for "${lb.name}"${jobSuffix}.`;
+    } catch (err) {
+      hamqthReplaceError =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not queue HamQTH remote logbook replacement. Try again.';
+    } finally {
+      hamqthReplacing = false;
+    }
+  }
+
   async function handleCreateCallbookAccount(event) {
     event.preventDefault();
     clearFeedback();
@@ -2279,7 +2342,19 @@
     callbookError = '';
     const username = newCallbookUsername.trim();
     const secret = newCallbookSecret;
-    if (!username && !secret) {
+    if (newCallbookProvider === 'hamqth') {
+      const isApiKey = secret.trim().startsWith('hqk_');
+      if (!secret.trim()) {
+        callbookError = 'Enter a HamQTH API key (hqk_...) or password.';
+        sectionError = callbookError;
+        return;
+      }
+      if (!username && !isApiKey) {
+        callbookError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
+        sectionError = callbookError;
+        return;
+      }
+    } else if (!username && !secret) {
       callbookError = 'Enter a username or password / API key for the callbook account.';
       sectionError = callbookError;
       return;
@@ -2323,7 +2398,30 @@
     }
     const username = newSyncUsername.trim();
     const secret = newSyncSecret;
-    if (!username && !secret) {
+    if (newSyncProvider === 'clublog') {
+      if (!username) {
+        sectionError = 'Enter your ClubLog operator callsign.';
+        return;
+      }
+      if (username.includes('@')) {
+        sectionError = 'ClubLog requires your operator callsign, not an email address.';
+        return;
+      }
+      if (!secret.trim()) {
+        sectionError = 'Enter your ClubLog v1 API token (cl_...).';
+        return;
+      }
+    } else if (newSyncProvider === 'hamqth') {
+      const isApiKey = secret.trim().startsWith('hqk_');
+      if (!secret.trim()) {
+        sectionError = 'Enter a HamQTH API key (hqk_...) or password.';
+        return;
+      }
+      if (!username && !isApiKey) {
+        sectionError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
+        return;
+      }
+    } else if (!username && !secret) {
       sectionError = 'Enter a username or password / API key for the sync account.';
       return;
     }
@@ -2612,9 +2710,28 @@
     if (!editingProviderAccount) return;
     editProviderError = '';
 
+    const editProvider = String(editingProviderAccount.provider || '').toLowerCase();
     const label = editProviderLabel.trim() || providerLabel(editingProviderAccount.provider);
     const username = editProviderUsername.trim();
-    if (!username) {
+    const nextSecret = editProviderSecret.trim();
+    if (editProvider === 'clublog') {
+      if (!username) {
+        editProviderError = 'Operator callsign is required for ClubLog.';
+        return;
+      }
+      if (username.includes('@')) {
+        editProviderError = 'ClubLog requires your operator callsign, not an email address.';
+        return;
+      }
+    } else if (editProvider === 'hamqth') {
+      const isApiKey =
+        nextSecret.startsWith('hqk_') ||
+        (!nextSecret && !editingProviderAccount.username && Boolean(editingProviderAccount.has_secret));
+      if (!username && !isApiKey) {
+        editProviderError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
+        return;
+      }
+    } else if (!username) {
       editProviderError = 'Username / callsign is required.';
       return;
     }
@@ -2983,6 +3100,16 @@
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
     return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}Z`;
+  }
+
+  function formatBlockedUntil(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    if (d.getTime() <= Date.now()) {
+      return 'Block expired — ready to re-enable';
+    }
+    return `Blocked until ${formatIsoDate(iso)}`;
   }
 </script>
 
@@ -3487,6 +3614,11 @@
                               {acct.disabled_reason}
                             </span>
                           {/if}
+                          {#if acct.disabled && acct.blocked_until}
+                            <span class="text-xs text-muted mono">
+                              {formatBlockedUntil(acct.blocked_until)}
+                            </span>
+                          {/if}
                         </div>
                       </td>
                       <td>
@@ -3561,24 +3693,28 @@
                 />
               </div>
               <div class="field">
-                <label for="callbook-username">Username / Callsign</label>
+                <label for="callbook-username">
+                  {newCallbookProvider === 'hamqth' ? 'Username (optional for API key)' : 'Username / Callsign'}
+                </label>
                 <input
                   id="callbook-username"
                   type="text"
                   class="input mono"
                   bind:value={newCallbookUsername}
-                  placeholder="W1AW"
+                  placeholder={newCallbookProvider === 'hamqth' ? 'Leave blank for hqk_... API key' : 'W1AW'}
                   autocomplete="username"
                 />
               </div>
               <div class="field">
-                <label for="callbook-secret">Password / API key</label>
+                <label for="callbook-secret">
+                  {newCallbookProvider === 'hamqth' ? 'API key (hqk_...) or password' : 'Password / API key'}
+                </label>
                 <input
                   id="callbook-secret"
                   type="password"
                   class="input"
                   bind:value={newCallbookSecret}
-                  placeholder="Encrypted at rest"
+                  placeholder={newCallbookProvider === 'hamqth' ? 'hqk_... or password' : 'Encrypted at rest'}
                   autocomplete="off"
                 />
               </div>
@@ -4323,6 +4459,18 @@
                                 <span>{reconcilingSyncProvider === spec.value ? 'Queuing...' : 'Reconcile'}</span>
                               </button>
                             {/if}
+                            {#if spec.value === 'hamqth'}
+                              <button
+                                type="button"
+                                class="btn btn-sm"
+                                title="Replace your entire HamQTH remote logbook with this Signal Book logbook"
+                                disabled={hamqthReplacing}
+                                onclick={openHamqthReplaceModal}
+                              >
+                                <AlertTriangle class="w-3.5 h-3.5 text-alert" aria-hidden="true" />
+                                <span>Replace remote log</span>
+                              </button>
+                            {/if}
                           </div>
                         </td>
                       </tr>
@@ -4377,6 +4525,11 @@
                               {#if acct.disabled && acct.disabled_reason}
                                 <span class="text-xs text-alert max-w-xs break-words">
                                   {acct.disabled_reason}
+                                </span>
+                              {/if}
+                              {#if acct.disabled && acct.blocked_until}
+                                <span class="text-xs text-muted mono">
+                                  {formatBlockedUntil(acct.blocked_until)}
                                 </span>
                               {/if}
                             </div>
@@ -4453,24 +4606,44 @@
                     />
                   </div>
                   <div class="field">
-                    <label for="sync-acct-username">Username / Callsign</label>
+                    <label for="sync-acct-username">
+                      {newSyncProvider === 'clublog'
+                        ? 'Operator callsign'
+                        : newSyncProvider === 'hamqth'
+                          ? 'Username (optional for API key)'
+                          : 'Username / Callsign'}
+                    </label>
                     <input
                       id="sync-acct-username"
                       type="text"
                       class="input mono"
                       bind:value={newSyncUsername}
-                      placeholder="W1AW"
+                      placeholder={newSyncProvider === 'clublog'
+                        ? 'W1AW'
+                        : newSyncProvider === 'hamqth'
+                          ? 'Leave blank for hqk_... API key'
+                          : 'W1AW'}
                       autocomplete="username"
                     />
                   </div>
                   <div class="field">
-                    <label for="sync-acct-secret">Password / API key</label>
+                    <label for="sync-acct-secret">
+                      {newSyncProvider === 'clublog'
+                        ? 'ClubLog API token'
+                        : newSyncProvider === 'hamqth'
+                          ? 'API key (hqk_...) or password'
+                          : 'Password / API key'}
+                    </label>
                     <input
                       id="sync-acct-secret"
                       type="password"
                       class="input"
                       bind:value={newSyncSecret}
-                      placeholder="Encrypted at rest"
+                      placeholder={newSyncProvider === 'clublog'
+                        ? 'cl_...'
+                        : newSyncProvider === 'hamqth'
+                          ? 'hqk_... or password'
+                          : 'Encrypted at rest'}
                       autocomplete="off"
                     />
                   </div>
@@ -4959,6 +5132,7 @@
                           <th>Status</th>
                           <th>Secret</th>
                           <th>Real-time</th>
+                          <th>Last sync</th>
                           <th>Actions</th>
                         </tr>
                       </thead>
@@ -5000,6 +5174,24 @@
                               />
                             </td>
                             <td>
+                              {#if cred.last_sync_at || cred.last_sync_result}
+                                <div class="flex flex-col gap-0.5 max-w-xs">
+                                  {#if cred.last_sync_at}
+                                    <span class="mono text-xs whitespace-nowrap text-muted">
+                                      {formatIsoDate(cred.last_sync_at)}
+                                    </span>
+                                  {/if}
+                                  {#if cred.last_sync_result}
+                                    <span class="text-xs text-muted break-words">
+                                      {formatNumbersInText(cred.last_sync_result, displayPrefs?.units)}
+                                    </span>
+                                  {/if}
+                                </div>
+                              {:else}
+                                <span class="text-xs text-muted">--</span>
+                              {/if}
+                            </td>
+                            <td>
                               <button
                                 type="button"
                                 class="btn btn-danger btn-sm"
@@ -5022,6 +5214,9 @@
                   novalidate
                 >
                   <h4 class="text-sm font-semibold text-ink">Save location credential</h4>
+                  {#if selectedLocCredSpec?.hint}
+                    <p class="field-hint">{selectedLocCredSpec.hint}</p>
+                  {/if}
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div class="field">
                       <label for="loc-cred-provider">Provider</label>
@@ -6065,6 +6260,7 @@
   {/if}
 
   {#if editingProviderAccount}
+    {@const editProv = String(editingProviderAccount.provider || '').toLowerCase()}
     <div
       class="modal-backdrop"
       role="dialog"
@@ -6083,6 +6279,9 @@
               <p class="font-semibold">Account disabled after authentication failure</p>
               {#if editingProviderAccount.disabled_reason}
                 <p class="mt-1 break-words">{editingProviderAccount.disabled_reason}</p>
+              {/if}
+              {#if editingProviderAccount.blocked_until}
+                <p class="mt-1 mono text-muted">{formatBlockedUntil(editingProviderAccount.blocked_until)}</p>
               {/if}
               <p class="mt-1 text-muted">Saving changes will clear the disabled flag and re-enable this account.</p>
             </div>
@@ -6103,23 +6302,44 @@
             />
           </div>
           <div class="field">
-            <label for="edit-provider-username">Username / Callsign</label>
+            <label for="edit-provider-username">
+              {editProv === 'clublog'
+                ? 'Operator callsign'
+                : editProv === 'hamqth'
+                  ? 'Username (optional for API key)'
+                  : 'Username / Callsign'}
+            </label>
             <input
               id="edit-provider-username"
               type="text"
               class="input mono"
               bind:value={editProviderUsername}
+              placeholder={editProv === 'clublog'
+                ? 'W1AW'
+                : editProv === 'hamqth'
+                  ? 'Leave blank for hqk_... API key'
+                  : ''}
               autocomplete="username"
             />
           </div>
           <div class="field">
-            <label for="edit-provider-secret">Password / API key</label>
+            <label for="edit-provider-secret">
+              {editProv === 'clublog'
+                ? 'ClubLog API token'
+                : editProv === 'hamqth'
+                  ? 'API key (hqk_...) or password'
+                  : 'Password / API key'}
+            </label>
             <input
               id="edit-provider-secret"
               type="password"
               class="input"
               bind:value={editProviderSecret}
-              placeholder="Leave empty to keep current password"
+              placeholder={editProv === 'clublog'
+                ? 'Leave empty to keep current API token'
+                : editProv === 'hamqth'
+                  ? 'Leave empty to keep current API key or password'
+                  : 'Leave empty to keep current password'}
               autocomplete="new-password"
             />
           </div>
@@ -6141,6 +6361,59 @@
             </button>
           </div>
         </form>
+      </div>
+    </div>
+  {/if}
+
+  {#if hamqthReplaceModalOpen && selectedMembersLogbook}
+    <div
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="hamqth-replace-modal-title"
+    >
+      <div class="modal-panel max-w-md w-full">
+        <div class="modal-head">
+          <div class="flex items-center gap-2">
+            <AlertTriangle class="w-4 h-4 text-alert shrink-0" aria-hidden="true" />
+            <h2 id="hamqth-replace-modal-title" class="card-title">
+              Replace remote HamQTH logbook
+            </h2>
+          </div>
+        </div>
+        <div class="p-4 flex flex-col gap-3">
+          <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+            <p class="font-semibold">Destructive remote overwrite</p>
+            <p class="mt-1">
+              HamQTH's <span class="mono">/api/v2/log/uploads</span> endpoint replaces your entire remote HamQTH logbook with the contacts in
+              <strong>{selectedMembersLogbook.name}</strong> ({selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}).
+              Any remote QSOs on HamQTH that are not present in this Signal Book logbook will be permanently deleted.
+            </p>
+          </div>
+          {#if hamqthReplaceError}
+            <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-alert" role="alert">
+              {hamqthReplaceError}
+            </div>
+          {/if}
+          <div class="flex justify-end gap-2 pt-2 border-t border-border-muted">
+            <button
+              type="button"
+              class="btn"
+              disabled={hamqthReplacing}
+              onclick={closeHamqthReplaceModal}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger"
+              disabled={hamqthReplacing}
+              onclick={handleConfirmHamqthFullReplace}
+            >
+              {hamqthReplacing ? 'Queuing...' : 'Replace remote log'}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   {/if}

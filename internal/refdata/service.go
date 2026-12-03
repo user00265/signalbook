@@ -18,11 +18,32 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/lease"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
+
+const (
+	maxRefDataResponseBytes     = 64 << 20
+	maxRefDataDecompressedBytes = 128 << 20
+)
+
+// HTTPStatusError reports a non-200 HTTP response while fetching reference data.
+type HTTPStatusError struct {
+	URL        string
+	StatusCode int
+	RetryAfter time.Duration
+}
+
+// Error implements the error interface.
+func (e *HTTPStatusError) Error() string {
+	if e.RetryAfter > 0 {
+		return fmt.Sprintf("fetch %s: unexpected status %d (retry after %s)", e.URL, e.StatusCode, e.RetryAfter)
+	}
+	return fmt.Sprintf("fetch %s: unexpected status %d", e.URL, e.StatusCode)
+}
 
 // Config holds runtime settings for reference data synchronization.
 type Config struct {
@@ -98,12 +119,20 @@ func (s *Service) fetchBytes(ctx context.Context, url string) ([]byte, error) {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch %s: unexpected status %d", url, resp.StatusCode)
+		ra, _ := httpx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return nil, &HTTPStatusError{
+			URL:        url,
+			StatusCode: resp.StatusCode,
+			RetryAfter: ra,
+		}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRefDataResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response body for %s: %w", url, err)
+	}
+	if len(body) > maxRefDataResponseBytes {
+		return nil, fmt.Errorf("fetch %s: response body exceeds %d bytes", url, maxRefDataResponseBytes)
 	}
 	return body, nil
 }
@@ -190,6 +219,12 @@ func (s *Service) IsTaskDue(ctx context.Context, taskName string, interval time.
 	if !state.Enabled {
 		return false, nil
 	}
+	cooldown := min(interval, time.Hour)
+	if state.LastRunAt != nil &&
+		(state.LastError != "" || state.LastSuccessAt == nil || state.LastRunAt.After(*state.LastSuccessAt)) &&
+		time.Since(*state.LastRunAt) < cooldown {
+		return false, nil
+	}
 	if state.LastSuccessAt == nil {
 		return true, nil
 	}
@@ -243,9 +278,12 @@ func gunzipIfNeeded(data []byte) ([]byte, error) {
 	}
 	defer func() { _ = zr.Close() }()
 
-	plain, err := io.ReadAll(zr)
+	plain, err := io.ReadAll(io.LimitReader(zr, maxRefDataDecompressedBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("decompress gzip stream: %w", err)
+	}
+	if len(plain) > maxRefDataDecompressedBytes {
+		return nil, fmt.Errorf("decompress gzip stream: exceeds %d bytes", maxRefDataDecompressedBytes)
 	}
 	return plain, nil
 }

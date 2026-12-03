@@ -221,7 +221,7 @@ func (q *DBQueue) finishJob(ctx context.Context, job Job, runErr error) {
 		return
 	}
 
-	if job.Attempts < job.MaxAttempts {
+	if !errors.Is(runErr, ErrNoRetry) && job.Attempts < job.MaxAttempts {
 		delay := backoffDelay(job.Attempts)
 		nextRun := now.Add(delay)
 		if err := q.db.WithContext(finishCtx).

@@ -5,6 +5,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -25,6 +26,21 @@ const (
 
 // ErrNotFound reports that a requested job does not exist.
 var ErrNotFound = errors.New("job not found")
+
+// ErrNoRetry marks a job failure as permanent so queue adapters do not retry it.
+var ErrNoRetry = errors.New("queue: permanent failure (do not retry)")
+
+// NoRetry wraps err with ErrNoRetry so queue adapters mark the job failed
+// immediately instead of scheduling retries.
+func NoRetry(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrNoRetry) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrNoRetry, err)
+}
 
 // Job represents a queued, running, completed, or failed background task.
 type Job struct {

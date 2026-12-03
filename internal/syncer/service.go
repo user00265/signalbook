@@ -70,7 +70,25 @@ var (
 	ErrQSONotFound = errors.New("syncer: QSO not found")
 	// ErrAccountDisabled reports that the provider account or credential is disabled after an auth rejection.
 	ErrAccountDisabled = errors.New("syncer: provider credentials disabled after authentication failure")
+	// ErrRateLimited reports that a provider rate-limited or blocked requests.
+	ErrRateLimited = errors.New("syncer: provider rate limited or blocked")
+	// ErrEQSLRejected reports that eQSL rejected an upload or download request.
+	ErrEQSLRejected = errors.New("syncer: eQSL rejected request")
+	// ErrMissingDxQSOVendorToken reports that no DxQSO application vendor token is configured.
+	ErrMissingDxQSOVendorToken = errors.New("syncer: dxqso vendor token not configured")
 )
+
+// Config holds optional provider keys and application version metadata for Service.
+type Config struct {
+	ClubLogAPIKey    string
+	DxQSOVendorToken string
+	Version          string
+}
+
+// UploadOptions configures optional upload behavior for providers that support it.
+type UploadOptions struct {
+	FullReplace bool
+}
 
 // IsSupportedProvider reports whether p is one of the supported logbook sync providers.
 func IsSupportedProvider(p string) bool {
@@ -86,7 +104,7 @@ func IsSupportedProvider(p string) bool {
 // SupportsDownload reports whether p supports confirmation downloads.
 func SupportsDownload(p string) bool {
 	switch strings.ToLower(strings.TrimSpace(p)) {
-	case ProviderQRZ, ProviderEQSL:
+	case ProviderQRZ, ProviderClubLog, ProviderEQSL:
 		return true
 	default:
 		return false
@@ -107,12 +125,13 @@ type SyncReport struct {
 
 // Service coordinates QSO uploads and confirmation downloads across external logbook providers.
 type Service struct {
-	db            *gorm.DB
-	httpClient    *http.Client
-	blobs         blobstore.Store
-	clubLogAPIKey string
-	version       string
-	logger        *slog.Logger
+	db               *gorm.DB
+	httpClient       *http.Client
+	blobs            blobstore.Store
+	clubLogAPIKey    string
+	dxQSOVendorToken string //nolint:unused // consumed by DxQSO upload provider
+	version          string
+	logger           *slog.Logger
 }
 
 // NewService constructs a syncer Service using injected shared dependencies.
@@ -120,24 +139,25 @@ func NewService(
 	db *gorm.DB,
 	httpClient *http.Client,
 	blobs blobstore.Store,
-	clubLogAPIKey, version string,
+	cfg Config,
 	logger *slog.Logger,
 ) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Service{
-		db:            db,
-		httpClient:    httpClient,
-		blobs:         blobs,
-		clubLogAPIKey: strings.TrimSpace(clubLogAPIKey),
-		version:       strings.TrimSpace(version),
-		logger:        logger,
+		db:               db,
+		httpClient:       httpClient,
+		blobs:            blobs,
+		clubLogAPIKey:    strings.TrimSpace(cfg.ClubLogAPIKey),
+		dxQSOVendorToken: strings.TrimSpace(cfg.DxQSOVendorToken),
+		version:          strings.TrimSpace(cfg.Version),
+		logger:           logger,
 	}
 }
 
 // Upload sends pending QSOs in logbookID to the specified external provider.
-func (s *Service) Upload(ctx context.Context, logbookID, provider string) (SyncReport, error) {
+func (s *Service) Upload(ctx context.Context, logbookID, provider string, opts ...UploadOptions) (SyncReport, error) {
 	logbookID = strings.TrimSpace(logbookID)
 	p := strings.ToLower(strings.TrimSpace(provider))
 	if logbookID == "" {
@@ -145,6 +165,11 @@ func (s *Service) Upload(ctx context.Context, logbookID, provider string) (SyncR
 	}
 	if s.httpClient == nil {
 		return SyncReport{Provider: p, Direction: "upload"}, errors.New("syncer: http client is required")
+	}
+
+	var opt UploadOptions
+	if len(opts) > 0 {
+		opt = opts[0]
 	}
 
 	switch p {
@@ -157,7 +182,7 @@ func (s *Service) Upload(ctx context.Context, logbookID, provider string) (SyncR
 	case ProviderHRDLog:
 		return s.uploadHRDLog(ctx, logbookID)
 	case ProviderHamQTH:
-		return s.uploadHamQTH(ctx, logbookID)
+		return s.uploadHamQTH(ctx, logbookID, opt.FullReplace)
 	case ProviderDxQSO:
 		return s.uploadDxQSO(ctx, logbookID)
 	case ProviderPOTACAT:
@@ -171,7 +196,6 @@ func (s *Service) Upload(ctx context.Context, logbookID, provider string) (SyncR
 	}
 }
 
-// Download fetches QSL confirmations from the specified external provider for logbookID.
 // Download pulls QSL records from provider for logbookID and reconciles matching
 // local QSOs without inserting new QSOs or overwriting user-entered fields.
 // Routine runs (fullReconcile=false) pull confirmations only; fullReconcile=true
@@ -190,9 +214,11 @@ func (s *Service) Download(ctx context.Context, logbookID, provider string, full
 	switch p {
 	case ProviderQRZ:
 		return s.downloadQRZ(ctx, logbookID, fullReconcile)
+	case ProviderClubLog:
+		return s.downloadClubLog(ctx, logbookID, fullReconcile)
 	case ProviderEQSL:
 		return s.downloadEQSL(ctx, logbookID)
-	case ProviderClubLog, ProviderHRDLog, ProviderHamQTH, ProviderDxQSO,
+	case ProviderHRDLog, ProviderHamQTH, ProviderDxQSO,
 		ProviderPOTACAT, ProviderDCL, ProviderWebADIF:
 		return SyncReport{
 			Provider:  p,
@@ -202,13 +228,6 @@ func (s *Service) Download(ctx context.Context, logbookID, provider string, full
 	default:
 		return SyncReport{Provider: p, Direction: "download"}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
 	}
-}
-
-func (s *Service) userAgent() string {
-	if s.version != "" {
-		return "SignalBook/" + s.version
-	}
-	return "SignalBook/dev"
 }
 
 func qsoToADIFFields(q model.QSO) map[string]string {
@@ -285,13 +304,13 @@ func formatQSOAsADIF(q model.QSO) string {
 	return buf.String()
 }
 
-func (s *Service) formatQSOsAsADIF(qsos []model.QSO, extraFields map[string]string) string {
+func (s *Service) formatQSOsAsADIF(qsos []model.QSO, headerFields, recordFields map[string]string) string {
 	var buf bytes.Buffer
 	w := adif.NewWriter(&buf)
-	_ = w.WriteHeader(adifProgramID, s.version)
+	_ = w.WriteHeader(adifProgramID, s.version, headerFields)
 	for _, q := range qsos {
 		fields := qsoToADIFFields(q)
-		for k, v := range extraFields {
+		for k, v := range recordFields {
 			if strings.TrimSpace(v) != "" {
 				fields[k] = v
 			}
@@ -305,11 +324,14 @@ func (s *Service) formatQSOsAsADIF(qsos []model.QSO, extraFields map[string]stri
 // (call, station_callsign, band, main_mode) and updates only the provider's QSL status
 // and date columns. User-entered QSO fields are never overwritten.
 type reconcileSpec struct {
-	sentStatusCol string
-	sentDateCol   string
-	rcvdStatusCol string
-	rcvdDateCol   string
-	isConfirmed   bool
+	sentStatusCol     string
+	sentDateCol       string
+	rcvdStatusCol     string
+	rcvdDateCol       string
+	extIDCol          string
+	extIDVal          string
+	isConfirmed       bool
+	storeEQSLMetadata bool
 }
 
 func (s *Service) reconcileRemoteQSO(
@@ -379,7 +401,8 @@ func (s *Service) reconcileRemoteQSO(
 	updates := map[string]any{}
 	if spec.sentStatusCol != "" {
 		alreadySent := (spec.sentStatusCol == "qrz_upload_status" && existing.QRZUploadStatus == radio.QSLSentYes) ||
-			(spec.sentStatusCol == "eqsl_qsl_sent" && existing.EQSLQSLSent == radio.QSLSentYes)
+			(spec.sentStatusCol == "eqsl_qsl_sent" && existing.EQSLQSLSent == radio.QSLSentYes) ||
+			(spec.sentStatusCol == "clublog_upload_status" && existing.ClubLogUploadStatus == radio.QSLSentYes)
 		if !alreadySent {
 			updates[spec.sentStatusCol] = radio.QSLSentYes
 			if spec.sentDateCol != "" {
@@ -399,6 +422,49 @@ func (s *Service) reconcileRemoteQSO(
 		confirmed = true
 	}
 
+	if col, val := strings.TrimSpace(spec.extIDCol), strings.TrimSpace(spec.extIDVal); col != "" && val != "" {
+		existingExtID := ""
+		switch col {
+		case "qrz_log_id":
+			existingExtID = strings.TrimSpace(existing.QRZLogID)
+		case "clublog_qso_id":
+			existingExtID = strings.TrimSpace(existing.ClubLogQSOID)
+		}
+		if existingExtID != val {
+			updates[col] = val
+		}
+	}
+
+	if spec.storeEQSLMetadata {
+		if strings.TrimSpace(existing.QSLMsgRcvd) == "" {
+			if msg := strings.TrimSpace(rec.Fields["QSLMSG"]); msg != "" {
+				updates["qsl_msg_rcvd"] = msg
+			}
+		}
+		appAG := strings.TrimSpace(rec.Fields["APP_EQSL_AG"])
+		eqslAG := strings.TrimSpace(rec.Fields["EQSL_AG"])
+		if appAG != "" || eqslAG != "" {
+			extra := make(map[string]string)
+			if strings.TrimSpace(existing.ExtraADIF) != "" {
+				_ = json.Unmarshal([]byte(existing.ExtraADIF), &extra)
+			}
+			changed := false
+			if appAG != "" && extra["APP_EQSL_AG"] != appAG {
+				extra["APP_EQSL_AG"] = appAG
+				changed = true
+			}
+			if eqslAG != "" && extra["EQSL_AG"] != eqslAG {
+				extra["EQSL_AG"] = eqslAG
+				changed = true
+			}
+			if changed {
+				if encoded, marshalErr := json.Marshal(extra); marshalErr == nil {
+					updates["extra_adif"] = string(encoded)
+				}
+			}
+		}
+	}
+
 	if len(updates) == 0 {
 		return spec.isConfirmed, false, nil
 	}
@@ -411,21 +477,6 @@ func (s *Service) reconcileRemoteQSO(
 		return false, false, fmt.Errorf("syncer: update confirmation status: %w", err)
 	}
 	return confirmed, reconciled, nil
-}
-
-func (s *Service) matchAndConfirmQSO(
-	ctx context.Context,
-	logbookID string,
-	rec adif.Record,
-	statusCol, dateCol string,
-	now time.Time,
-) (bool, error) {
-	confirmed, _, err := s.reconcileRemoteQSO(ctx, logbookID, rec, reconcileSpec{
-		rcvdStatusCol: statusCol,
-		rcvdDateCol:   dateCol,
-		isConfirmed:   true,
-	}, now)
-	return confirmed, err
 }
 
 func parseConfirmationDate(rec adif.Record, fallback time.Time) time.Time {
@@ -485,20 +536,91 @@ func (s *Service) loadProviderAccount(
 	return link, acct, nil
 }
 
-func (s *Service) updateLinkSyncState(ctx context.Context, linkID, result string, now time.Time) {
-	if linkID == "" {
+func (s *Service) updateLinkSyncState(
+	ctx context.Context,
+	linkID, direction, result string,
+	advanceWatermark bool,
+	syncAt *time.Time,
+) {
+	if s.db == nil || strings.TrimSpace(linkID) == "" {
 		return
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"last_sync_result": result,
+		"updated_at":       now,
+	}
+	if advanceWatermark && syncAt != nil && !syncAt.IsZero() {
+		ts := syncAt.UTC()
+		updates["last_sync_at"] = &ts
+		switch strings.ToLower(strings.TrimSpace(direction)) {
+		case "upload":
+			updates["last_upload_at"] = &ts
+		case "download":
+			updates["last_download_at"] = &ts
+		}
 	}
 	if err := s.db.WithContext(ctx).
 		Model(&model.LogbookProviderLink{}).
 		Where("id = ?", linkID).
-		Updates(map[string]any{
-			"last_sync_at":     &now,
-			"last_sync_result": result,
-			"updated_at":       now,
-		}).Error; err != nil {
+		Updates(updates).Error; err != nil {
 		s.logger.WarnContext(ctx, "failed to update provider link sync state",
 			"link_id", linkID,
+			"direction", direction,
+			"error", err,
+		)
+	}
+}
+
+//nolint:unused // consumed by location-scoped provider sync handlers
+func (s *Service) updateLocationCredSyncState(
+	ctx context.Context,
+	credID, result, cursor string,
+	syncAt *time.Time,
+) {
+	if s.db == nil || strings.TrimSpace(credID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"last_sync_result": result,
+		"updated_at":       now,
+	}
+	if trimmed := strings.TrimSpace(cursor); trimmed != "" {
+		updates["sync_cursor"] = trimmed
+	}
+	if syncAt != nil && !syncAt.IsZero() {
+		ts := syncAt.UTC()
+		updates["last_sync_at"] = &ts
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.StationLocationCredential{}).
+		Where("id = ?", credID).
+		Updates(updates).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to update station location credential sync state",
+			"credential_id", credID,
+			"error", err,
+		)
+	}
+}
+
+//nolint:unused // consumed by rate-limited provider sync handlers
+func (s *Service) setProviderAccountBlockedUntil(ctx context.Context, accountID string, until time.Time) {
+	if s.db == nil || strings.TrimSpace(accountID) == "" || until.IsZero() {
+		return
+	}
+	ts := until.UTC()
+	now := time.Now().UTC()
+	if err := s.db.WithContext(ctx).
+		Model(&model.ProviderAccount{}).
+		Where("id = ?", accountID).
+		Select("blocked_until", "updated_at").
+		Updates(map[string]any{
+			"blocked_until": &ts,
+			"updated_at":    now,
+		}).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to update provider account blocked_until",
+			"account_id", accountID,
 			"error", err,
 		)
 	}
@@ -629,6 +751,70 @@ func extractJSONErrorReason(body []byte, fallback string) string {
 	return fallback
 }
 
+// extractProblemJSONReason parses RFC 9457 application/problem+json error bodies
+// (title, detail, violations[]) and falls back to extractJSONErrorReason.
+//
+//nolint:unused // consumed by RFC 9457 provider sync handlers
+func extractProblemJSONReason(body []byte, fallback string) string {
+	var problem struct {
+		Title      string            `json:"title"`
+		Detail     string            `json:"detail"`
+		Violations []json.RawMessage `json:"violations"`
+	}
+	if err := json.Unmarshal(body, &problem); err == nil {
+		title := strings.TrimSpace(problem.Title)
+		detail := strings.TrimSpace(problem.Detail)
+		var viols []string
+		for _, raw := range problem.Violations {
+			var s string
+			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+				viols = append(viols, strings.TrimSpace(s))
+				continue
+			}
+			var obj map[string]any
+			if json.Unmarshal(raw, &obj) != nil {
+				continue
+			}
+			field := firstNonEmptyString(obj, "field", "propertyPath", "name", "pointer")
+			msg := firstNonEmptyString(obj, "message", "reason", "detail")
+			switch {
+			case field != "" && msg != "":
+				viols = append(viols, field+": "+msg)
+			case msg != "":
+				viols = append(viols, msg)
+			case field != "":
+				viols = append(viols, field)
+			}
+		}
+
+		var parts []string
+		if title != "" && detail != "" && !strings.EqualFold(title, detail) {
+			parts = append(parts, title+": "+detail)
+		} else if detail != "" {
+			parts = append(parts, detail)
+		} else if title != "" {
+			parts = append(parts, title)
+		}
+		if len(viols) > 0 {
+			parts = append(parts, strings.Join(viols, "; "))
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " — ")
+		}
+	}
+	return extractJSONErrorReason(body, fallback)
+}
+
+//nolint:unused // helper for extractProblemJSONReason
+func firstNonEmptyString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 // isQRZAuthFailure classifies QRZ Logbook API auth rejections per QRZLogbookAPI.html:
 // RESULT=AUTH, HTTP 401/403, or RESULT=FAIL with an invalid key / subscription / unauthorized reason.
 func isQRZAuthFailure(status int, result, reason string) bool {
@@ -671,14 +857,10 @@ func (s *Service) doHTTPRequest(
 	ctx context.Context,
 	req *http.Request,
 	maxBytes int64,
-) (int, []byte, string, error) {
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", s.userAgent())
-	}
-
+) (int, []byte, http.Header, error) {
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, nil, err
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -691,7 +873,7 @@ func (s *Service) doHTTPRequest(
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
-		return resp.StatusCode, nil, resp.Header.Get("Content-Type"), fmt.Errorf("read response body: %w", err)
+		return resp.StatusCode, nil, resp.Header.Clone(), fmt.Errorf("read response body: %w", err)
 	}
-	return resp.StatusCode, body, resp.Header.Get("Content-Type"), nil
+	return resp.StatusCode, body, resp.Header.Clone(), nil
 }

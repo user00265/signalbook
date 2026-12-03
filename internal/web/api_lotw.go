@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	gabbi "github.com/user00265/go-gabbi"
+	gabbisvc "github.com/user00265/go-gabbi/service"
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/authz"
@@ -97,6 +98,44 @@ func (s *server) requireLoTWService(w http.ResponseWriter) bool {
 		return false
 	}
 	return true
+}
+
+func (s *server) writeLoTWError(w http.ResponseWriter, r *http.Request, action string, err error, logAttrs ...any) {
+	var rej *gabbisvc.RejectedError
+	switch {
+	case errors.Is(err, lotw.ErrNotFound):
+		writeError(w, http.StatusNotFound, "LoTW certificate not found")
+	case errors.Is(err, lotw.ErrInvalidInput),
+		errors.Is(err, lotw.ErrCertExpired),
+		errors.Is(err, lotw.ErrNoMatchingPending),
+		errors.Is(err, gabbi.ErrNoCertificate),
+		errors.Is(err, gabbi.ErrInvalidRequest),
+		errors.Is(err, gabbi.ErrExpired),
+		strings.Contains(err.Error(), "validate pkcs12"),
+		strings.Contains(err.Error(), "parse tq6"):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.As(err, &rej):
+		msg := strings.TrimSpace(rej.Message)
+		if msg == "" {
+			msg = err.Error()
+		}
+		writeError(w, http.StatusUnprocessableEntity, msg)
+	case errors.Is(err, gabbisvc.ErrRejected),
+		errors.Is(err, gabbisvc.ErrBadLogin):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, gabbisvc.ErrRateLimited):
+		writeError(w, http.StatusTooManyRequests, "LoTW rate limit reached; please try again later")
+	case errors.Is(err, gabbisvc.ErrTransport),
+		errors.Is(err, gabbisvc.ErrUnexpectedResponse),
+		strings.Contains(err.Error(), "sync config.tq6"):
+		attrs := append(logAttrs, "action", action, "error", err)
+		s.deps.Logger.ErrorContext(r.Context(), "LoTW upstream error", attrs...)
+		writeError(w, http.StatusBadGateway, err.Error())
+	default:
+		attrs := append(logAttrs, "action", action, "error", err)
+		s.deps.Logger.ErrorContext(r.Context(), "LoTW operation failed", attrs...)
+		writeError(w, http.StatusInternalServerError, "failed to "+action)
+	}
 }
 
 func demoLoTWCertSummaries() []lotw.CertSummary {
@@ -246,6 +285,17 @@ func (s *server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 		label = provider
 	}
 
+	username := strings.TrimSpace(req.Username)
+	secret := req.Secret
+	if provider == "clublog" {
+		username = strings.ToUpper(username)
+		secret = strings.TrimSpace(secret)
+		if username == "" || strings.Contains(username, "@") || secret == "" {
+			writeError(w, http.StatusBadRequest, "ClubLog requires your operator callsign (not email) and a cl_ API token")
+			return
+		}
+	}
+
 	if s.deps.DB == nil {
 		now := time.Now().UTC()
 		demoID, err := id.New()
@@ -263,8 +313,8 @@ func (s *server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 				OwnerID:   ownerID,
 				Provider:  provider,
 				Label:     label,
-				Username:  strings.TrimSpace(req.Username),
-				HasSecret: req.Secret != "",
+				Username:  username,
+				HasSecret: secret != "",
 				CreatedAt: now,
 				UpdatedAt: now,
 			},
@@ -304,8 +354,8 @@ func (s *server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 		OwnerID:   ownerID,
 		Provider:  provider,
 		Label:     label,
-		Username:  strings.TrimSpace(req.Username),
-		Secret:    req.Secret,
+		Username:  username,
+		Secret:    secret,
 		ExtraJSON: req.ExtraJSON,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -408,14 +458,28 @@ func (s *server) handleUpdateProviderAccount(w http.ResponseWriter, r *http.Requ
 	}
 	if req.Username != nil {
 		v := strings.TrimSpace(*req.Username)
+		if acct.Provider == "clublog" {
+			v = strings.ToUpper(v)
+			if v == "" || strings.Contains(v, "@") {
+				writeError(w, http.StatusBadRequest, "ClubLog requires your operator callsign (not email) and a cl_ API token")
+				return
+			}
+		}
 		if v != acct.Username {
 			acct.Username = v
 			credsChanged = true
 		}
 	}
-	if req.Secret != nil && *req.Secret != "" {
-		acct.Secret = *req.Secret
-		credsChanged = true
+	if req.Secret != nil {
+		if acct.Provider == "clublog" {
+			if v := strings.TrimSpace(*req.Secret); v != "" {
+				acct.Secret = v
+				credsChanged = true
+			}
+		} else if *req.Secret != "" {
+			acct.Secret = *req.Secret
+			credsChanged = true
+		}
 	}
 	if req.ExtraJSON != nil {
 		acct.ExtraJSON = *req.ExtraJSON
@@ -855,8 +919,7 @@ func (s *server) handleCreateLoTWCertRequest(w http.ResponseWriter, r *http.Requ
 
 	pending, err := s.deps.LoTW.CreateCertRequest(r.Context(), providerOwnerUser, userID, input)
 	if err != nil {
-		s.deps.Logger.ErrorContext(r.Context(), "failed to submit LoTW certificate request", "user_id", userID, "callsign", callsign, "error", err)
-		writeError(w, http.StatusBadGateway, err.Error())
+		s.writeLoTWError(w, r, "submit LoTW certificate request", err, "user_id", userID, "callsign", callsign)
 		return
 	}
 
@@ -916,12 +979,7 @@ func (s *server) handleImportLoTWP12(w http.ResponseWriter, r *http.Request) {
 
 	summary, err := s.deps.LoTW.ImportPKCS12(r.Context(), providerOwnerUser, userID, p12Bytes, password)
 	if err != nil {
-		if errors.Is(err, lotw.ErrInvalidInput) || strings.Contains(err.Error(), "validate pkcs12") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		s.deps.Logger.ErrorContext(r.Context(), "failed to import LoTW pkcs12 certificate", "user_id", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to import LoTW certificate")
+		s.writeLoTWError(w, r, "import LoTW certificate", err, "user_id", userID)
 		return
 	}
 
@@ -982,15 +1040,7 @@ func (s *server) handleRenewLoTWCert(w http.ResponseWriter, r *http.Request) {
 
 	pending, err := s.deps.LoTW.RequestRenewal(r.Context(), providerOwnerUser, userID, certID, email)
 	if err != nil {
-		switch {
-		case errors.Is(err, lotw.ErrNotFound):
-			writeError(w, http.StatusNotFound, "LoTW certificate not found")
-		case errors.Is(err, lotw.ErrCertExpired), errors.Is(err, lotw.ErrInvalidInput):
-			writeError(w, http.StatusBadRequest, err.Error())
-		default:
-			s.deps.Logger.ErrorContext(r.Context(), "failed to submit LoTW certificate renewal", "user_id", userID, "cert_id", certID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to submit LoTW renewal request")
-		}
+		s.writeLoTWError(w, r, "submit LoTW renewal request", err, "user_id", userID, "cert_id", certID)
 		return
 	}
 
@@ -1047,16 +1097,7 @@ func (s *server) handlePairLoTWTQ6(w http.ResponseWriter, r *http.Request) {
 
 	summary, err := s.deps.LoTW.PairTQ6(r.Context(), providerOwnerUser, userID, tq6Bytes)
 	if err != nil {
-		switch {
-		case errors.Is(err, lotw.ErrInvalidInput),
-			errors.Is(err, lotw.ErrNoMatchingPending),
-			errors.Is(err, gabbi.ErrNoCertificate),
-			strings.Contains(err.Error(), "parse tq6"):
-			writeError(w, http.StatusBadRequest, err.Error())
-		default:
-			s.deps.Logger.ErrorContext(r.Context(), "failed to pair LoTW tq6 certificate", "user_id", userID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to pair LoTW certificate")
-		}
+		s.writeLoTWError(w, r, "pair LoTW certificate", err, "user_id", userID)
 		return
 	}
 

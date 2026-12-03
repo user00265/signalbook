@@ -4,6 +4,8 @@ package lotw
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +18,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
@@ -49,6 +52,9 @@ var (
 
 	// ErrNoCertificates reports that no callsign certificates are configured for the owner.
 	ErrNoCertificates = errors.New("lotw: no callsign certificates configured")
+
+	// ErrAccountDisabled reports that the linked LoTW provider account is disabled.
+	ErrAccountDisabled = errors.New("lotw: provider account disabled")
 )
 
 // Service coordinates LoTW certificate lifecycle, QSO signing/uploads, and confirmation downloads.
@@ -74,16 +80,11 @@ func NewService(
 		logger = slog.Default()
 	}
 
-	ua := programName
-	if v := strings.TrimSpace(version); v != "" {
-		ua = programName + "/" + strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
-	}
-
 	return &Service{
 		db: db,
 		client: &service.Client{
 			HTTP:      httpClient,
-			UserAgent: ua,
+			UserAgent: httpx.FormatUserAgent(version),
 		},
 		refData: refData,
 		qsos:    qsos,
@@ -175,40 +176,47 @@ type dbDupeStore struct {
 	certID string
 }
 
+func normalizeDupeKey(key string) string {
+	if len(key) <= maxDupeKeyLen {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func (d *dbDupeStore) Get(ctx context.Context, key string) (string, bool, error) {
-	if key == "" || len(key) > maxDupeKeyLen {
+	if key == "" {
 		return "", false, nil
 	}
 
 	var row model.LoTWDupe
-	err := d.db.WithContext(ctx).Where("dupe_key = ?", key).First(&row).Error
+	err := d.db.WithContext(ctx).Where("dupe_key = ?", normalizeDupeKey(key)).First(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("lotw: lookup dupe key: %w", err)
 	}
-	return "", true, nil
+	return row.StationDetails, true, nil
 }
 
-func (d *dbDupeStore) Put(ctx context.Context, key, _ string) error {
+func (d *dbDupeStore) Put(ctx context.Context, key, stationDetails string) error {
 	if key == "" {
 		return nil
 	}
-	if len(key) > maxDupeKeyLen {
-		key = key[:maxDupeKeyLen]
-	}
 
 	row := model.LoTWDupe{
-		DupeKey:  key,
-		CertID:   d.certID,
-		SignedAt: time.Now().UTC(),
+		DupeKey:        normalizeDupeKey(key),
+		CertID:         d.certID,
+		StationDetails: stationDetails,
+		SignedAt:       time.Now().UTC(),
 	}
 	if err := d.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "dupe_key"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"cert_id",
 			"signed_at",
+			"station_details",
 		}),
 	}).Create(&row).Error; err != nil {
 		return fmt.Errorf("lotw: store dupe key: %w", err)
@@ -217,10 +225,10 @@ func (d *dbDupeStore) Put(ctx context.Context, key, _ string) error {
 }
 
 func (d *dbDupeStore) Delete(ctx context.Context, key string) error {
-	if key == "" || len(key) > maxDupeKeyLen {
+	if key == "" {
 		return nil
 	}
-	if err := d.db.WithContext(ctx).Where("dupe_key = ?", key).Delete(&model.LoTWDupe{}).Error; err != nil {
+	if err := d.db.WithContext(ctx).Where("dupe_key = ?", normalizeDupeKey(key)).Delete(&model.LoTWDupe{}).Error; err != nil {
 		return fmt.Errorf("lotw: delete dupe key: %w", err)
 	}
 	return nil

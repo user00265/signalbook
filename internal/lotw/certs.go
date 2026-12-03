@@ -168,21 +168,10 @@ func (s *Service) RequestRenewal(
 		return model.LoTWPendingRenewal{}, ErrCertExpired
 	}
 
-	cfg, err := s.loadConfig(ctx)
-	if err != nil {
-		return model.LoTWPendingRenewal{}, err
-	}
-
 	req := buildRenewalRequest(cred, email)
-	tq5Bytes, privKey, err := gabbi.BuildRequest(cfg, req, s.ident(), rand.Reader)
+	tq5Bytes, privKey, err := s.buildRequestWithConfigRetry(ctx, req)
 	if err != nil {
 		return model.LoTWPendingRenewal{}, fmt.Errorf("lotw: build renewal request: %w", err)
-	}
-
-	filename := strings.ToLower(cred.Cert.Callsign) + ".tq5"
-	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
-	if err != nil {
-		return model.LoTWPendingRenewal{}, fmt.Errorf("lotw: submit renewal request: %w", err)
 	}
 
 	pemBytes := pem.EncodeToMemory(&pem.Block{
@@ -207,6 +196,13 @@ func (s *Service) RequestRenewal(
 	}
 	if err := s.db.WithContext(ctx).Create(&pending).Error; err != nil {
 		return model.LoTWPendingRenewal{}, fmt.Errorf("lotw: save pending renewal: %w", err)
+	}
+
+	filename := strings.ToLower(cred.Cert.Callsign) + ".tq5"
+	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
+	if err != nil {
+		s.deletePendingRenewalAfterUploadError(ctx, pending.ID)
+		return model.LoTWPendingRenewal{}, fmt.Errorf("lotw: submit renewal request: %w", err)
 	}
 
 	s.logger.InfoContext(ctx, "submitted LoTW certificate renewal request",
@@ -281,11 +277,6 @@ func (s *Service) CreateCertRequest(
 		return PendingRequestSummary{}, fmt.Errorf("%w: callsign, dxcc, name, and email are required", ErrInvalidInput)
 	}
 
-	cfg, err := s.loadConfig(ctx)
-	if err != nil {
-		return PendingRequestSummary{}, err
-	}
-
 	qsoStart := in.QSONotBefore
 	if qsoStart.IsZero() {
 		qsoStart = time.Now().UTC()
@@ -308,15 +299,9 @@ func (s *Service) CreateCertRequest(
 		req.QSONotAfter = gabbi.Date{Year: in.QSONotAfter.Year(), Month: in.QSONotAfter.Month(), Day: in.QSONotAfter.Day()}
 	}
 
-	tq5Bytes, privKey, err := gabbi.BuildRequest(cfg, req, s.ident(), rand.Reader)
+	tq5Bytes, privKey, err := s.buildRequestWithConfigRetry(ctx, req)
 	if err != nil {
 		return PendingRequestSummary{}, fmt.Errorf("lotw: build certificate request: %w", err)
-	}
-
-	filename := strings.ToLower(callsign) + ".tq5"
-	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
-	if err != nil {
-		return PendingRequestSummary{}, fmt.Errorf("lotw: submit certificate request: %w", err)
 	}
 
 	pemBytes := pem.EncodeToMemory(&pem.Block{
@@ -342,6 +327,13 @@ func (s *Service) CreateCertRequest(
 	}
 	if err := s.db.WithContext(ctx).Create(&pending).Error; err != nil {
 		return PendingRequestSummary{}, fmt.Errorf("lotw: save pending certificate request: %w", err)
+	}
+
+	filename := strings.ToLower(callsign) + ".tq5"
+	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
+	if err != nil {
+		s.deletePendingRenewalAfterUploadError(ctx, pending.ID)
+		return PendingRequestSummary{}, fmt.Errorf("lotw: submit certificate request: %w", err)
 	}
 
 	s.logger.InfoContext(ctx, "submitted new LoTW certificate request",
@@ -543,6 +535,44 @@ func summarizeCert(c model.LoTWCert, now time.Time) CertSummary {
 		Expired:          expired,
 		LastUploadAt:     c.LastUploadAt,
 		LastUploadStatus: c.LastUploadStatus,
+	}
+}
+
+func (s *Service) buildRequestWithConfigRetry(
+	ctx context.Context,
+	req gabbi.Request,
+) ([]byte, *rsa.PrivateKey, error) {
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	tq5Bytes, privKey, err := gabbi.BuildRequest(cfg, req, s.ident(), rand.Reader)
+	if err == nil || !errors.Is(err, gabbi.ErrConfigOutdated) || s.refData == nil {
+		return tq5Bytes, privKey, err
+	}
+
+	s.logger.WarnContext(ctx, "LoTW config outdated while building request, refreshing", "error", err)
+	if syncErr := s.refreshConfig(ctx); syncErr != nil {
+		return nil, nil, fmt.Errorf("refresh outdated config: %w", syncErr)
+	}
+	cfg, err = s.loadConfig(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return gabbi.BuildRequest(cfg, req, s.ident(), rand.Reader)
+}
+
+func (s *Service) deletePendingRenewalAfterUploadError(ctx context.Context, pendingID string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.db.WithContext(cleanupCtx).
+		Where("id = ?", pendingID).
+		Delete(&model.LoTWPendingRenewal{}).Error; err != nil {
+		s.logger.WarnContext(cleanupCtx, "failed to delete pending LoTW renewal after upload error",
+			"pending_id", pendingID,
+			"error", err,
+		)
 	}
 }
 

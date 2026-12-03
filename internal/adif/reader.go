@@ -45,6 +45,8 @@ type Reader struct {
 	header       map[string]string
 	headerErr    error
 
+	markers map[string]struct{}
+
 	hasPending bool
 	pending    Record
 }
@@ -55,7 +57,18 @@ func NewReader(r io.Reader) *Reader {
 		br:          bufio.NewReader(r),
 		maxFieldLen: DefaultMaxFieldLength,
 		header:      make(map[string]string),
+		markers:     make(map[string]struct{}),
 	}
+}
+
+// HasMarker reports whether a valueless marker tag (such as <APP_LoTW_EOF>)
+// has been encountered while reading the stream. Matching is case-insensitive.
+func (r *Reader) HasMarker(name string) bool {
+	if r == nil || r.markers == nil {
+		return false
+	}
+	_, ok := r.markers[strings.ToUpper(strings.TrimSpace(name))]
+	return ok
 }
 
 // Header returns a copy of the parsed ADIF header fields.
@@ -144,6 +157,12 @@ func (r *Reader) readUntilMarker(allowEOH bool) (map[string]string, string, erro
 			return nil, "", err
 		}
 		if !ok {
+			if !strings.Contains(tag, ":") && isValidFieldName(upper) {
+				if r.markers == nil {
+					r.markers = make(map[string]struct{})
+				}
+				r.markers[upper] = struct{}{}
+			}
 			// Skip stray angle-bracketed text (such as URLs or emails in comments).
 			continue
 		}

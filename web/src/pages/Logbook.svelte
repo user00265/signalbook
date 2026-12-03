@@ -865,6 +865,7 @@
           recordWarnings(res);
         }
       } catch (err) {
+        recordWarnings(err?.data);
         if (err?.status === 429) {
           await sleep(1500);
           try {
@@ -874,7 +875,8 @@
               recordWarnings(retryRes);
               continue;
             }
-          } catch {
+          } catch (retryErr) {
+            recordWarnings(retryErr?.data);
             // Fall through to failed count.
           }
         }
@@ -1593,6 +1595,9 @@
         callbookUpdateNotice = `Callbook${source} matched existing contact details (no fields changed).`;
       }
     } catch (err) {
+      if (Array.isArray(err?.data?.warnings)) {
+        callbookUpdateWarnings = err.data.warnings.filter(Boolean);
+      }
       editModalError =
         err instanceof Error ? err.message : 'Unable to look up callsign from callbook.';
     } finally {

@@ -18,6 +18,7 @@ import (
 const (
 	hamQSLSolarURL   = "https://www.hamqsl.com/solarxml.php"
 	solarSnapshotID  = 1
+	solarTaskName    = "refdata.solar"
 	solarMinInterval = time.Hour
 	solarLeaseName   = "refdata:hamqsl"
 	solarLeaseTTL    = 5 * time.Minute
@@ -67,6 +68,13 @@ func (s *Service) SyncSolar(ctx context.Context) (string, error) {
 	if hasExisting && time.Since(existing.FetchedAt) < solarMinInterval {
 		return "skipped: solar snapshot fetched less than 1 hour ago", nil
 	}
+	coolingDown, err := s.isSolarCoolingDown(ctx)
+	if err != nil {
+		return "", err
+	}
+	if coolingDown {
+		return "skipped: solar sync attempted less than 1 hour ago", nil
+	}
 
 	if s.leases != nil {
 		holderID := s.instanceID()
@@ -83,13 +91,20 @@ func (s *Service) SyncSolar(ctx context.Context) (string, error) {
 			}
 		}()
 
-		// Re-check after acquiring the lease in case another replica just refreshed it.
+		// Re-check after acquiring the lease in case another replica just refreshed or attempted it.
 		existing, hasExisting, err = s.loadSolarSnapshot(ctx)
 		if err != nil {
 			return "", err
 		}
 		if hasExisting && time.Since(existing.FetchedAt) < solarMinInterval {
 			return "skipped: solar snapshot fetched less than 1 hour ago", nil
+		}
+		coolingDown, err = s.isSolarCoolingDown(ctx)
+		if err != nil {
+			return "", err
+		}
+		if coolingDown {
+			return "skipped: solar sync attempted less than 1 hour ago", nil
 		}
 	}
 
@@ -182,6 +197,18 @@ func (s *Service) loadSolarSnapshot(ctx context.Context) (model.SolarSnapshot, b
 		return model.SolarSnapshot{}, false, nil
 	}
 	return model.SolarSnapshot{}, false, fmt.Errorf("load solar snapshot: %w", err)
+}
+
+func (s *Service) isSolarCoolingDown(ctx context.Context) (bool, error) {
+	var state model.RefTaskState
+	err := s.db.WithContext(ctx).Where("task_name = ?", solarTaskName).First(&state).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("load solar task state: %w", err)
+	}
+	return state.LastRunAt != nil && time.Since(*state.LastRunAt) < solarMinInterval, nil
 }
 
 func (s *Service) markSolarStale(ctx context.Context, hasExisting bool, syncErr error) {

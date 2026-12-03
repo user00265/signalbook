@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -28,6 +29,7 @@ type SyncPayload struct {
 	LogbookID     string `json:"logbook_id"`
 	Provider      string `json:"provider"`
 	FullReconcile bool   `json:"full_reconcile,omitempty"`
+	FullReplace   bool   `json:"full_replace,omitempty"`
 }
 
 // RealtimeQSOPayload carries the parameters for a single-QSO realtime upload job.
@@ -70,14 +72,16 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 	rt.Register(TaskSyncUpload, func(ctx context.Context, job queue.Job) error {
 		var payload SyncPayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			return fmt.Errorf("worker: decode sync upload payload: %w", err)
+			return queue.NoRetry(fmt.Errorf("worker: decode sync upload payload: %w", err))
 		}
 
 		start := time.Now()
-		report, err := svc.Upload(ctx, payload.LogbookID, payload.Provider)
+		report, err := svc.Upload(ctx, payload.LogbookID, payload.Provider, syncer.UploadOptions{
+			FullReplace: payload.FullReplace,
+		})
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
-			return fmt.Errorf("worker: sync upload for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
+			return classifySyncError(fmt.Errorf("worker: sync upload for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err))
 		}
 
 		logger.InfoContext(
@@ -97,14 +101,14 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 	rt.Register(TaskSyncDownload, func(ctx context.Context, job queue.Job) error {
 		var payload SyncPayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			return fmt.Errorf("worker: decode sync download payload: %w", err)
+			return queue.NoRetry(fmt.Errorf("worker: decode sync download payload: %w", err))
 		}
 
 		start := time.Now()
 		report, err := svc.Download(ctx, payload.LogbookID, payload.Provider, payload.FullReconcile)
 		if err != nil {
 			notifyCredFailure(ctx, payload.LogbookID, payload.Provider, err)
-			return fmt.Errorf("worker: sync download for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err)
+			return classifySyncError(fmt.Errorf("worker: sync download for logbook %s provider %s: %w", payload.LogbookID, payload.Provider, err))
 		}
 
 		logger.InfoContext(
@@ -126,13 +130,13 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 	rt.Register(TaskSyncRealtimeQSO, func(ctx context.Context, job queue.Job) error {
 		var payload RealtimeQSOPayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			return fmt.Errorf("worker: decode realtime QSO sync payload: %w", err)
+			return queue.NoRetry(fmt.Errorf("worker: decode realtime QSO sync payload: %w", err))
 		}
 
 		start := time.Now()
 		report, err := svc.PushRealtimeQSO(ctx, payload.LogbookID, payload.QSOID)
 		if err != nil {
-			return fmt.Errorf("worker: realtime QSO sync for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err)
+			return classifySyncError(fmt.Errorf("worker: realtime QSO sync for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err))
 		}
 
 		logger.InfoContext(
@@ -152,12 +156,12 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 	rt.Register(TaskEQSLFetchImage, func(ctx context.Context, job queue.Job) error {
 		var payload EQSLImagePayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			return fmt.Errorf("worker: decode eqsl image payload: %w", err)
+			return queue.NoRetry(fmt.Errorf("worker: decode eqsl image payload: %w", err))
 		}
 
 		img, err := svc.FetchEQSLCardImage(ctx, payload.LogbookID, payload.QSOID)
 		if err != nil {
-			return fmt.Errorf("worker: fetch eqsl image for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err)
+			return classifySyncError(fmt.Errorf("worker: fetch eqsl image for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err))
 		}
 
 		logger.InfoContext(
@@ -171,4 +175,28 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, db *gorm.DB, mail *mail
 		)
 		return nil
 	})
+}
+
+func classifySyncError(err error) error {
+	if isPermanentSyncError(err) {
+		return queue.NoRetry(err)
+	}
+	return err
+}
+
+func isPermanentSyncError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, syncer.ErrAccountDisabled) ||
+		errors.Is(err, syncer.ErrRateLimited) ||
+		errors.Is(err, syncer.ErrEQSLRejected) ||
+		errors.Is(err, syncer.ErrNoCredentials) ||
+		errors.Is(err, syncer.ErrInvalidInput) ||
+		errors.Is(err, syncer.ErrUnsupportedProvider) ||
+		errors.Is(err, syncer.ErrDownloadUnsupported) ||
+		errors.Is(err, syncer.ErrMissingClubLogAPIKey) ||
+		errors.Is(err, syncer.ErrMissingDxQSOVendorToken) ||
+		errors.Is(err, syncer.ErrQSONotFound) ||
+		looksLikeCredentialError(err)
 }

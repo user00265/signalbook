@@ -40,6 +40,8 @@ type locationCredentialResponse struct {
 	Disabled          bool       `json:"disabled"`
 	DisabledReason    string     `json:"disabled_reason,omitempty"`
 	DisabledAt        *time.Time `json:"disabled_at,omitempty"`
+	LastSyncAt        *time.Time `json:"last_sync_at,omitempty"`
+	LastSyncResult    string     `json:"last_sync_result,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
@@ -68,6 +70,8 @@ func toLocationCredentialResponse(c model.StationLocationCredential) locationCre
 		Disabled:          c.Disabled,
 		DisabledReason:    c.DisabledReason,
 		DisabledAt:        c.DisabledAt,
+		LastSyncAt:        c.LastSyncAt,
+		LastSyncResult:    c.LastSyncResult,
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 	}
@@ -75,7 +79,7 @@ func toLocationCredentialResponse(c model.StationLocationCredential) locationCre
 
 func isValidLocationCredentialProvider(p string) bool {
 	switch p {
-	case "qrz_logbook", "hrdlog", "eqsl_qth", "webadif", "potacat", "dxqso", "dcl", "hamqth":
+	case "qrz_logbook", "hrdlog", "eqsl_qth", "webadif", "potacat", "dxqso", "dcl", "hamqth", "clublog":
 		return true
 	default:
 		return false
@@ -152,12 +156,26 @@ func (s *server) handleLookupCallbook(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.deps.Callbook.Lookup(r.Context(), userID, call)
 	if err != nil {
+		writeLookupErr := func(status int, message string) {
+			if len(res.Warnings) > 0 {
+				writeJSON(w, status, map[string]any{
+					"error":    message,
+					"warnings": res.Warnings,
+				})
+				return
+			}
+			writeError(w, status, message)
+		}
 		if errors.Is(err, callbook.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "callsign not found")
+			writeLookupErr(http.StatusNotFound, "callsign not found")
+			return
+		}
+		if errors.Is(err, callbook.ErrProvidersUnavailable) {
+			writeLookupErr(http.StatusServiceUnavailable, "callbook providers temporarily unavailable")
 			return
 		}
 		s.deps.Logger.ErrorContext(r.Context(), "failed to look up callbook record", "callsign", call, "user_id", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to look up callsign")
+		writeLookupErr(http.StatusInternalServerError, "failed to look up callsign")
 		return
 	}
 
@@ -395,6 +413,20 @@ func (s *server) handleSyncUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var req struct {
+		FullReplace bool `json:"full_replace"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	if req.FullReplace && provider != "hamqth" {
+		writeError(w, http.StatusBadRequest, "full_replace is only supported for hamqth")
+		return
+	}
+
 	if s.deps.DB == nil {
 		jobID, err := id.New()
 		if err != nil {
@@ -422,8 +454,9 @@ func (s *server) handleSyncUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payloadBytes, err := json.Marshal(worker.SyncPayload{
-		LogbookID: logbookID,
-		Provider:  provider,
+		LogbookID:   logbookID,
+		Provider:    provider,
+		FullReplace: req.FullReplace,
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to encode sync upload payload", "logbook_id", logbookID, "provider", provider, "error", err)

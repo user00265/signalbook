@@ -3,23 +3,37 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/buildkeys"
 	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
 const (
 	hrdLogEndpoint         = "https://robot.hrdlog.net/NewEntry.aspx"
-	hamQTHEndpoint         = "https://www.hamqth.com/qso_realtime.php"
-	defaultDxQSOEndpoint   = "https://dxqso.org/api/v1/qso"
-	defaultPOTACATEndpoint = "https://api.potacat.com/v1/spots"
+	hamQTHLoginEndpoint    = "https://www.hamqth.com/api/v2/login"
+	hamQTHQSOEndpoint      = "https://www.hamqth.com/api/v2/log/qso"
+	hamQTHUploadsEndpoint  = "https://www.hamqth.com/api/v2/log/uploads"
+	hamQTHReauthInterval   = 50 * time.Minute
+	defaultDxQSOEndpoint   = "https://api.dxqso.net/upload"
+	dxqsoMaxBatchSize      = 2000
+	defaultPOTACATEndpoint = "https://api.potacat.com/v1/contacts"
+	potacatProgramID       = "SignalBook"
+	potacatMaxBatchCount   = 200
+	potacatMaxPayloadBytes = 1_900_000
 	defaultDCLEndpoint     = "https://dcl.darc.de/api/v1/adif"
 	defaultWebADIFBaseURL  = "https://qo100dx.club/api"
 )
@@ -120,29 +134,190 @@ func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncRepor
 	return report, nil
 }
 
-func (s *Service) uploadHamQTH(ctx context.Context, logbookID string) (SyncReport, error) {
+func trimBearerPrefix(token string) string {
+	token = strings.TrimSpace(token)
+	if len(token) >= 7 && strings.EqualFold(token[:7], "Bearer ") {
+		token = strings.TrimSpace(token[7:])
+	}
+	return token
+}
+
+func (s *Service) resolveHamQTHBearerToken(
+	ctx context.Context,
+	username, secret string,
+) (token string, isAPIKey bool, authFail bool, rateLimited bool, err error) {
+	trimmedSecret := strings.TrimSpace(secret)
+	if trimmedSecret == "" {
+		return "", false, false, false, ErrNoCredentials
+	}
+	if strings.HasPrefix(trimmedSecret, "hqk_") {
+		return trimmedSecret, true, false, false, nil
+	}
+
+	callsign := strings.TrimSpace(username)
+	if callsign == "" {
+		return "", false, false, false, ErrNoCredentials
+	}
+
+	raw, err := json.Marshal(struct {
+		Callsign string `json:"callsign"`
+		Password string `json:"password"`
+	}{
+		Callsign: callsign,
+		Password: secret,
+	})
+	if err != nil {
+		return "", false, false, false, fmt.Errorf("syncer: marshal HamQTH login: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hamQTHLoginEndpoint, bytes.NewReader(raw))
+	if err != nil {
+		return "", false, false, false, fmt.Errorf("syncer: build HamQTH login request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		return "", false, false, false, fmt.Errorf("syncer: HamQTH login request failed: %w", err)
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+		return "", false, true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status == http.StatusTooManyRequests {
+		reason := extractProblemJSONReason(body, "HamQTH rate limited login (HTTP 429)")
+		return "", false, false, true, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH login failed (HTTP %d)", status))
+		return "", false, false, false, fmt.Errorf("syncer: %s", reason)
+	}
+
+	var resp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", false, false, false, fmt.Errorf("syncer: decode HamQTH login response: %w", err)
+	}
+	tok := strings.TrimSpace(resp.Token)
+	if tok == "" {
+		return "", false, false, false, errors.New("syncer: HamQTH login returned empty token")
+	}
+	return tok, false, false, false, nil
+}
+
+func qsoToHamQTHFields(q model.QSO) map[string]string {
+	adifFields := qsoToADIFFields(q)
+	out := make(map[string]string, len(adifFields)+1)
+	for k, v := range adifFields {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			out[strings.ToLower(k)] = trimmed
+		}
+	}
+	if q.TXPwr > 0 {
+		out["tx_pwr"] = strconv.FormatFloat(q.TXPwr, 'f', -1, 64)
+	}
+	return out
+}
+
+func (s *Service) postHamQTHSingleQSO(
+	ctx context.Context,
+	token, fallbackCallsign string,
+	q model.QSO,
+) (int, []byte, error) {
+	callsign := strings.ToUpper(strings.TrimSpace(q.StationCallsign))
+	if callsign == "" {
+		callsign = strings.ToUpper(strings.TrimSpace(fallbackCallsign))
+	}
+
+	payload := struct {
+		QSO      map[string]string `json:"qso"`
+		Callsign string            `json:"callsign,omitempty"`
+	}{
+		QSO:      qsoToHamQTHFields(q),
+		Callsign: callsign,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, nil, fmt.Errorf("syncer: marshal HamQTH QSO: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hamQTHQSOEndpoint, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, fmt.Errorf("syncer: build HamQTH QSO request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+trimBearerPrefix(token))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	return status, body, err
+}
+
+func (s *Service) postHamQTHFullUpload(
+	ctx context.Context,
+	token, callsign string,
+	qsos []model.QSO,
+) (int, []byte, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if cs := strings.ToUpper(strings.TrimSpace(callsign)); cs != "" {
+		if err := mw.WriteField("callsign", cs); err != nil {
+			return 0, nil, fmt.Errorf("syncer: write HamQTH callsign field: %w", err)
+		}
+	}
+	part, err := mw.CreateFormFile("file", "signalbook.adi")
+	if err != nil {
+		return 0, nil, fmt.Errorf("syncer: create HamQTH upload file part: %w", err)
+	}
+	if _, err := io.WriteString(part, s.formatQSOsAsADIF(qsos, nil, nil)); err != nil {
+		return 0, nil, fmt.Errorf("syncer: write HamQTH upload ADIF: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return 0, nil, fmt.Errorf("syncer: close HamQTH multipart writer: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hamQTHUploadsEndpoint, &buf)
+	if err != nil {
+		return 0, nil, fmt.Errorf("syncer: build HamQTH upload request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+trimBearerPrefix(token))
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	return status, body, err
+}
+
+func (s *Service) uploadHamQTH(ctx context.Context, logbookID string, fullReplace bool) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderHamQTH, Direction: "upload"}
 
 	link, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderHamQTH)
-	if err == nil && strings.TrimSpace(acct.Username) != "" && acct.Secret != "" {
-		query := s.db.WithContext(ctx).Where("logbook_id = ?", logbookID)
-		if link.LastSyncAt != nil && !link.LastSyncAt.IsZero() {
-			query = query.Where("updated_at > ?", link.LastSyncAt.UTC())
+	if err == nil && strings.TrimSpace(acct.Secret) != "" &&
+		(strings.HasPrefix(strings.TrimSpace(acct.Secret), "hqk_") || strings.TrimSpace(acct.Username) != "") {
+		username := strings.TrimSpace(acct.Username)
+		lastSyncAt := link.LastUploadAt
+		if lastSyncAt == nil || lastSyncAt.IsZero() {
+			lastSyncAt = link.LastSyncAt
 		}
-		var qsos []model.QSO
-		if err := query.Order("qso_start ASC, id ASC").Find(&qsos).Error; err != nil {
-			return report, fmt.Errorf("syncer: query HamQTH QSOs: %w", err)
+		lastAccepted, runErr := s.runHamQTHUpload(
+			ctx, logbookID, "", username, acct.Secret, lastSyncAt, fullReplace, &report,
+			func(reason string) {
+				s.disableProviderAccount(ctx, acct.ID, ProviderHamQTH, reason)
+			},
+		)
+		if runErr != nil {
+			report.Message = runErr.Error()
+			s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, lastAccepted != nil, lastAccepted)
+			return report, runErr
 		}
-
-		s.postHamQTHQSOs(ctx, logbookID, strings.TrimSpace(acct.Username), acct.Secret, qsos, &report, func(reason string) {
-			s.disableProviderAccount(ctx, acct.ID, ProviderHamQTH, reason)
-		})
-		now := time.Now().UTC()
-		report.Message = fmt.Sprintf("uploaded %d QSOs to HamQTH (%d errors)", report.Uploaded, report.Errors)
-		s.updateLinkSyncState(ctx, link.ID, report.Message, now)
+		report.Message = fmt.Sprintf("uploaded %d QSOs to HamQTH (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+		s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, lastAccepted != nil, lastAccepted)
 		s.logger.InfoContext(ctx, "completed HamQTH upload",
 			"logbook_id", logbookID,
 			"uploaded", report.Uploaded,
+			"skipped", report.Skipped,
 			"errors", report.Errors,
 		)
 		return report, nil
@@ -162,167 +337,755 @@ func (s *Service) uploadHamQTH(ctx context.Context, logbookID string) (SyncRepor
 
 	for _, cred := range creds {
 		username := strings.TrimSpace(cred.Username)
-		password := cred.Secret
-		if username == "" || password == "" {
+		secret := cred.Secret
+		if strings.TrimSpace(secret) == "" || (!strings.HasPrefix(strings.TrimSpace(secret), "hqk_") && username == "") {
 			continue
 		}
-		var qsos []model.QSO
-		if err := s.db.WithContext(ctx).
-			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID).
-			Order("qso_start ASC, id ASC").
-			Find(&qsos).Error; err != nil {
-			return report, fmt.Errorf("syncer: query HamQTH location QSOs: %w", err)
+		lastAccepted, runErr := s.runHamQTHUpload(
+			ctx, logbookID, cred.StationLocationID, username, secret, cred.LastSyncAt, fullReplace, &report,
+			func(reason string) {
+				s.disableLocationCredential(ctx, cred.ID, locCredHamQTH, reason)
+			},
+		)
+		if runErr != nil {
+			report.Message = runErr.Error()
+			s.updateLocationCredSyncState(ctx, cred.ID, report.Message, "", lastAccepted)
+			return report, runErr
 		}
-		s.postHamQTHQSOs(ctx, logbookID, username, password, qsos, &report, func(reason string) {
-			s.disableLocationCredential(ctx, cred.ID, locCredHamQTH, reason)
-		})
+		credMsg := fmt.Sprintf("uploaded %d QSOs to HamQTH (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAccepted)
 	}
 
-	report.Message = fmt.Sprintf("uploaded %d QSOs to HamQTH (%d errors)", report.Uploaded, report.Errors)
+	report.Message = fmt.Sprintf("uploaded %d QSOs to HamQTH (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
 	s.logger.InfoContext(ctx, "completed HamQTH upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
+		"skipped", report.Skipped,
 		"errors", report.Errors,
 	)
 	return report, nil
 }
 
-func (s *Service) postHamQTHQSOs(
+func (s *Service) runHamQTHUpload(
 	ctx context.Context,
-	logbookID, username, password string,
-	qsos []model.QSO,
+	logbookID, stationLocationID, username, secret string,
+	lastSyncAt *time.Time,
+	fullReplace bool,
 	report *SyncReport,
 	onAuthFail func(reason string),
-) {
-	for _, q := range qsos {
-		if ctx.Err() != nil {
-			return
-		}
-		form := url.Values{
-			"u":    {username},
-			"p":    {password},
-			"adif": {formatQSOAsADIF(q)},
-			"cmd":  {"insert"},
-			"prg":  {"SignalBook"},
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, hamQTHEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			report.Errors++
-			continue
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+) (*time.Time, error) {
+	query := s.db.WithContext(ctx).Where("logbook_id = ?", logbookID)
+	if stationLocationID != "" {
+		query = query.Where("station_location_id = ?", stationLocationID)
+	}
+	if !fullReplace && lastSyncAt != nil && !lastSyncAt.IsZero() {
+		query = query.Where("updated_at > ?", lastSyncAt.UTC())
+	}
 
-		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-		if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
-			report.Errors++
-			reason := extractJSONErrorReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+	var qsos []model.QSO
+	orderClause := "updated_at ASC, id ASC"
+	if fullReplace {
+		orderClause = "qso_start ASC, id ASC"
+	}
+	if err := query.Order(orderClause).Find(&qsos).Error; err != nil {
+		return nil, fmt.Errorf("syncer: query HamQTH QSOs: %w", err)
+	}
+	if len(qsos) == 0 {
+		return nil, nil
+	}
+
+	token, isAPIKey, authFail, rateLimited, err := s.resolveHamQTHBearerToken(ctx, username, secret)
+	if err != nil {
+		if authFail && onAuthFail != nil {
+			onAuthFail(err.Error())
+		}
+		if rateLimited || authFail {
+			return nil, err
+		}
+		return nil, err
+	}
+	tokenObtainedAt := time.Now()
+
+	if fullReplace {
+		callsign := strings.ToUpper(strings.TrimSpace(username))
+		if callsign == "" {
+			callsign = strings.ToUpper(strings.TrimSpace(qsos[0].StationCallsign))
+		}
+		status, body, reqErr := s.postHamQTHFullUpload(ctx, token, callsign, qsos)
+		if reqErr != nil {
+			report.Errors += len(qsos)
+			return nil, fmt.Errorf("syncer: HamQTH full upload failed: %w", reqErr)
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+			report.Errors += len(qsos)
 			if onAuthFail != nil {
 				onAuthFail(reason)
 			}
-			return
+			return nil, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 		}
-		if err == nil && status == http.StatusTooManyRequests {
+		if status == http.StatusTooManyRequests {
+			reason := extractProblemJSONReason(body, "HamQTH rate limited upload (HTTP 429)")
+			report.Errors += len(qsos)
+			return nil, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+		}
+		if status != http.StatusAccepted && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH full upload rejected (HTTP %d)", status))
+			report.Errors += len(qsos)
+			return nil, fmt.Errorf("syncer: %s", reason)
+		}
+		report.Uploaded += len(qsos)
+		now := time.Now().UTC()
+		return &now, nil
+	}
+
+	var lastAcceptedAt *time.Time
+	for _, q := range qsos {
+		if err := ctx.Err(); err != nil {
+			return lastAcceptedAt, err
+		}
+		if !isAPIKey && time.Since(tokenObtainedAt) >= hamQTHReauthInterval {
+			newTok, _, reAuthFail, _, reErr := s.resolveHamQTHBearerToken(ctx, username, secret)
+			if reErr != nil {
+				if reAuthFail && onAuthFail != nil {
+					onAuthFail(reErr.Error())
+				}
+				return lastAcceptedAt, reErr
+			}
+			token = newTok
+			tokenObtainedAt = time.Now()
+		}
+
+		status, body, reqErr := s.postHamQTHSingleQSO(ctx, token, username, q)
+		if reqErr != nil {
+			report.Errors++
+			s.logger.WarnContext(ctx, "HamQTH QSO upload request failed",
+				"logbook_id", logbookID,
+				"qso_id", q.ID,
+				"error", reqErr,
+			)
+			return lastAcceptedAt, nil
+		}
+
+		switch status {
+		case http.StatusCreated, http.StatusOK:
+			report.Uploaded++
+			ts := q.UpdatedAt.UTC()
+			lastAcceptedAt = &ts
+		case http.StatusConflict:
+			report.Skipped++
+			ts := q.UpdatedAt.UTC()
+			lastAcceptedAt = &ts
+		case http.StatusUnprocessableEntity:
+			reason := extractProblemJSONReason(body, "HamQTH validation failed (HTTP 422)")
+			report.Errors++
+			s.logger.WarnContext(ctx, "HamQTH rejected QSO with validation error",
+				"logbook_id", logbookID,
+				"qso_id", q.ID,
+				"reason", reason,
+			)
+		case http.StatusUnauthorized, http.StatusForbidden:
+			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+			report.Errors++
+			if onAuthFail != nil {
+				onAuthFail(reason)
+			}
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		case http.StatusTooManyRequests:
+			reason := extractProblemJSONReason(body, "HamQTH rate limited QSO upload (HTTP 429)")
 			report.Errors++
 			s.logger.WarnContext(ctx, "HamQTH rate limited; stopping QSO upload batch",
 				"logbook_id", logbookID,
 				"qso_id", q.ID,
+				"reason", reason,
 			)
-			return
-		}
-		if err != nil || status != http.StatusOK {
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+		default:
+			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH QSO upload failed (HTTP %d)", status))
 			report.Errors++
 			s.logger.WarnContext(ctx, "HamQTH QSO upload failed",
 				"logbook_id", logbookID,
 				"qso_id", q.ID,
 				"status", status,
-				"error", err,
+				"reason", reason,
 			)
-			continue
+			return lastAcceptedAt, nil
 		}
-		report.Uploaded++
 	}
+
+	return lastAcceptedAt, nil
+}
+
+type dxqsoQSOInput struct {
+	Call            string `json:"call"`
+	QSODate         string `json:"qso_date"`
+	TimeOn          string `json:"time_on"`
+	QSODateOff      string `json:"qso_date_off,omitempty"`
+	TimeOff         string `json:"time_off,omitempty"`
+	Band            string `json:"band,omitempty"`
+	BandRX          string `json:"band_rx,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	Submode         string `json:"submode,omitempty"`
+	Freq            string `json:"freq,omitempty"`
+	FreqRX          string `json:"freq_rx,omitempty"`
+	RSTSent         string `json:"rst_sent,omitempty"`
+	RSTRcvd         string `json:"rst_rcvd,omitempty"`
+	StationCallsign string `json:"station_callsign,omitempty"`
+	Operator        string `json:"operator,omitempty"`
+	Gridsquare      string `json:"gridsquare,omitempty"`
+	MyGridsquare    string `json:"my_gridsquare,omitempty"`
+	Name            string `json:"name,omitempty"`
+	QTH             string `json:"qth,omitempty"`
+	State           string `json:"state,omitempty"`
+	Cnty            string `json:"cnty,omitempty"`
+	IOTA            string `json:"iota,omitempty"`
+	SOTARef         string `json:"sota_ref,omitempty"`
+	POTARef         string `json:"pota_ref,omitempty"`
+	WWFFRef         string `json:"wwff_ref,omitempty"`
+	PropMode        string `json:"prop_mode,omitempty"`
+	SatName         string `json:"sat_name,omitempty"`
+	SatMode         string `json:"sat_mode,omitempty"`
+	Comment         string `json:"comment,omitempty"`
+	TXPwr           string `json:"tx_pwr,omitempty"`
+	DXCC            string `json:"dxcc,omitempty"`
+	CQZ             string `json:"cqz,omitempty"`
+	ITUZ            string `json:"ituz,omitempty"`
+	MyState         string `json:"my_state,omitempty"`
+	MyCnty          string `json:"my_cnty,omitempty"`
+	MyIOTA          string `json:"my_iota,omitempty"`
+	MySOTARef       string `json:"my_sota_ref,omitempty"`
+	MyPOTARef       string `json:"my_pota_ref,omitempty"`
+	MyWWFFRef       string `json:"my_wwff_ref,omitempty"`
+	MyDXCC          string `json:"my_dxcc,omitempty"`
+}
+
+type dxqsoUploadRequest struct {
+	QSOs []dxqsoQSOInput `json:"qsos"`
+}
+
+type dxqsoUploadResult struct {
+	Index       int    `json:"index"`
+	Action      string `json:"action"`
+	QSOID       any    `json:"qso_id"`
+	Reason      string `json:"reason"`
+	NotLoaded   bool   `json:"not_loaded"`
+	OwnCallsign string `json:"own_callsign"`
+	Message     string `json:"message"`
+}
+
+type dxqsoUploadResponse struct {
+	Inserted  int                 `json:"inserted"`
+	Updated   int                 `json:"updated"`
+	Unchanged int                 `json:"unchanged"`
+	Restored  int                 `json:"restored"`
+	Rejected  int                 `json:"rejected"`
+	Results   []dxqsoUploadResult `json:"results"`
+}
+
+func qsoToDxQSOInput(q model.QSO) dxqsoQSOInput {
+	qsoDate, timeOn := adif.FormatDateTime(q.QSOStart)
+	in := dxqsoQSOInput{
+		Call:            strings.ToUpper(strings.TrimSpace(q.Call)),
+		QSODate:         qsoDate,
+		TimeOn:          timeOn,
+		Band:            strings.ToLower(strings.TrimSpace(q.Band)),
+		BandRX:          strings.ToLower(strings.TrimSpace(q.RXBand)),
+		Mode:            strings.ToUpper(strings.TrimSpace(q.Mode)),
+		Submode:         strings.ToUpper(strings.TrimSpace(q.Submode)),
+		RSTSent:         strings.TrimSpace(q.RSTSent),
+		RSTRcvd:         strings.TrimSpace(q.RSTRcvd),
+		StationCallsign: strings.ToUpper(strings.TrimSpace(q.StationCallsign)),
+		Operator:        strings.ToUpper(strings.TrimSpace(q.Operator)),
+		Gridsquare:      strings.TrimSpace(q.Grid),
+		MyGridsquare:    strings.TrimSpace(q.MyGridsquare),
+		Name:            strings.TrimSpace(q.Name),
+		QTH:             strings.TrimSpace(q.QTH),
+		State:           strings.TrimSpace(q.State),
+		Cnty:            strings.TrimSpace(q.County),
+		IOTA:            strings.TrimSpace(q.IOTA),
+		SOTARef:         strings.TrimSpace(q.SOTARef),
+		POTARef:         strings.TrimSpace(q.POTARef),
+		WWFFRef:         strings.TrimSpace(q.WWFFRef),
+		PropMode:        strings.ToUpper(strings.TrimSpace(q.PropMode)),
+		SatName:         strings.TrimSpace(q.SatName),
+		SatMode:         strings.TrimSpace(q.SatMode),
+		Comment:         strings.TrimSpace(q.Comment),
+		MyState:         strings.TrimSpace(q.MyState),
+		MyCnty:          strings.TrimSpace(q.MyCounty),
+		MyIOTA:          strings.TrimSpace(q.MyIOTA),
+		MySOTARef:       strings.TrimSpace(q.MySOTARef),
+		MyPOTARef:       strings.TrimSpace(q.MyPOTARef),
+		MyWWFFRef:       strings.TrimSpace(q.MyWWFFRef),
+	}
+	if q.QSOEnd != nil && !q.QSOEnd.IsZero() {
+		in.QSODateOff, in.TimeOff = adif.FormatDateTime(*q.QSOEnd)
+	}
+	if q.FreqHz > 0 {
+		in.Freq = radio.FormatHzToMHz(q.FreqHz)
+	}
+	if q.RXFreqHz > 0 {
+		in.FreqRX = radio.FormatHzToMHz(q.RXFreqHz)
+	}
+	if q.TXPwr > 0 {
+		in.TXPwr = strconv.FormatFloat(q.TXPwr, 'f', -1, 64)
+	}
+	if q.DXCC > 0 {
+		in.DXCC = strconv.Itoa(q.DXCC)
+	}
+	if q.CQZone > 0 {
+		in.CQZ = strconv.Itoa(q.CQZone)
+	}
+	if q.ITUZone > 0 {
+		in.ITUZ = strconv.Itoa(q.ITUZone)
+	}
+	if q.MyDXCC > 0 {
+		in.MyDXCC = strconv.Itoa(q.MyDXCC)
+	}
+	return in
+}
+
+func (s *Service) postDxQSOUpload(
+	ctx context.Context,
+	endpoint, vendorToken, stationToken string,
+	batch []model.QSO,
+) (dxqsoUploadResponse, int, []byte, error) {
+	items := make([]dxqsoQSOInput, 0, len(batch))
+	for _, q := range batch {
+		items = append(items, qsoToDxQSOInput(q))
+	}
+
+	raw, err := json.Marshal(dxqsoUploadRequest{QSOs: items})
+	if err != nil {
+		return dxqsoUploadResponse{}, 0, nil, fmt.Errorf("syncer: marshal DxQSO upload payload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return dxqsoUploadResponse{}, 0, nil, fmt.Errorf("syncer: build DxQSO upload request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+trimBearerPrefix(vendorToken))
+	req.Header.Set("dxqso-station-token", "Bearer "+trimBearerPrefix(stationToken))
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		return dxqsoUploadResponse{}, status, body, err
+	}
+
+	var parsed dxqsoUploadResponse
+	if status >= http.StatusOK && status < http.StatusMultipleChoices && len(bytes.TrimSpace(body)) > 0 {
+		_ = json.Unmarshal(body, &parsed)
+	}
+	return parsed, status, body, nil
+}
+
+func classifyDxQSOError(status int, body []byte) (authFail bool, rateLimited bool, reason string) {
+	fallback := fmt.Sprintf("DxQSO rejected request (HTTP %d)", status)
+	reason = extractJSONErrorReason(body, fallback)
+
+	var errDoc struct {
+		Code    string `json:"code"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &errDoc) == nil {
+		code := strings.TrimSpace(errDoc.Code)
+		if code != "" && !strings.Contains(reason, code) {
+			if msg := strings.TrimSpace(errDoc.Message); msg != "" {
+				reason = code + ": " + msg
+			} else {
+				reason = code + ": " + reason
+			}
+		}
+	}
+
+	upper := strings.ToUpper(string(body))
+	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		strings.Contains(upper, "READ_ONLY_KEY") || strings.Contains(upper, "ACCOUNT_KEY_REVOKED") {
+		return true, false, reason
+	}
+	if status == http.StatusTooManyRequests {
+		return false, true, reason
+	}
+	return false, false, reason
 }
 
 func (s *Service) uploadDxQSO(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderDxQSO, Direction: "upload"}
 
+	vendorToken := buildkeys.Resolve(s.dxQSOVendorToken, buildkeys.DxQSOVendorToken)
+	if vendorToken == "" {
+		return report, ErrMissingDxQSOVendorToken
+	}
+
 	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredDxQSO)
 	if err != nil {
 		return report, err
 	}
-	if len(creds) == 0 {
+
+	if len(creds) > 0 {
+		for _, cred := range creds {
+			stationToken := trimBearerPrefix(cred.Secret)
+			if stationToken == "" {
+				continue
+			}
+			endpoint := strings.TrimSpace(cred.EndpointURL)
+			if endpoint == "" {
+				endpoint = defaultDxQSOEndpoint
+			}
+
+			query := s.db.WithContext(ctx).
+				Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID)
+			if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
+				query = query.Where("updated_at > ?", cred.LastSyncAt.UTC())
+			}
+			var qsos []model.QSO
+			if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
+				return report, fmt.Errorf("syncer: query DxQSO QSOs: %w", err)
+			}
+			if len(qsos) == 0 {
+				continue
+			}
+
+			lastAccepted, runErr := s.uploadDxQSOBatches(
+				ctx, logbookID, cred.StationLocationID, endpoint, vendorToken, stationToken, qsos, &report,
+				func(reason string) {
+					s.disableLocationCredential(ctx, cred.ID, locCredDxQSO, reason)
+				},
+			)
+			if runErr != nil {
+				report.Message = runErr.Error()
+				s.updateLocationCredSyncState(ctx, cred.ID, report.Message, "", lastAccepted)
+				return report, runErr
+			}
+			credMsg := fmt.Sprintf("uploaded %d QSOs to DxQSO (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+			s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAccepted)
+		}
+
+		report.Message = fmt.Sprintf("uploaded %d QSOs to DxQSO (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+		s.logger.InfoContext(ctx, "completed DxQSO upload",
+			"logbook_id", logbookID,
+			"uploaded", report.Uploaded,
+			"skipped", report.Skipped,
+			"errors", report.Errors,
+		)
+		return report, nil
+	}
+
+	// Fallback to linked ProviderAccount when no station-location credentials exist.
+	link, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderDxQSO)
+	if err != nil {
+		return report, err
+	}
+	stationToken := trimBearerPrefix(acct.Secret)
+	if stationToken == "" {
 		return report, ErrNoCredentials
 	}
 
-	for _, cred := range creds {
-		apiKey := strings.TrimSpace(cred.Secret)
-		if apiKey == "" {
-			continue
-		}
-		endpoint := strings.TrimSpace(cred.EndpointURL)
-		if endpoint == "" {
-			endpoint = defaultDxQSOEndpoint
-		}
-
-		var qsos []model.QSO
-		if err := s.db.WithContext(ctx).
-			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID).
-			Order("qso_start ASC, id ASC").
-			Find(&qsos).Error; err != nil {
-			return report, fmt.Errorf("syncer: query DxQSO QSOs: %w", err)
-		}
-		if len(qsos) == 0 {
-			continue
-		}
-
-		payload := s.formatQSOsAsADIF(qsos, nil)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(payload))
-		if err != nil {
-			report.Errors += len(qsos)
-			continue
-		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-
-		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-		if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
-			reason := extractJSONErrorReason(body, fmt.Sprintf("DxQSO rejected credentials (HTTP %d)", status))
-			s.disableLocationCredential(ctx, cred.ID, locCredDxQSO, reason)
-			report.Errors += len(qsos)
-			continue
-		}
-		if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
-			report.Errors += len(qsos)
-			s.logger.WarnContext(ctx, "DxQSO upload failed",
-				"logbook_id", logbookID,
-				"station_location_id", cred.StationLocationID,
-				"status", status,
-				"error", err,
-			)
-			continue
-		}
-		report.Uploaded += len(qsos)
+	lastSyncAt := link.LastUploadAt
+	if lastSyncAt == nil || lastSyncAt.IsZero() {
+		lastSyncAt = link.LastSyncAt
+	}
+	query := s.db.WithContext(ctx).Where("logbook_id = ?", logbookID)
+	if lastSyncAt != nil && !lastSyncAt.IsZero() {
+		query = query.Where("updated_at > ?", lastSyncAt.UTC())
+	}
+	var qsos []model.QSO
+	if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
+		return report, fmt.Errorf("syncer: query DxQSO QSOs: %w", err)
 	}
 
-	report.Message = fmt.Sprintf("uploaded %d QSOs to DxQSO (%d errors)", report.Uploaded, report.Errors)
+	lastAccepted, runErr := s.uploadDxQSOBatches(
+		ctx, logbookID, "", defaultDxQSOEndpoint, vendorToken, stationToken, qsos, &report,
+		func(reason string) {
+			s.disableProviderAccount(ctx, acct.ID, ProviderDxQSO, reason)
+		},
+	)
+	if runErr != nil {
+		report.Message = runErr.Error()
+		s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, lastAccepted != nil, lastAccepted)
+		return report, runErr
+	}
+
+	report.Message = fmt.Sprintf("uploaded %d QSOs to DxQSO (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+	s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, lastAccepted != nil, lastAccepted)
 	s.logger.InfoContext(ctx, "completed DxQSO upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
+		"skipped", report.Skipped,
 		"errors", report.Errors,
 	)
 	return report, nil
 }
 
-type potacatPayload struct {
-	Activator  string `json:"activator"`
-	Spotter    string `json:"spotter"`
-	Frequency  string `json:"frequency"`
-	Mode       string `json:"mode"`
-	Band       string `json:"band"`
-	Reference  string `json:"reference"`
-	Comments   string `json:"comments,omitempty"`
-	QSOStart   string `json:"qso_start"`
-	StationRef string `json:"station_ref,omitempty"`
+func (s *Service) uploadDxQSOBatches(
+	ctx context.Context,
+	logbookID, stationLocationID, endpoint, vendorToken, stationToken string,
+	qsos []model.QSO,
+	report *SyncReport,
+	onAuthFail func(reason string),
+) (*time.Time, error) {
+	var lastAcceptedAt *time.Time
+	for start := 0; start < len(qsos); start += dxqsoMaxBatchSize {
+		if err := ctx.Err(); err != nil {
+			return lastAcceptedAt, err
+		}
+		end := min(start+dxqsoMaxBatchSize, len(qsos))
+		batch := qsos[start:end]
+
+		resp, status, body, err := s.postDxQSOUpload(ctx, endpoint, vendorToken, stationToken, batch)
+		if err != nil {
+			report.Errors += len(batch)
+			s.logger.WarnContext(ctx, "DxQSO upload request failed",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"batch_size", len(batch),
+				"error", err,
+			)
+			return lastAcceptedAt, nil
+		}
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+			authFail, rateLimited, reason := classifyDxQSOError(status, body)
+			report.Errors += len(batch)
+			if authFail {
+				if onAuthFail != nil {
+					onAuthFail(reason)
+				}
+				return lastAcceptedAt, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+			}
+			if rateLimited {
+				s.logger.WarnContext(ctx, "DxQSO rate limited; stopping upload batch",
+					"logbook_id", logbookID,
+					"station_location_id", stationLocationID,
+					"reason", reason,
+				)
+				return lastAcceptedAt, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+			}
+			s.logger.WarnContext(ctx, "DxQSO upload rejected",
+				"logbook_id", logbookID,
+				"station_location_id", stationLocationID,
+				"status", status,
+				"reason", reason,
+			)
+			return lastAcceptedAt, nil
+		}
+
+		accepted := resp.Inserted + resp.Updated + resp.Restored
+		unchanged := resp.Unchanged
+		rejected := resp.Rejected
+		if accepted == 0 && unchanged == 0 && rejected == 0 && len(resp.Results) == 0 {
+			accepted = len(batch)
+		}
+		for _, item := range resp.Results {
+			if strings.EqualFold(item.Action, "rejected") || item.NotLoaded || strings.TrimSpace(item.Reason) != "" {
+				qsoID := ""
+				if item.Index >= 0 && item.Index < len(batch) {
+					qsoID = batch[item.Index].ID
+				}
+				s.logger.WarnContext(ctx, "DxQSO item result warning",
+					"logbook_id", logbookID,
+					"qso_id", qsoID,
+					"index", item.Index,
+					"action", item.Action,
+					"reason", item.Reason,
+					"not_loaded", item.NotLoaded,
+					"own_callsign", item.OwnCallsign,
+					"message", item.Message,
+				)
+			}
+		}
+
+		report.Uploaded += accepted
+		report.Skipped += unchanged
+		report.Errors += rejected
+
+		ts := batch[len(batch)-1].UpdatedAt.UTC()
+		lastAcceptedAt = &ts
+	}
+	return lastAcceptedAt, nil
+}
+
+type potacatContactInput struct {
+	ID              string  `json:"id,omitempty"`
+	ProgramID       string  `json:"programId,omitempty"`
+	Call            string  `json:"call"`
+	StationCallsign string  `json:"stationCallsign,omitempty"`
+	Operator        string  `json:"operator,omitempty"`
+	QSODate         string  `json:"qsoDate"`
+	TimeOn          string  `json:"timeOn"`
+	QSODateOff      string  `json:"qsoDateOff,omitempty"`
+	TimeOff         string  `json:"timeOff,omitempty"`
+	Band            string  `json:"band,omitempty"`
+	Freq            string  `json:"freq,omitempty"`
+	Mode            string  `json:"mode,omitempty"`
+	Submode         string  `json:"submode,omitempty"`
+	RSTSent         string  `json:"rstSent,omitempty"`
+	RSTRcvd         string  `json:"rstRcvd,omitempty"`
+	Gridsquare      string  `json:"gridsquare,omitempty"`
+	MyGridsquare    string  `json:"myGridsquare,omitempty"`
+	Name            string  `json:"name,omitempty"`
+	QTH             string  `json:"qth,omitempty"`
+	State           string  `json:"state,omitempty"`
+	Cnty            string  `json:"cnty,omitempty"`
+	POTARef         string  `json:"potaRef,omitempty"`
+	MyPOTARef       string  `json:"myPotaRef,omitempty"`
+	SOTARef         string  `json:"sotaRef,omitempty"`
+	MySOTARef       string  `json:"mySotaRef,omitempty"`
+	WWFFRef         string  `json:"wwffRef,omitempty"`
+	MyWWFFRef       string  `json:"myWwffRef,omitempty"`
+	IOTA            string  `json:"iota,omitempty"`
+	MyIOTA          string  `json:"myIota,omitempty"`
+	PropMode        string  `json:"propMode,omitempty"`
+	SatName         string  `json:"satName,omitempty"`
+	SatMode         string  `json:"satMode,omitempty"`
+	TXPwr           float64 `json:"txPwr,omitempty"`
+	Comment         string  `json:"comment,omitempty"`
+}
+
+type potacatContactResult struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+type potacatBatchSummary struct {
+	Created   int `json:"created"`
+	Exists    int `json:"exists"`
+	Duplicate int `json:"duplicate"`
+	Skipped   int `json:"skipped"`
+	Errors    int `json:"errors"`
+}
+
+type potacatUploadResponse struct {
+	Status  string               `json:"status"`
+	Data    json.RawMessage      `json:"data"`
+	Summary *potacatBatchSummary `json:"summary"`
+}
+
+type potacatErrorBody struct {
+	Error     string `json:"error"`
+	Message   string `json:"message"`
+	Field     string `json:"field"`
+	Hint      string `json:"hint"`
+	RequestID string `json:"requestId"`
+}
+
+func qsoToPOTACATContact(q model.QSO) potacatContactInput {
+	qsoDate, timeOn := adif.FormatDateTime(q.QSOStart)
+	c := potacatContactInput{
+		ID:              q.ID,
+		ProgramID:       potacatProgramID,
+		Call:            strings.ToUpper(strings.TrimSpace(q.Call)),
+		StationCallsign: strings.ToUpper(strings.TrimSpace(q.StationCallsign)),
+		Operator:        strings.ToUpper(strings.TrimSpace(q.Operator)),
+		QSODate:         qsoDate,
+		TimeOn:          timeOn,
+		Band:            strings.ToLower(strings.TrimSpace(q.Band)),
+		Mode:            strings.ToUpper(strings.TrimSpace(q.Mode)),
+		Submode:         strings.ToUpper(strings.TrimSpace(q.Submode)),
+		RSTSent:         strings.TrimSpace(q.RSTSent),
+		RSTRcvd:         strings.TrimSpace(q.RSTRcvd),
+		Gridsquare:      strings.TrimSpace(q.Grid),
+		MyGridsquare:    strings.TrimSpace(q.MyGridsquare),
+		Name:            strings.TrimSpace(q.Name),
+		QTH:             strings.TrimSpace(q.QTH),
+		State:           strings.TrimSpace(q.State),
+		Cnty:            strings.TrimSpace(q.County),
+		POTARef:         strings.TrimSpace(q.POTARef),
+		MyPOTARef:       strings.TrimSpace(q.MyPOTARef),
+		SOTARef:         strings.TrimSpace(q.SOTARef),
+		MySOTARef:       strings.TrimSpace(q.MySOTARef),
+		WWFFRef:         strings.TrimSpace(q.WWFFRef),
+		MyWWFFRef:       strings.TrimSpace(q.MyWWFFRef),
+		IOTA:            strings.TrimSpace(q.IOTA),
+		MyIOTA:          strings.TrimSpace(q.MyIOTA),
+		PropMode:        strings.ToUpper(strings.TrimSpace(q.PropMode)),
+		SatName:         strings.TrimSpace(q.SatName),
+		SatMode:         strings.TrimSpace(q.SatMode),
+		TXPwr:           q.TXPwr,
+		Comment:         strings.TrimSpace(q.Comment),
+	}
+	if q.QSOEnd != nil && !q.QSOEnd.IsZero() {
+		c.QSODateOff, c.TimeOff = adif.FormatDateTime(*q.QSOEnd)
+	}
+	if q.FreqHz > 0 {
+		c.Freq = radio.FormatHzToMHz(q.FreqHz)
+	}
+	return c
+}
+
+func potacatBatchIdempotencyKey(qsos []model.QSO) string {
+	h := sha256.New()
+	for i, q := range qsos {
+		if i > 0 {
+			_, _ = h.Write([]byte(","))
+		}
+		_, _ = h.Write([]byte(q.ID))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Service) postPOTACAT(
+	ctx context.Context,
+	endpoint, apiKey, idempotencyKey string,
+	payload []byte,
+) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return 0, nil, fmt.Errorf("syncer: build POTACAT request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+trimBearerPrefix(apiKey))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Program-Id", potacatProgramID)
+	if trimmedKey := strings.TrimSpace(idempotencyKey); trimmedKey != "" {
+		req.Header.Set("Idempotency-Key", trimmedKey)
+	}
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	return status, body, err
+}
+
+func classifyPOTACATError(status int, body []byte) (authFail, rateLimited, payloadTooLarge, validationErr bool, parsed potacatErrorBody, reason string) {
+	_ = json.Unmarshal(body, &parsed)
+
+	code := strings.TrimSpace(parsed.Error)
+	msg := strings.TrimSpace(parsed.Message)
+	hint := strings.TrimSpace(parsed.Hint)
+	field := strings.TrimSpace(parsed.Field)
+
+	var parts []string
+	switch {
+	case code != "" && msg != "":
+		parts = append(parts, code+": "+msg)
+	case msg != "":
+		parts = append(parts, msg)
+	case code != "":
+		parts = append(parts, code)
+	}
+	if field != "" {
+		parts = append(parts, "field="+field)
+	}
+	if hint != "" {
+		parts = append(parts, "hint: "+hint)
+	}
+	if len(parts) > 0 {
+		reason = strings.Join(parts, " — ")
+	} else {
+		reason = extractJSONErrorReason(body, fmt.Sprintf("POTACAT rejected request (HTTP %d)", status))
+	}
+
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		authFail = true
+	case http.StatusTooManyRequests:
+		rateLimited = true
+	case http.StatusRequestEntityTooLarge:
+		payloadTooLarge = true
+	case http.StatusUnprocessableEntity:
+		validationErr = true
+	}
+	return authFail, rateLimited, payloadTooLarge, validationErr, parsed, reason
 }
 
 func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncReport, error) {
@@ -337,7 +1100,7 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 	}
 
 	for _, cred := range creds {
-		apiKey := strings.TrimSpace(cred.Secret)
+		apiKey := trimBearerPrefix(cred.Secret)
 		if apiKey == "" {
 			continue
 		}
@@ -346,80 +1109,133 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 			endpoint = defaultPOTACATEndpoint
 		}
 
+		query := s.db.WithContext(ctx).
+			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID)
+		if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
+			query = query.Where("updated_at > ?", cred.LastSyncAt.UTC())
+		}
 		var qsos []model.QSO
-		if err := s.db.WithContext(ctx).
-			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID).
-			Order("qso_start ASC, id ASC").
-			Find(&qsos).Error; err != nil {
+		if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
 			return report, fmt.Errorf("syncer: query POTACAT QSOs: %w", err)
 		}
+		if len(qsos) == 0 {
+			continue
+		}
 
-		for _, q := range qsos {
+		var lastAcceptedAt *time.Time
+		idx := 0
+		for idx < len(qsos) {
 			if err := ctx.Err(); err != nil {
+				s.updateLocationCredSyncState(ctx, cred.ID, err.Error(), "", lastAcceptedAt)
 				return report, err
 			}
 
-			ref := strings.TrimSpace(q.POTARef)
-			if ref == "" {
-				ref = strings.TrimSpace(q.MyPOTARef)
+			// Pack a batch respecting both potacatMaxBatchCount (200) and potacatMaxPayloadBytes (1.9 MB).
+			var payloadBuf bytes.Buffer
+			payloadBuf.WriteString(`{"contacts":[`)
+			batchStart := idx
+			batchCount := 0
+
+			for idx < len(qsos) && batchCount < potacatMaxBatchCount {
+				itemBytes, marshalErr := json.Marshal(qsoToPOTACATContact(qsos[idx]))
+				if marshalErr != nil {
+					report.Errors++
+					idx++
+					continue
+				}
+				extra := len(itemBytes) + 2 // item + closing "]}"
+				if batchCount > 0 {
+					extra++ // leading comma
+				}
+				if batchCount > 0 && payloadBuf.Len()+extra > potacatMaxPayloadBytes {
+					break
+				}
+				if batchCount > 0 {
+					payloadBuf.WriteByte(',')
+				}
+				payloadBuf.Write(itemBytes)
+				batchCount++
+				idx++
 			}
-			if ref == "" {
-				report.Skipped++
+			if batchCount == 0 {
 				continue
 			}
+			payloadBuf.WriteString(`]}`)
+			batch := qsos[batchStart:idx]
 
-			bodyObj := potacatPayload{
-				Activator:  strings.ToUpper(strings.TrimSpace(q.Call)),
-				Spotter:    strings.ToUpper(strings.TrimSpace(q.StationCallsign)),
-				Frequency:  radio.FormatHzToMHz(q.FreqHz),
-				Mode:       strings.ToUpper(strings.TrimSpace(q.Mode)),
-				Band:       strings.ToLower(strings.TrimSpace(q.Band)),
-				Reference:  ref,
-				Comments:   strings.TrimSpace(q.Comment),
-				QSOStart:   q.QSOStart.UTC().Format(time.RFC3339),
-				StationRef: strings.TrimSpace(q.MyPOTARef),
-			}
-			rawJSON, err := json.Marshal(bodyObj)
-			if err != nil {
-				report.Errors++
-				continue
-			}
-
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawJSON))
-			if err != nil {
-				report.Errors++
-				continue
-			}
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-			req.Header.Set("Content-Type", "application/json")
-
-			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-			if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
-				reason := extractJSONErrorReason(body, fmt.Sprintf("POTACAT rejected credentials (HTTP %d)", status))
-				s.disableLocationCredential(ctx, cred.ID, locCredPOTACAT, reason)
-				report.Errors++
+			status, body, reqErr := s.postPOTACAT(ctx, endpoint, apiKey, potacatBatchIdempotencyKey(batch), payloadBuf.Bytes())
+			if reqErr != nil {
+				report.Errors += len(batch)
+				s.logger.WarnContext(ctx, "POTACAT upload request failed",
+					"logbook_id", logbookID,
+					"station_location_id", cred.StationLocationID,
+					"batch_size", len(batch),
+					"error", reqErr,
+				)
 				break
 			}
-			if err == nil && status == http.StatusTooManyRequests {
-				report.Errors++
+
+			if status == http.StatusOK || status == http.StatusCreated {
+				tallyPOTACATResponse(body, len(batch), &report)
+				ts := batch[len(batch)-1].UpdatedAt.UTC()
+				lastAcceptedAt = &ts
+				continue
+			}
+
+			authFail, rateLimited, payloadTooLarge, validationErr, parsedErr, reason := classifyPOTACATError(status, body)
+			report.Errors += len(batch)
+			if authFail {
+				s.disableLocationCredential(ctx, cred.ID, locCredPOTACAT, reason)
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Message = reason
+				return report, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+			}
+			if rateLimited {
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Message = reason
 				s.logger.WarnContext(ctx, "POTACAT rate limited; stopping upload batch",
 					"logbook_id", logbookID,
-					"qso_id", q.ID,
+					"station_location_id", cred.StationLocationID,
+					"request_id", parsedErr.RequestID,
+					"reason", reason,
+				)
+				return report, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+			}
+			if payloadTooLarge {
+				s.logger.WarnContext(ctx, "POTACAT payload too large; stopping upload batch",
+					"logbook_id", logbookID,
+					"station_location_id", cred.StationLocationID,
+					"batch_size", len(batch),
+					"request_id", parsedErr.RequestID,
+					"reason", reason,
 				)
 				break
 			}
-			if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
-				report.Errors++
-				s.logger.WarnContext(ctx, "POTACAT upload failed",
+			if validationErr {
+				s.logger.WarnContext(ctx, "POTACAT batch validation failed; continuing",
 					"logbook_id", logbookID,
-					"qso_id", q.ID,
-					"status", status,
-					"error", err,
+					"station_location_id", cred.StationLocationID,
+					"batch_size", len(batch),
+					"field", parsedErr.Field,
+					"hint", parsedErr.Hint,
+					"request_id", parsedErr.RequestID,
+					"reason", reason,
 				)
 				continue
 			}
-			report.Uploaded++
+
+			s.logger.WarnContext(ctx, "POTACAT upload failed",
+				"logbook_id", logbookID,
+				"station_location_id", cred.StationLocationID,
+				"status", status,
+				"request_id", parsedErr.RequestID,
+				"reason", reason,
+			)
+			break
 		}
+
+		credMsg := fmt.Sprintf("uploaded %d QSOs to POTACAT (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAcceptedAt)
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to POTACAT (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
@@ -430,6 +1246,43 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 		"errors", report.Errors,
 	)
 	return report, nil
+}
+
+func tallyPOTACATResponse(body []byte, batchSize int, report *SyncReport) {
+	var resp potacatUploadResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		report.Uploaded += batchSize
+		return
+	}
+	if resp.Summary != nil {
+		report.Uploaded += resp.Summary.Created
+		report.Skipped += resp.Summary.Exists + resp.Summary.Duplicate + resp.Summary.Skipped
+		report.Errors += resp.Summary.Errors
+		return
+	}
+	trimmedData := bytes.TrimSpace(resp.Data)
+	if len(trimmedData) > 0 && trimmedData[0] == '[' {
+		var items []potacatContactResult
+		if err := json.Unmarshal(trimmedData, &items); err == nil && len(items) > 0 {
+			for _, item := range items {
+				switch strings.ToLower(strings.TrimSpace(item.Status)) {
+				case "exists", "duplicate", "skipped":
+					report.Skipped++
+				case "error", "failed", "rejected":
+					report.Errors++
+				default:
+					report.Uploaded++
+				}
+			}
+			return
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(resp.Status)) {
+	case "exists", "duplicate":
+		report.Skipped += batchSize
+	default:
+		report.Uploaded += batchSize
+	}
 }
 
 func (s *Service) uploadDCL(ctx context.Context, logbookID string) (SyncReport, error) {
@@ -504,7 +1357,7 @@ func (s *Service) uploadDCL(ctx context.Context, logbookID string) (SyncReport, 
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to DCL (%d errors)", report.Uploaded, report.Errors)
-	s.updateLinkSyncState(ctx, link.ID, report.Message, now)
+	s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, true, &now)
 	s.logger.InfoContext(ctx, "completed DCL upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
@@ -520,7 +1373,7 @@ func (s *Service) postDCLBatch(
 	now time.Time,
 	report *SyncReport,
 ) error {
-	payload := s.formatQSOsAsADIF(qsos, nil)
+	payload := s.formatQSOsAsADIF(qsos, nil, nil)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(payload))
 	if err != nil {
 		report.Errors += len(qsos)
@@ -558,6 +1411,18 @@ func (s *Service) postDCLBatch(
 	return nil
 }
 
+func isQO100Endpoint(endpoint string) bool {
+	if u, err := url.Parse(strings.TrimSpace(endpoint)); err == nil && u.Hostname() != "" {
+		return strings.Contains(strings.ToLower(u.Hostname()), "qo100dx.club")
+	}
+	return strings.Contains(strings.ToLower(endpoint), "qo100dx.club")
+}
+
+func isQO100QSO(q model.QSO) bool {
+	return strings.EqualFold(strings.TrimSpace(q.PropMode), "SAT") &&
+		strings.EqualFold(strings.TrimSpace(q.SatName), "QO-100")
+}
+
 func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderWebADIF, Direction: "upload"}
 
@@ -583,40 +1448,87 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 			endpoint += "/qso"
 		}
 
-		var qsos []model.QSO
-		if err := s.db.WithContext(ctx).
-			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID).
-			Order("qso_start ASC, id ASC").
-			Find(&qsos).Error; err != nil {
-			return report, fmt.Errorf("syncer: query WebADIF QSOs: %w", err)
+		query := s.db.WithContext(ctx).
+			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID)
+		if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
+			query = query.Where("updated_at > ?", cred.LastSyncAt.UTC())
+		}
+		if isQO100Endpoint(endpoint) {
+			query = query.Where("UPPER(prop_mode) = ? AND UPPER(sat_name) = ?", "SAT", "QO-100")
 		}
 
+		var qsos []model.QSO
+		if err := query.Order("updated_at ASC, id ASC").Find(&qsos).Error; err != nil {
+			return report, fmt.Errorf("syncer: query WebADIF QSOs: %w", err)
+		}
+		if len(qsos) == 0 {
+			continue
+		}
+
+		var lastAcceptedAt *time.Time
 		for _, q := range qsos {
 			if err := ctx.Err(); err != nil {
+				s.updateLocationCredSyncState(ctx, cred.ID, err.Error(), "", lastAcceptedAt)
 				return report, err
 			}
 
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(formatQSOAsADIF(q)))
 			if err != nil {
 				report.Errors++
-				continue
+				break
 			}
 			req.Header.Set("X-API-Key", apiKey)
 			req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
-			status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-			if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
+			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+			if err != nil {
+				report.Errors++
+				s.logger.WarnContext(ctx, "WebADIF QSO upload request failed",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"error", err,
+				)
+				break
+			}
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected credentials (HTTP %d)", status))
+				s.disableLocationCredential(ctx, cred.ID, locCredWebADIF, reason)
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Errors++
+				report.Message = reason
+				return report, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+			}
+			if status == http.StatusTooManyRequests {
+				reason := extractJSONErrorReason(body, "WebADIF rate limited QSO upload (HTTP 429)")
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Errors++
+				report.Message = reason
+				s.logger.WarnContext(ctx, "WebADIF rate limited; stopping upload batch",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"reason", reason,
+				)
+				return report, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+			}
+			if status < http.StatusOK || status >= http.StatusMultipleChoices {
+				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected QSO (HTTP %d)", status))
 				report.Errors++
 				s.logger.WarnContext(ctx, "WebADIF QSO upload failed",
 					"logbook_id", logbookID,
 					"qso_id", q.ID,
 					"status", status,
-					"error", err,
+					"reason", reason,
 				)
-				continue
+				break
 			}
+
 			report.Uploaded++
+			ts := q.UpdatedAt.UTC()
+			lastAcceptedAt = &ts
 		}
+
+		credMsg := fmt.Sprintf("uploaded %d QSOs to WebADIF (%d errors)", report.Uploaded, report.Errors)
+		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAcceptedAt)
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to WebADIF (%d errors)", report.Uploaded, report.Errors)

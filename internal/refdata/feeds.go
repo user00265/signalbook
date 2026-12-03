@@ -3,6 +3,8 @@ package refdata
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -13,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -27,7 +31,11 @@ const (
 	feedKeyContestCalendar = "contest_calendar"
 	feedKeyDXpeditions     = "dxpeditions"
 	feedKeyAMSATStatus     = "amsat_status"
+	feedKeyHamsatUpcoming  = "hamsat_upcoming"
 
+	hamsatCacheTTL         = 10 * time.Minute
+	hamsatLeasePrefix      = "refdata:hamsat:"
+	hamsatLeaseTTL         = 30 * time.Second
 	maxHamsatResponseBytes = 10 << 20
 )
 
@@ -305,15 +313,103 @@ func (s *Service) SyncAMSATStatus(ctx context.Context) (string, error) {
 	return fmt.Sprintf("synced AMSAT status (%d bytes)", len(trimmed)), nil
 }
 
-// FetchHamsatUpcoming fetches upcoming satellite activation alerts from Hamsat.
-// If bearerToken is non-empty, it is sent as an Authorization Bearer header.
+// FetchHamsatUpcoming returns upcoming satellite activation alerts from Hamsat,
+// backed by a 10-minute feed_caches entry and a short distributed lease.
+// If bearerToken is non-empty, it is sent as an Authorization Bearer header and
+// cached under a token-scoped key. On upstream failure, any cached stale payload
+// is returned instead of failing.
 func (s *Service) FetchHamsatUpcoming(ctx context.Context, bearerToken string) ([]byte, error) {
+	token := strings.TrimSpace(bearerToken)
+	cacheKey := feedKeyHamsatUpcoming
+	if token != "" {
+		sum := sha256.Sum256([]byte(token))
+		cacheKey = feedKeyHamsatUpcoming + ":" + hex.EncodeToString(sum[:8])
+	}
+
+	var stalePayload []byte
+	if s.db != nil {
+		if cached, err := s.GetFeedCache(ctx, cacheKey); err == nil {
+			if payload := strings.TrimSpace(cached.Payload); payload != "" {
+				stalePayload = []byte(payload)
+				if !cached.Stale && time.Since(cached.FetchedAt) < hamsatCacheTTL {
+					return stalePayload, nil
+				}
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) && s.logger != nil {
+			s.logger.WarnContext(ctx, "failed to load Hamsat feed cache", "key", cacheKey, "err", err)
+		}
+	}
+
+	if s.leases != nil {
+		leaseName := hamsatLeasePrefix + cacheKey
+		holderID := s.instanceID()
+		acquired, leaseErr := s.leases.Acquire(ctx, leaseName, holderID, hamsatLeaseTTL)
+		if leaseErr != nil {
+			if s.logger != nil {
+				s.logger.WarnContext(ctx, "failed to acquire Hamsat lease", "lease", leaseName, "err", leaseErr)
+			}
+			if len(stalePayload) > 0 {
+				return stalePayload, nil
+			}
+		} else if !acquired {
+			if len(stalePayload) > 0 {
+				return stalePayload, nil
+			}
+			return nil, errors.New("refdata: Hamsat fetch already in progress")
+		} else {
+			defer func() {
+				if relErr := s.leases.Release(context.WithoutCancel(ctx), leaseName, holderID); relErr != nil && s.logger != nil {
+					s.logger.WarnContext(ctx, "failed to release Hamsat lease", "lease", leaseName, "err", relErr)
+				}
+			}()
+
+			// Re-check cache after acquiring the lease in case another replica just refreshed it.
+			if s.db != nil {
+				if cached, err := s.GetFeedCache(ctx, cacheKey); err == nil {
+					if payload := strings.TrimSpace(cached.Payload); payload != "" {
+						stalePayload = []byte(payload)
+						if !cached.Stale && time.Since(cached.FetchedAt) < hamsatCacheTTL {
+							return stalePayload, nil
+						}
+					}
+				}
+			}
+		}
+	}
+
+	trimmed, fetchErr := s.fetchHamsatUpcomingHTTP(ctx, token)
+	if fetchErr != nil {
+		if s.db != nil {
+			s.markFeedStale(ctx, cacheKey, fetchErr)
+		}
+		if len(stalePayload) > 0 {
+			if s.logger != nil {
+				s.logger.WarnContext(ctx, "serving stale Hamsat cache after upstream error", "key", cacheKey, "err", fetchErr)
+			}
+			return stalePayload, nil
+		}
+		return nil, fetchErr
+	}
+
+	if s.db != nil {
+		if cacheErr := s.upsertFeedCache(ctx, cacheKey, string(trimmed), time.Now().UTC()); cacheErr != nil && s.logger != nil {
+			s.logger.WarnContext(ctx, "failed to cache Hamsat upcoming feed", "key", cacheKey, "err", cacheErr)
+		}
+	}
+	return trimmed, nil
+}
+
+func (s *Service) fetchHamsatUpcomingHTTP(ctx context.Context, token string) ([]byte, error) {
+	if s.httpClient == nil {
+		return nil, errors.New("http client is required")
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hamsatUpcomingURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("refdata: build Hamsat request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	if token := strings.TrimSpace(bearerToken); token != "" {
+	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
@@ -324,7 +420,12 @@ func (s *Service) FetchHamsatUpcoming(ctx context.Context, bearerToken string) (
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("refdata: Hamsat returned HTTP %d", resp.StatusCode)
+		ra, _ := httpx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return nil, &HTTPStatusError{
+			URL:        hamsatUpcomingURL,
+			StatusCode: resp.StatusCode,
+			RetryAfter: ra,
+		}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHamsatResponseBytes+1))

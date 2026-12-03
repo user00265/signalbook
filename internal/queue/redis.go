@@ -66,7 +66,7 @@ func (q *RedisQueue) Enqueue(ctx context.Context, taskType string, payload []byt
 
 	taskOpts := []asynq.Option{
 		asynq.TaskID(jobID),
-		asynq.MaxRetry(maxAttempts),
+		asynq.MaxRetry(max(0, maxAttempts-1)),
 		asynq.Queue(defaultRedisQueue),
 		asynq.Retention(defaultCompletedRetain),
 	}
@@ -108,10 +108,20 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 			Payload:     task.Payload(),
 			Status:      StatusRunning,
 			Attempts:    retried + 1,
-			MaxAttempts: maxRetry,
+			MaxAttempts: maxRetry + 1,
 		}
 		err := handler(taskCtx, job)
 		if err != nil {
+			if errors.Is(err, ErrNoRetry) {
+				q.logger.ErrorContext(taskCtx, "job failed permanently",
+					"job_id", job.ID,
+					"task_type", job.TaskType,
+					"attempt", job.Attempts,
+					"max_attempts", job.MaxAttempts,
+					"error", err,
+				)
+				return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
+			}
 			if retried < maxRetry {
 				q.logger.WarnContext(taskCtx, "job failed and will retry",
 					"job_id", job.ID,
@@ -257,7 +267,7 @@ func jobFromTaskInfo(info *asynq.TaskInfo) Job {
 		Payload:     info.Payload,
 		Status:      mapTaskState(info.State),
 		Attempts:    info.Retried,
-		MaxAttempts: info.MaxRetry,
+		MaxAttempts: info.MaxRetry + 1,
 		LastError:   info.LastErr,
 		RunAt:       runAt,
 		CreatedAt:   createdAt,

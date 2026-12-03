@@ -135,24 +135,12 @@ func (s *Service) SatellitesData(
 
 	// 3. Load worked/confirmed satellite grids and annotate Hamsat activations.
 	satGrids := s.loadSatelliteGridStatus(ctx, logbookIDs)
-	var rawHamsat []byte
 	if refData != nil {
-		if body, err := refData.FetchHamsatUpcoming(ctx, hamsatBearer); err == nil {
-			rawHamsat = body
+		if rawHamsat, err := refData.FetchHamsatUpcoming(ctx, hamsatBearer); err == nil && len(rawHamsat) > 0 {
+			alerts := parseHamsatAlerts(rawHamsat, satGrids)
+			s.enrichHamsatLoTW(ctx, alerts)
+			resp.HamsatAlerts = alerts
 		}
-	}
-	if len(rawHamsat) == 0 {
-		var hamsatCache model.FeedCache
-		if err := s.db.WithContext(ctx).
-			Where("feed_key = ?", "hamsat_upcoming").
-			First(&hamsatCache).Error; err == nil && strings.TrimSpace(hamsatCache.Payload) != "" {
-			rawHamsat = []byte(hamsatCache.Payload)
-		}
-	}
-	if len(rawHamsat) > 0 {
-		alerts := parseHamsatAlerts(rawHamsat, satGrids)
-		s.enrichHamsatLoTW(ctx, alerts)
-		resp.HamsatAlerts = alerts
 	}
 
 	return resp, nil

@@ -32,9 +32,10 @@ const (
 	sourceQRZRu   = "QRZ.ru"
 	sourceCallook = "Callook.info"
 
-	ownerTypeUser     = "user"
-	redisKeyPrefix    = "signalbook:callbook:"
-	reapMinInterval   = 15 * time.Minute
+	ownerTypeUser   = "user"
+	redisKeyPrefix  = "signalbook:callbook:"
+	reapMinInterval = 15 * time.Minute
+	sessionTTL      = 55 * time.Minute
 )
 
 // providerPriority defines the order in which configured callbook providers are queried.
@@ -47,18 +48,25 @@ var providerPriority = []string{
 // ErrNotFound reports that no callbook provider returned a record for the callsign.
 var ErrNotFound = errors.New("callbook: callsign not found")
 
+// ErrProvidersUnavailable reports that every attempted callbook provider failed transiently.
+var ErrProvidersUnavailable = errors.New("callbook: all upstream providers failed")
+
 // Result holds normalized operator and station metadata returned by a callbook lookup.
 type Result struct {
-	Callsign string `json:"callsign"`
-	Name     string `json:"name"`
-	QTH      string `json:"qth"`
-	Grid     string `json:"grid"`
-	State    string `json:"state"`
-	County   string `json:"county"`
-	Country  string `json:"country"`
-	DXCC     int    `json:"dxcc"`
-	CQZone   int    `json:"cq_zone"`
-	ITUZone  int    `json:"itu_zone"`
+	Callsign string   `json:"callsign"`
+	Name     string   `json:"name"`
+	QTH      string   `json:"qth"`
+	Grid     string   `json:"grid"`
+	State    string   `json:"state"`
+	County   string   `json:"county"`
+	Country  string   `json:"country"`
+	DXCC     int      `json:"dxcc"`
+	CQZone   int      `json:"cq_zone"`
+	ITUZone  int      `json:"itu_zone"`
+	IOTA     string   `json:"iota,omitempty"`
+	DOK      string   `json:"dok,omitempty"`
+	Lat      *float64 `json:"lat,omitempty"`
+	Lon      *float64 `json:"lon,omitempty"`
 	Email    string   `json:"email"`
 	QSLInfo  string   `json:"qsl_info"`
 	ImageURL string   `json:"image_url"`
@@ -71,6 +79,12 @@ type sessionKey struct {
 	username string
 }
 
+type sessionEntry struct {
+	key       string
+	expiresAt time.Time
+	warnings  []string
+}
+
 // Service performs callsign lookups across configured user callbook accounts
 // and falls back to the keyless Callook.info API. Results are cached in
 // Redis/Valkey (with native TTL) when configured, or in the database
@@ -80,27 +94,39 @@ type Service struct {
 	redis      *redis.Client
 	httpClient *http.Client
 	settings   *settings.Service
+	version    string
 	logger     *slog.Logger
 
-	mu       sync.RWMutex
-	sessions map[sessionKey]string
-	lastReap time.Time
+	mu        sync.RWMutex
+	sessions  map[sessionKey]sessionEntry
+	authLocks map[sessionKey]*sync.Mutex
+	lastReap  time.Time
 }
 
 // NewService constructs a callbook Service using the shared injected *http.Client.
 // redisClient is optional; when nil, callbook caching falls back to the SQL database.
-func NewService(db *gorm.DB, redisClient *redis.Client, httpClient *http.Client, settingsSvc *settings.Service, logger *slog.Logger) *Service {
+func NewService(db *gorm.DB, redisClient *redis.Client, httpClient *http.Client, settingsSvc *settings.Service, version string, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	version = strings.TrimSpace(version)
+	if version == "" {
+		version = "dev"
 	}
 	return &Service{
 		db:         db,
 		redis:      redisClient,
 		httpClient: httpClient,
 		settings:   settingsSvc,
+		version:    version,
 		logger:     logger,
-		sessions:   make(map[sessionKey]string),
+		sessions:   make(map[sessionKey]sessionEntry),
+		authLocks:  make(map[sessionKey]*sync.Mutex),
 	}
+}
+
+func (s *Service) agentString() string {
+	return "signalbook/" + s.version
 }
 
 // Lookup resolves callsign metadata for userID by querying configured XML callbook
@@ -147,7 +173,11 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 
 	byProvider := make(map[string]model.ProviderAccount, len(accounts))
 	for _, acct := range accounts {
-		if acct.Username == "" || acct.Secret == "" {
+		if strings.TrimSpace(acct.Secret) == "" {
+			continue
+		}
+		isHamQTHKey := acct.Provider == providerHamQTH && isHamQTHAPIKey(acct.Secret)
+		if strings.TrimSpace(acct.Username) == "" && !isHamQTHKey {
 			continue
 		}
 		if _, exists := byProvider[acct.Provider]; !exists {
@@ -178,17 +208,22 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", call)
 	}
 
-	storeCache := func(r Result, warnings []string) Result {
+	storeCache := func(r Result, warnList []string) Result {
+		providerWarnings := r.Warnings
 		if ttlSec > 0 {
 			toStore := r
 			toStore.Warnings = nil
 			s.setCached(ctx, cacheKey, toStore, time.Duration(ttlSec)*time.Second)
 		}
-		r.Warnings = warnings
+		r.Warnings = mergeWarnings(warnList, providerWarnings)
 		return r
 	}
 
-	var warnings []string
+	var (
+		warnings           []string
+		notFoundCount      int
+		transientFailCount int
+	)
 	for _, name := range order {
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "callook":
@@ -196,9 +231,22 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 			if err == nil {
 				return storeCache(res, warnings), nil
 			}
-			if !errors.Is(err, ErrNotFound) && ctx.Err() == nil {
-				s.logger.WarnContext(ctx, "callook fallback lookup failed", "callsign", call, "error", err)
+			if errors.Is(err, errCallookSkipped) {
+				continue
 			}
+			if errors.Is(err, ErrNotFound) {
+				notFoundCount++
+				continue
+			}
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			transientFailCount++
+			var twErr *transientWarningError
+			if errors.As(err, &twErr) {
+				warnings = appendUniqueWarning(warnings, twErr.Message)
+			}
+			s.logger.WarnContext(ctx, "callook fallback lookup failed", "callsign", call, "error", err)
 		case "qrz", "qrz_xml", "hamqth", "qrzru", "qrzru_xml":
 			provKey := normalizeProviderKey(name)
 			acct, ok := byProvider[provKey]
@@ -206,7 +254,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 				continue
 			}
 			if acct.Disabled {
-				warnings = append(warnings, formatDisabledWarning(acct))
+				warnings = appendUniqueWarning(warnings, formatDisabledWarning(acct))
 				continue
 			}
 			res, err := s.lookupProvider(ctx, acct, call)
@@ -214,6 +262,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 				return storeCache(res, warnings), nil
 			}
 			if errors.Is(err, ErrNotFound) {
+				notFoundCount++
 				continue
 			}
 			if ctx.Err() != nil {
@@ -226,7 +275,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 				acct.Disabled = true
 				acct.DisabledReason = authErr.Message
 				acct.BlockedUntil = authErr.BlockedUntil
-				warnings = append(warnings, formatDisabledWarning(acct))
+				warnings = appendUniqueWarning(warnings, formatDisabledWarning(acct))
 				s.logger.WarnContext(ctx, "callbook account disabled after auth rejection",
 					"provider", provKey,
 					"account_id", acct.ID,
@@ -234,6 +283,11 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 					"reason", authErr.Message,
 				)
 				continue
+			}
+			transientFailCount++
+			var twErr *transientWarningError
+			if errors.As(err, &twErr) {
+				warnings = appendUniqueWarning(warnings, twErr.Message)
 			}
 			s.logger.WarnContext(ctx, "callbook provider lookup failed",
 				"provider", provKey,
@@ -243,7 +297,10 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		}
 	}
 
-	return Result{}, ErrNotFound
+	if transientFailCount > 0 && notFoundCount == 0 {
+		return Result{Warnings: warnings}, ErrProvidersUnavailable
+	}
+	return Result{Warnings: warnings}, ErrNotFound
 }
 
 // ClearSession removes any cached upstream session token for a callbook account.
@@ -303,10 +360,51 @@ func providerDisplayName(provider string) string {
 func formatDisabledWarning(acct model.ProviderAccount) string {
 	name := providerDisplayName(acct.Provider)
 	reason := strings.TrimSpace(acct.DisabledReason)
+	if acct.BlockedUntil != nil {
+		unblock := acct.BlockedUntil.UTC()
+		if unblock.After(time.Now().UTC()) {
+			untilStr := unblock.Format("2006-01-02 15:04 UTC")
+			if reason != "" {
+				return fmt.Sprintf("%s login disabled (%s). Blocked until %s. Update credentials in Settings → Callbook & Preferences.", name, reason, untilStr)
+			}
+			return fmt.Sprintf("%s login is disabled until %s. Update credentials in Settings → Callbook & Preferences.", name, untilStr)
+		}
+		if reason != "" {
+			return fmt.Sprintf("%s login disabled (%s). Block has expired; re-enable or update credentials in Settings → Callbook & Preferences.", name, reason)
+		}
+		return fmt.Sprintf("%s login is disabled. Block has expired; re-enable or update credentials in Settings → Callbook & Preferences.", name)
+	}
 	if reason != "" {
 		return fmt.Sprintf("%s login disabled (%s). Update credentials in Settings → Callbook & Preferences.", name, reason)
 	}
 	return fmt.Sprintf("%s login is disabled. Re-enable or update credentials in Settings → Callbook & Preferences.", name)
+}
+
+func appendUniqueWarning(existing []string, msg string) []string {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return existing
+	}
+	for _, w := range existing {
+		if w == msg {
+			return existing
+		}
+	}
+	return append(existing, msg)
+}
+
+func mergeWarnings(groups ...[]string) []string {
+	var out []string
+	for _, g := range groups {
+		for _, msg := range g {
+			out = appendUniqueWarning(out, msg)
+		}
+	}
+	return out
+}
+
+func isHamQTHAPIKey(secret string) bool {
+	return strings.HasPrefix(strings.TrimSpace(secret), "hqk_")
 }
 
 func disabledWarningsBeforeSource(order []string, byProvider map[string]model.ProviderAccount, source string) []string {
@@ -359,17 +457,60 @@ func (s *Service) lookupProvider(ctx context.Context, acct model.ProviderAccount
 	}
 }
 
-func (s *Service) getSession(provider, username string) (string, bool) {
+func (s *Service) authLockFor(provider, username string) *sync.Mutex {
+	k := sessionKey{provider: provider, username: username}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	key, ok := s.sessions[sessionKey{provider: provider, username: username}]
-	return key, ok && key != ""
-}
-
-func (s *Service) setSession(provider, username, key string) {
+	l, ok := s.authLocks[k]
+	s.mu.RUnlock()
+	if ok {
+		return l
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[sessionKey{provider: provider, username: username}] = key
+	if l, ok = s.authLocks[k]; ok {
+		return l
+	}
+	l = &sync.Mutex{}
+	s.authLocks[k] = l
+	return l
+}
+
+func (s *Service) getSession(provider, username string) (sessionEntry, bool) {
+	s.mu.RLock()
+	entry, ok := s.sessions[sessionKey{provider: provider, username: username}]
+	s.mu.RUnlock()
+	if !ok || entry.key == "" {
+		return sessionEntry{}, false
+	}
+	if !entry.expiresAt.IsZero() && !time.Now().UTC().Before(entry.expiresAt) {
+		return sessionEntry{}, false
+	}
+	if len(entry.warnings) > 0 {
+		copied := make([]string, len(entry.warnings))
+		copy(copied, entry.warnings)
+		entry.warnings = copied
+	}
+	return entry, true
+}
+
+func (s *Service) setSession(provider, username, key string, ttl time.Duration, warnings []string) sessionEntry {
+	if ttl <= 0 {
+		ttl = sessionTTL
+	}
+	var cloned []string
+	if len(warnings) > 0 {
+		cloned = make([]string, len(warnings))
+		copy(cloned, warnings)
+	}
+	entry := sessionEntry{
+		key:       key,
+		expiresAt: time.Now().UTC().Add(ttl),
+		warnings:  cloned,
+	}
+	s.mu.Lock()
+	s.sessions[sessionKey{provider: provider, username: username}] = entry
+	s.mu.Unlock()
+	return entry
 }
 
 func (s *Service) clearSession(provider, username string) {

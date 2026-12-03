@@ -16,6 +16,9 @@ type StationLocationCredential struct {
 	Disabled          bool       `gorm:"not null;default:false" json:"disabled"`
 	DisabledReason    string     `gorm:"type:text" json:"disabled_reason"`
 	DisabledAt        *time.Time `gorm:"" json:"disabled_at"`
+	LastSyncAt        *time.Time `gorm:"" json:"last_sync_at"`
+	LastSyncResult    string     `gorm:"type:text" json:"last_sync_result"`
+	SyncCursor        string     `gorm:"type:varchar(255);not null;default:''" json:"sync_cursor"`
 	CreatedAt         time.Time  `gorm:"not null" json:"created_at"`
 	UpdatedAt         time.Time  `gorm:"not null" json:"updated_at"`
 }

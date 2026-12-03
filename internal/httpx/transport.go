@@ -30,45 +30,136 @@ func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return t.next.RoundTrip(req)
 }
 
-type rateLimitTransport struct {
-	next     http.RoundTripper
-	mu       sync.RWMutex
-	limiters map[string]*rate.Limiter
+type limitEntry struct {
+	limiter *rate.Limiter
+	sem     chan struct{}
 }
 
-func newRateLimitTransport(next http.RoundTripper, limits map[string]HostLimit) *rateLimitTransport {
-	limiters := make(map[string]*rate.Limiter, len(limits))
-	for host, lim := range limits {
-		key := strings.ToLower(strings.TrimSpace(host))
-		if key == "" || lim.RequestsPerSecond <= 0 {
+type rateLimitTransport struct {
+	next       http.RoundTripper
+	mu         sync.RWMutex
+	hostLimits map[string]*limitEntry
+	pathLimits map[string]*limitEntry
+}
+
+func buildLimitEntries(limits map[string]HostLimit) map[string]*limitEntry {
+	entries := make(map[string]*limitEntry, len(limits))
+	for rawKey, lim := range limits {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if key == "" {
 			continue
 		}
-		burst := lim.Burst
-		if burst <= 0 {
-			burst = max(1, int(math.Ceil(lim.RequestsPerSecond)))
+		var entry limitEntry
+		if lim.RequestsPerSecond > 0 {
+			burst := lim.Burst
+			if burst <= 0 {
+				burst = max(1, int(math.Ceil(lim.RequestsPerSecond)))
+			}
+			entry.limiter = rate.NewLimiter(rate.Limit(lim.RequestsPerSecond), burst)
 		}
-		limiters[key] = rate.NewLimiter(rate.Limit(lim.RequestsPerSecond), burst)
+		if lim.MaxConcurrency > 0 {
+			entry.sem = make(chan struct{}, lim.MaxConcurrency)
+		}
+		if entry.limiter == nil && entry.sem == nil {
+			continue
+		}
+		entries[key] = &entry
 	}
+	return entries
+}
+
+func newRateLimitTransport(next http.RoundTripper, hostLimits, pathLimits map[string]HostLimit) *rateLimitTransport {
 	return &rateLimitTransport{
-		next:     next,
-		limiters: limiters,
+		next:       next,
+		hostLimits: buildLimitEntries(hostLimits),
+		pathLimits: buildLimitEntries(pathLimits),
 	}
+}
+
+func acquireSem(ctx context.Context, sem chan struct{}) error {
+	if sem == nil {
+		return nil
+	}
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type releaseReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	release func()
+}
+
+func (r *releaseReadCloser) Close() error {
+	err := r.ReadCloser.Close()
+	r.once.Do(r.release)
+	return err
 }
 
 func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL != nil {
-		host := strings.ToLower(req.URL.Hostname())
-		t.mu.RLock()
-		limiter := t.limiters[host]
-		t.mu.RUnlock()
+	if req.URL == nil {
+		return t.next.RoundTrip(req)
+	}
 
-		if limiter != nil {
-			if err := limiter.Wait(req.Context()); err != nil {
-				return nil, err
-			}
+	host := strings.ToLower(req.URL.Hostname())
+	hostPath := strings.ToLower(host + req.URL.Path)
+
+	t.mu.RLock()
+	hostEntry := t.hostLimits[host]
+	pathEntry := t.pathLimits[hostPath]
+	t.mu.RUnlock()
+
+	ctx := req.Context()
+	var acquired []chan struct{}
+	releaseAll := func() {
+		for i := len(acquired) - 1; i >= 0; i-- {
+			<-acquired[i]
 		}
 	}
-	return t.next.RoundTrip(req)
+
+	if hostEntry != nil && hostEntry.sem != nil {
+		if err := acquireSem(ctx, hostEntry.sem); err != nil {
+			return nil, err
+		}
+		acquired = append(acquired, hostEntry.sem)
+	}
+	if pathEntry != nil && pathEntry.sem != nil {
+		if err := acquireSem(ctx, pathEntry.sem); err != nil {
+			releaseAll()
+			return nil, err
+		}
+		acquired = append(acquired, pathEntry.sem)
+	}
+
+	if hostEntry != nil && hostEntry.limiter != nil {
+		if err := hostEntry.limiter.Wait(ctx); err != nil {
+			releaseAll()
+			return nil, err
+		}
+	}
+	if pathEntry != nil && pathEntry.limiter != nil {
+		if err := pathEntry.limiter.Wait(ctx); err != nil {
+			releaseAll()
+			return nil, err
+		}
+	}
+
+	resp, err := t.next.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		releaseAll()
+		return resp, err
+	}
+	if len(acquired) > 0 {
+		resp.Body = &releaseReadCloser{
+			ReadCloser: resp.Body,
+			release:    releaseAll,
+		}
+	}
+	return resp, nil
 }
 
 type retryTransport struct {
@@ -135,7 +226,10 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 
-		delay := t.retryDelay(resp, attempt)
+		delay, ok := t.retryDelay(resp, attempt)
+		if !ok {
+			return resp, nil
+		}
 		status := resp.StatusCode
 		drainAndClose(resp.Body)
 
@@ -158,7 +252,19 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
+func isSafeMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
+}
+
 func canRetryRequest(req *http.Request) bool {
+	if !isSafeMethod(req.Method) {
+		return false
+	}
 	if req.Body == nil || req.Body == http.NoBody {
 		return true
 	}
@@ -169,14 +275,14 @@ func shouldRetryStatus(code int) bool {
 	return code == http.StatusTooManyRequests || (code >= http.StatusInternalServerError && code <= 599)
 }
 
-func (t *retryTransport) retryDelay(resp *http.Response, attempt int) time.Duration {
-	if ra, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok {
+func (t *retryTransport) retryDelay(resp *http.Response, attempt int) (time.Duration, bool) {
+	if ra, ok := ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok {
 		if ra > t.maxBackoff {
-			return t.maxBackoff
+			return 0, false
 		}
-		return ra
+		return ra, true
 	}
-	return t.backoffDelay(attempt)
+	return t.backoffDelay(attempt), true
 }
 
 func (t *retryTransport) backoffDelay(attempt int) time.Duration {
@@ -200,7 +306,9 @@ func (t *retryTransport) backoffDelay(attempt int) time.Duration {
 	return half + time.Duration(rand.Int64N(int64(half)+1))
 }
 
-func parseRetryAfter(val string, now time.Time) (time.Duration, bool) {
+// ParseRetryAfter parses an HTTP Retry-After header value (either delta-seconds
+// or an HTTP-date) relative to now.
+func ParseRetryAfter(val string, now time.Time) (time.Duration, bool) {
 	val = strings.TrimSpace(val)
 	if val == "" {
 		return 0, false

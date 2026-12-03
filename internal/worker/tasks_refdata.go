@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -271,6 +272,10 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 					"duration", time.Since(start),
 					"err", runErr,
 				)
+				var statusErr *refdata.HTTPStatusError
+				if taskDef.Name == TaskRefDataSolar || (errors.As(runErr, &statusErr) && statusErr.StatusCode >= 400 && statusErr.StatusCode < 500) {
+					return queue.NoRetry(runErr)
+				}
 				return runErr
 			}
 
@@ -295,6 +300,7 @@ func RegisterRefDataTasks(rt *Runtime, svc *refdata.Service, logger *slog.Logger
 			Interval:      taskDef.Interval,
 			CheckInterval: time.Minute,
 			LeaseTTL:      leaseTTL,
+			MaxAttempts:   1,
 			RunOnStartup:  true,
 			StartupDelay:  startupDelay,
 			ShouldEnqueue: func(ctx context.Context) bool {

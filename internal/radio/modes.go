@@ -399,6 +399,30 @@ func MainMode(mode, submode string) string {
 	return sm
 }
 
+// LoTWModeGroup maps an ADIF mode and optional submode to the ARRL LoTW mode
+// group ("CW", "PHONE", "DATA", "IMAGE") or "" if unrecognized.
+func LoTWModeGroup(mode, submode string) string {
+	main := MainMode(mode, submode)
+	if main == "" {
+		return ""
+	}
+	switch main {
+	case "CW":
+		return "CW"
+	case "PHONE", "AM", "FM", "SSB", "DIGITALVOICE", "VOI":
+		return "PHONE"
+	case "IMAGE", "ATV", "FAX", "SSTV":
+		return "IMAGE"
+	case "DATA":
+		return "DATA"
+	default:
+		if IsValidMode(main) {
+			return "DATA"
+		}
+		return ""
+	}
+}
+
 // DefaultRST returns the default signal report for the given mode, submode, and
 // propagation mode, matching Wavelog's setRst() rules.
 func DefaultRST(mode, submode, propMode string) string {

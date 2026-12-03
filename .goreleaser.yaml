@@ -29,6 +29,7 @@ builds:
       - -X github.com/user00265/signalbook/internal/app.BuildTime={{ .Date }}
       - -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey={{ envOrDefault "CLUBLOG_API_KEY" "" }}
       - -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey={{ envOrDefault "HAMDASH_API_KEY" "" }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.DxQSOVendorToken={{ envOrDefault "DXQSO_VENDOR_TOKEN" "" }}
     mod_timestamp: '{{ .CommitTimestamp }}'
     goos:
       - linux
@@ -50,6 +51,7 @@ builds:
       - -X github.com/user00265/signalbook/internal/app.BuildTime={{ .Date }}
       - -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey={{ envOrDefault "CLUBLOG_API_KEY" "" }}
       - -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey={{ envOrDefault "HAMDASH_API_KEY" "" }}
+      - -X github.com/user00265/signalbook/internal/buildkeys.DxQSOVendorToken={{ envOrDefault "DXQSO_VENDOR_TOKEN" "" }}
     mod_timestamp: '{{ .CommitTimestamp }}'
     goos:
       - darwin
