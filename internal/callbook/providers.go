@@ -906,6 +906,10 @@ func (s *Service) lookupCallook(ctx context.Context, call string) (Result, error
 	endpoint := fmt.Sprintf(callookURLFmt, url.PathEscape(call))
 	body, err := s.doRequest(ctx, http.MethodGet, endpoint, nil, nil)
 	if err != nil {
+		var statusErr *httpStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+			return Result{}, ErrNotFound
+		}
 		return Result{}, fmt.Errorf("callook.info query: %w", err)
 	}
 
@@ -928,6 +932,15 @@ func (s *Service) lookupCallook(ctx context.Context, call string) (Result, error
 		resolvedCall = call
 	}
 
+	country := strings.TrimSpace(entity.Name)
+	if country == "" {
+		country = "United States"
+	}
+	dxcc := entity.ADIF
+	if dxcc == 0 {
+		dxcc = 291
+	}
+
 	qth, state := parseCallookCityState(doc.Address.Line2)
 	return Result{
 		Callsign: resolvedCall,
@@ -935,7 +948,8 @@ func (s *Service) lookupCallook(ctx context.Context, call string) (Result, error
 		QTH:      qth,
 		Grid:     sanitizeGrid(doc.Location.Gridsquare),
 		State:    state,
-		Country:  "United States",
+		Country:  country,
+		DXCC:     dxcc,
 		Lat:      parseJSONFloatPtr(doc.Location.Latitude),
 		Lon:      parseJSONFloatPtr(doc.Location.Longitude),
 		Source:   sourceCallook,
