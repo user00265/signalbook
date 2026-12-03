@@ -414,17 +414,27 @@
   ];
 
   const LOCATION_CRED_PROVIDERS = [
-    { value: 'qrz_logbook', label: 'QRZ.com Logbook', userLabel: 'Callsign (optional)', secretLabel: 'Logbook API key', supportsEndpoint: false },
-    { value: 'clublog', label: 'ClubLog (Realtime)', userLabel: 'Note (uses linked ClubLog account)', secretLabel: 'Leave blank (uses linked account)', supportsEndpoint: false },
-    { value: 'hrdlog', label: 'HRDlog', userLabel: 'Callsign', secretLabel: 'Upload code', supportsEndpoint: false },
-    { value: 'eqsl_qth', label: 'eQSL.cc QTH', userLabel: 'QTH nickname', secretLabel: 'Password override (optional)', supportsEndpoint: false },
-    { value: 'webadif', label: 'WebADIF / QO-100', userLabel: 'Station ID (optional)', secretLabel: 'API key', supportsEndpoint: true },
+    { value: 'qrz_logbook', label: 'QRZ.com Logbook', userLabel: 'Callsign (optional)', secretLabel: 'Logbook API key', supportsEndpoint: false, supportsRealtime: true },
+    { value: 'clublog', label: 'ClubLog (Realtime)', userLabel: 'Note (uses linked ClubLog account)', hideSecret: true, supportsEndpoint: false, supportsRealtime: true },
+    { value: 'hrdlog', label: 'HRDlog', userLabel: 'Callsign', secretLabel: 'Upload code', supportsEndpoint: false, supportsRealtime: true },
+    {
+      value: 'eqsl_qth',
+      label: 'eQSL.cc QTH Nickname',
+      userLabel: 'QTH Nickname',
+      userPlaceholder: 'e.g. Home, Portable',
+      hideSecret: true,
+      supportsEndpoint: false,
+      supportsRealtime: false,
+      hint: 'Matches the QTH Nickname configured on eQSL.cc (sent as APP_EQSL_QTH_NICKNAME on upload and QTHNickname on download). Uses your linked eQSL.cc account credentials.'
+    },
+    { value: 'webadif', label: 'WebADIF / QO-100', userLabel: 'Station ID (optional)', secretLabel: 'API key', supportsEndpoint: true, supportsRealtime: true },
     {
       value: 'potacat',
       label: 'POTACAT',
       userLabel: 'Username (optional)',
       secretLabel: 'API token',
       supportsEndpoint: true,
+      supportsRealtime: true,
       hint: 'Uploads all QSOs from this location. Defaults to https://api.potacat.com/v1/contacts.'
     },
     {
@@ -447,10 +457,10 @@
   ];
 
   const EXTERNAL_SYNC_PROVIDERS = [
-    { value: 'qrz', aliases: ['qrz', 'qrz_logbook'], label: 'QRZ.com Logbook', scope: 'Station location API key', supportsDownload: true },
+    { value: 'qrz', aliases: ['qrz', 'qrz_logbook'], label: 'QRZ.com Logbook', scope: 'Station location API key or linked account', supportsDownload: true },
     { value: 'clublog', aliases: ['clublog'], label: 'ClubLog', scope: 'Linked account', supportsDownload: true, hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).' },
-    { value: 'eqsl', aliases: ['eqsl', 'eqsl_qth'], label: 'eQSL.cc', scope: 'Linked account + optional QTH nickname', supportsDownload: true },
-    { value: 'hrdlog', aliases: ['hrdlog'], label: 'HRDlog', scope: 'Station location upload code', supportsDownload: false },
+    { value: 'eqsl', aliases: ['eqsl', 'eqsl_qth'], label: 'eQSL.cc', scope: 'Linked account + optional QTH Nickname per station location', supportsDownload: true },
+    { value: 'hrdlog', aliases: ['hrdlog'], label: 'HRDlog', scope: 'Station location upload code or linked account', supportsDownload: false },
     { value: 'hamqth', aliases: ['hamqth'], label: 'HamQTH', scope: 'Linked account or station location', supportsDownload: false },
     { value: 'dxqso', aliases: ['dxqso'], label: 'DxQSO', scope: 'Station location or linked account', supportsDownload: false },
     { value: 'potacat', aliases: ['potacat'], label: 'POTACAT', scope: 'Station location or linked account', supportsDownload: false },
@@ -484,7 +494,12 @@
       supportsDownload: true,
       hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).'
     },
-    { value: 'eqsl', label: 'eQSL.cc', supportsDownload: true, hint: '' },
+    {
+      value: 'eqsl',
+      label: 'eQSL.cc',
+      supportsDownload: true,
+      hint: 'For multiple eQSL accounts/locations, set each station location’s QTH Nickname under Station Locations → Location credentials → eQSL.cc QTH Nickname.'
+    },
     { value: 'hrdlog', label: 'HRDlog', supportsDownload: false, hint: '' },
     { value: 'hamqth', label: 'HamQTH', supportsDownload: false, hint: '' },
     { value: 'dxqso', label: 'DxQSO', supportsDownload: false, hint: '' },
@@ -5336,7 +5351,7 @@
                   {#if selectedLocCredSpec?.hint}
                     <p class="field-hint">{selectedLocCredSpec.hint}</p>
                   {/if}
-                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div class={`grid grid-cols-1 ${selectedLocCredSpec?.hideSecret ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-3`}>
                     <div class="field">
                       <label for="loc-cred-provider">Provider</label>
                       <select id="loc-cred-provider" class="select" bind:value={locCredProvider}>
@@ -5352,33 +5367,35 @@
                         type="text"
                         class="input mono"
                         bind:value={locCredUsername}
-                        placeholder={locCallsign || activeCallsign || 'KF0ACN'}
+                        placeholder={selectedLocCredSpec.userPlaceholder || locCallsign || activeCallsign || 'KF0ACN'}
                         autocomplete="off"
                       />
                     </div>
-                    <div class="field">
-                      <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
-                      <div class="flex items-center gap-1.5">
-                        <input
-                          id="loc-cred-secret"
-                          type={showLocCredSecret ? 'text' : 'password'}
-                          class="input flex-1"
-                          bind:value={locCredSecret}
-                          placeholder="Encrypted at rest"
-                          autocomplete="off"
-                        />
-                        <button
-                          type="button"
-                          class="btn btn-sm shrink-0"
-                          aria-pressed={showLocCredSecret}
-                          onclick={() => {
-                            showLocCredSecret = !showLocCredSecret;
-                          }}
-                        >
-                          {showLocCredSecret ? 'Hide' : 'Show'}
-                        </button>
+                    {#if !selectedLocCredSpec?.hideSecret}
+                      <div class="field">
+                        <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
+                        <div class="flex items-center gap-1.5">
+                          <input
+                            id="loc-cred-secret"
+                            type={showLocCredSecret ? 'text' : 'password'}
+                            class="input flex-1"
+                            bind:value={locCredSecret}
+                            placeholder="Encrypted at rest"
+                            autocomplete="off"
+                          />
+                          <button
+                            type="button"
+                            class="btn btn-sm shrink-0"
+                            aria-pressed={showLocCredSecret}
+                            onclick={() => {
+                              showLocCredSecret = !showLocCredSecret;
+                            }}
+                          >
+                            {showLocCredSecret ? 'Hide' : 'Show'}
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    {/if}
                   </div>
 
                   {#if selectedLocCredSpec.supportsEndpoint}
@@ -5394,10 +5411,12 @@
                     </div>
                   {/if}
 
-                  <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
-                    <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locCredRealtime} />
-                    <span>Enable real-time QSO push for this location</span>
-                  </label>
+                  {#if selectedLocCredSpec.supportsRealtime !== false}
+                    <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+                      <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locCredRealtime} />
+                      <span>Enable real-time QSO push for this location</span>
+                    </label>
+                  {/if}
 
                   <div class="flex justify-end">
                     <button

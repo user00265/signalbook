@@ -1960,21 +1960,22 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		if len(parsed.warnings) > 0 {
 			notes = append(notes, parsed.warnings...)
 		}
+		if len(parsed.cautions) > 0 {
+			notes = append(notes, parsed.cautions...)
+			s.logger.WarnContext(ctx, "eQSL upload returned cautions",
+				"logbook_id", logbookID,
+				"station_location_id", locID,
+				"cautions", strings.Join(parsed.cautions, "; "),
+			)
+		}
 		rejected := status != http.StatusOK ||
 			len(parsed.errors) > 0 ||
-			len(parsed.cautions) > 0 ||
-			!parsed.hasResult ||
-			parsed.added < parsed.total
+			!parsed.hasResult
 		if rejected {
 			report.Errors += len(group)
 			notes = append(notes, parsed.errors...)
-			notes = append(notes, parsed.cautions...)
-			if len(parsed.errors) == 0 && len(parsed.cautions) == 0 {
-				if parsed.hasResult {
-					notes = append(notes, fmt.Sprintf("eQSL added %d of %d records", parsed.added, parsed.total))
-				} else {
-					notes = append(notes, fmt.Sprintf("eQSL rejected upload (HTTP %d)", status))
-				}
+			if len(parsed.errors) == 0 {
+				notes = append(notes, fmt.Sprintf("eQSL rejected upload (HTTP %d)", status))
 			}
 			s.logger.WarnContext(ctx, "eQSL rejected ADIF upload",
 				"logbook_id", logbookID,
@@ -2000,7 +2001,10 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 			}).Error; err != nil {
 			return report, fmt.Errorf("syncer: mark eQSL QSOs uploaded: %w", err)
 		}
-		report.Uploaded += len(group)
+		report.Uploaded += parsed.added
+		if skipped := parsed.total - parsed.added; skipped > 0 {
+			report.Skipped += skipped
+		}
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to eQSL (%d errors)", report.Uploaded, report.Errors)
@@ -2276,7 +2280,8 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 	if authReason, isAuth := eqslAuthError(status, bodyStr); isAuth {
 		return model.QSLImage{}, fmt.Errorf("%w: %s", ErrAccountDisabled, authReason)
 	}
-	if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL {
+	imgMatch := reEQSLImgSrc.FindStringSubmatch(bodyStr)
+	if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL && len(imgMatch) < 2 {
 		return model.QSLImage{}, fmt.Errorf("%w: %s", ErrRateLimited, rlReason)
 	}
 	if status != http.StatusOK {
@@ -2285,13 +2290,11 @@ func (s *Service) FetchEQSLCardImage(ctx context.Context, logbookID, qsoID strin
 	if errLine, hasErr := eqslExplicitError(bodyStr); hasErr {
 		return model.QSLImage{}, fmt.Errorf("%w: %s", ErrEQSLRejected, errLine)
 	}
-
-	imgMatch := reEQSLImgSrc.FindSubmatch(body)
 	if len(imgMatch) < 2 {
 		return model.QSLImage{}, errors.New("syncer: no eQSL card image URL found in response")
 	}
 
-	imgURL, err := resolveURL(eqslBaseURL, html.UnescapeString(string(imgMatch[1])))
+	imgURL, err := resolveURL(eqslBaseURL, html.UnescapeString(imgMatch[1]))
 	if err != nil {
 		return model.QSLImage{}, fmt.Errorf("syncer: resolve eQSL image URL: %w", err)
 	}

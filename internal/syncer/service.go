@@ -450,7 +450,11 @@ func (s *Service) reconcileRemoteQSO(
 
 	if spec.storeEQSLMetadata {
 		if strings.TrimSpace(existing.QSLMsgRcvd) == "" {
-			if msg := strings.TrimSpace(rec.Fields["QSLMSG"]); msg != "" {
+			msg := strings.TrimSpace(rec.Fields["QSLMSG"])
+			if msg == "" {
+				msg = strings.TrimSpace(rec.Fields["QSLMSG_INTL"])
+			}
+			if msg != "" {
 				updates["qsl_msg_rcvd"] = msg
 			}
 		}
@@ -908,8 +912,11 @@ func eqslAuthError(status int, body string) (string, bool) {
 	}
 	for _, needle := range []string{
 		"no match on eqsl_user/eqsl_pswd",
+		"no match on username/password",
 		"missing eqsl_user",
 		"missing eqsl_pswd",
+		"missing username",
+		"missing password",
 		"invalid username",
 		"invalid password",
 	} {
