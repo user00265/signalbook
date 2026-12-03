@@ -18,6 +18,7 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/buildkeys"
+	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -25,9 +26,10 @@ const (
 	hrdLogEndpoint         = "https://robot.hrdlog.net/NewEntry.aspx"
 	hamQTHLoginEndpoint    = "https://www.hamqth.com/api/v2/login"
 	hamQTHQSOEndpoint      = "https://www.hamqth.com/api/v2/log/qso"
-	hamQTHUploadsEndpoint  = "https://www.hamqth.com/api/v2/log/uploads"
-	hamQTHReauthInterval   = 50 * time.Minute
-	defaultDxQSOEndpoint   = "https://api.dxqso.net/upload"
+	hamQTHUploadsEndpoint         = "https://www.hamqth.com/api/v2/log/uploads"
+	hamQTHReauthInterval          = 50 * time.Minute
+	hamQTHDefaultRateLimitCooldown = 10 * time.Minute
+	defaultDxQSOEndpoint          = "https://api.dxqso.net/upload"
 	dxqsoMaxBatchSize      = 2000
 	defaultPOTACATEndpoint = "https://api.potacat.com/v1/contacts"
 	potacatProgramID       = "SignalBook"
@@ -141,9 +143,21 @@ func trimBearerPrefix(token string) string {
 	return token
 }
 
+func (s *Service) recordHamQTHRateLimit(ctx context.Context, acctID string, headers http.Header) {
+	if strings.TrimSpace(acctID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	delay, ok := httpx.ParseRetryAfter(headers.Get("Retry-After"), now)
+	if !ok || delay <= 0 {
+		delay = hamQTHDefaultRateLimitCooldown
+	}
+	s.setProviderAccountBlockedUntil(ctx, acctID, now.Add(delay))
+}
+
 func (s *Service) resolveHamQTHBearerToken(
 	ctx context.Context,
-	username, secret string,
+	username, secret, acctID string,
 ) (token string, isAPIKey bool, authFail bool, rateLimited bool, err error) {
 	trimmedSecret := strings.TrimSpace(secret)
 	if trimmedSecret == "" {
@@ -176,17 +190,26 @@ func (s *Service) resolveHamQTHBearerToken(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	status, body, headers, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
 	if err != nil {
 		return "", false, false, false, fmt.Errorf("syncer: HamQTH login request failed: %w", err)
 	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+	if status == http.StatusUnauthorized {
+		reason := extractProblemJSONReason(body, "HamQTH rejected credentials (HTTP 401)")
 		return "", false, true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 	}
+	if status == http.StatusForbidden {
+		reason := extractProblemJSONReason(body, "HamQTH login forbidden (HTTP 403)")
+		return "", false, false, false, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+	}
 	if status == http.StatusTooManyRequests {
+		s.recordHamQTHRateLimit(ctx, acctID, headers)
 		reason := extractProblemJSONReason(body, "HamQTH rate limited login (HTTP 429)")
 		return "", false, false, true, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+	}
+	if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusUnprocessableEntity {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH login failed (HTTP %d)", status))
+		return "", false, false, false, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH login failed (HTTP %d)", status))
@@ -224,7 +247,7 @@ func (s *Service) postHamQTHSingleQSO(
 	ctx context.Context,
 	token, fallbackCallsign string,
 	q model.QSO,
-) (int, []byte, error) {
+) (int, []byte, http.Header, error) {
 	callsign := strings.ToUpper(strings.TrimSpace(q.StationCallsign))
 	if callsign == "" {
 		callsign = strings.ToUpper(strings.TrimSpace(fallbackCallsign))
@@ -239,54 +262,54 @@ func (s *Service) postHamQTHSingleQSO(
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return 0, nil, fmt.Errorf("syncer: marshal HamQTH QSO: %w", err)
+		return 0, nil, nil, fmt.Errorf("syncer: marshal HamQTH QSO: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hamQTHQSOEndpoint, bytes.NewReader(raw))
 	if err != nil {
-		return 0, nil, fmt.Errorf("syncer: build HamQTH QSO request: %w", err)
+		return 0, nil, nil, fmt.Errorf("syncer: build HamQTH QSO request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+trimBearerPrefix(token))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	return status, body, err
+	status, body, headers, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	return status, body, headers, err
 }
 
 func (s *Service) postHamQTHFullUpload(
 	ctx context.Context,
 	token, callsign string,
 	qsos []model.QSO,
-) (int, []byte, error) {
+) (int, []byte, http.Header, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if cs := strings.ToUpper(strings.TrimSpace(callsign)); cs != "" {
 		if err := mw.WriteField("callsign", cs); err != nil {
-			return 0, nil, fmt.Errorf("syncer: write HamQTH callsign field: %w", err)
+			return 0, nil, nil, fmt.Errorf("syncer: write HamQTH callsign field: %w", err)
 		}
 	}
 	part, err := mw.CreateFormFile("file", "signalbook.adi")
 	if err != nil {
-		return 0, nil, fmt.Errorf("syncer: create HamQTH upload file part: %w", err)
+		return 0, nil, nil, fmt.Errorf("syncer: create HamQTH upload file part: %w", err)
 	}
 	if _, err := io.WriteString(part, s.formatQSOsAsADIF(qsos, nil, nil)); err != nil {
-		return 0, nil, fmt.Errorf("syncer: write HamQTH upload ADIF: %w", err)
+		return 0, nil, nil, fmt.Errorf("syncer: write HamQTH upload ADIF: %w", err)
 	}
 	if err := mw.Close(); err != nil {
-		return 0, nil, fmt.Errorf("syncer: close HamQTH multipart writer: %w", err)
+		return 0, nil, nil, fmt.Errorf("syncer: close HamQTH multipart writer: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hamQTHUploadsEndpoint, &buf)
 	if err != nil {
-		return 0, nil, fmt.Errorf("syncer: build HamQTH upload request: %w", err)
+		return 0, nil, nil, fmt.Errorf("syncer: build HamQTH upload request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+trimBearerPrefix(token))
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
 
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	return status, body, err
+	status, body, headers, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	return status, body, headers, err
 }
 
 func (s *Service) uploadHamQTH(ctx context.Context, logbookID string, fullReplace bool) (SyncReport, error) {
@@ -301,7 +324,7 @@ func (s *Service) uploadHamQTH(ctx context.Context, logbookID string, fullReplac
 			lastSyncAt = link.LastSyncAt
 		}
 		lastAccepted, runErr := s.runHamQTHUpload(
-			ctx, logbookID, "", username, acct.Secret, lastSyncAt, fullReplace, &report,
+			ctx, logbookID, "", acct.ID, username, acct.Secret, lastSyncAt, fullReplace, &report,
 			func(reason string) {
 				s.disableProviderAccount(ctx, acct.ID, ProviderHamQTH, reason)
 			},
@@ -341,7 +364,7 @@ func (s *Service) uploadHamQTH(ctx context.Context, logbookID string, fullReplac
 			continue
 		}
 		lastAccepted, runErr := s.runHamQTHUpload(
-			ctx, logbookID, cred.StationLocationID, username, secret, cred.LastSyncAt, fullReplace, &report,
+			ctx, logbookID, cred.StationLocationID, "", username, secret, cred.LastSyncAt, fullReplace, &report,
 			func(reason string) {
 				s.disableLocationCredential(ctx, cred.ID, locCredHamQTH, reason)
 			},
@@ -367,7 +390,7 @@ func (s *Service) uploadHamQTH(ctx context.Context, logbookID string, fullReplac
 
 func (s *Service) runHamQTHUpload(
 	ctx context.Context,
-	logbookID, stationLocationID, username, secret string,
+	logbookID, stationLocationID, acctID, username, secret string,
 	lastSyncAt *time.Time,
 	fullReplace bool,
 	report *SyncReport,
@@ -393,7 +416,7 @@ func (s *Service) runHamQTHUpload(
 		return nil, nil
 	}
 
-	token, isAPIKey, authFail, rateLimited, err := s.resolveHamQTHBearerToken(ctx, username, secret)
+	token, isAPIKey, authFail, rateLimited, err := s.resolveHamQTHBearerToken(ctx, username, secret, acctID)
 	if err != nil {
 		if authFail && onAuthFail != nil {
 			onAuthFail(err.Error())
@@ -410,23 +433,34 @@ func (s *Service) runHamQTHUpload(
 		if callsign == "" {
 			callsign = strings.ToUpper(strings.TrimSpace(qsos[0].StationCallsign))
 		}
-		status, body, reqErr := s.postHamQTHFullUpload(ctx, token, callsign, qsos)
+		status, body, headers, reqErr := s.postHamQTHFullUpload(ctx, token, callsign, qsos)
 		if reqErr != nil {
 			report.Errors += len(qsos)
 			return nil, fmt.Errorf("syncer: HamQTH full upload failed: %w", reqErr)
 		}
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+		if status == http.StatusUnauthorized {
+			reason := extractProblemJSONReason(body, "HamQTH rejected credentials (HTTP 401)")
 			report.Errors += len(qsos)
 			if onAuthFail != nil {
 				onAuthFail(reason)
 			}
 			return nil, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 		}
+		if status == http.StatusForbidden {
+			reason := extractProblemJSONReason(body, "HamQTH callsign not managed by account (HTTP 403)")
+			report.Errors += len(qsos)
+			return nil, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+		}
 		if status == http.StatusTooManyRequests {
+			s.recordHamQTHRateLimit(ctx, acctID, headers)
 			reason := extractProblemJSONReason(body, "HamQTH rate limited upload (HTTP 429)")
 			report.Errors += len(qsos)
 			return nil, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+		}
+		if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusUnprocessableEntity {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH full upload rejected (HTTP %d)", status))
+			report.Errors += len(qsos)
+			return nil, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
 		}
 		if status != http.StatusAccepted && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
 			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH full upload rejected (HTTP %d)", status))
@@ -444,7 +478,7 @@ func (s *Service) runHamQTHUpload(
 			return lastAcceptedAt, err
 		}
 		if !isAPIKey && time.Since(tokenObtainedAt) >= hamQTHReauthInterval {
-			newTok, _, reAuthFail, _, reErr := s.resolveHamQTHBearerToken(ctx, username, secret)
+			newTok, _, reAuthFail, _, reErr := s.resolveHamQTHBearerToken(ctx, username, secret, acctID)
 			if reErr != nil {
 				if reAuthFail && onAuthFail != nil {
 					onAuthFail(reErr.Error())
@@ -455,7 +489,7 @@ func (s *Service) runHamQTHUpload(
 			tokenObtainedAt = time.Now()
 		}
 
-		status, body, reqErr := s.postHamQTHSingleQSO(ctx, token, username, q)
+		status, body, headers, reqErr := s.postHamQTHSingleQSO(ctx, token, username, q)
 		if reqErr != nil {
 			report.Errors++
 			s.logger.WarnContext(ctx, "HamQTH QSO upload request failed",
@@ -483,14 +517,23 @@ func (s *Service) runHamQTHUpload(
 				"qso_id", q.ID,
 				"reason", reason,
 			)
-		case http.StatusUnauthorized, http.StatusForbidden:
-			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+		case http.StatusUnauthorized:
+			reason := extractProblemJSONReason(body, "HamQTH rejected credentials (HTTP 401)")
 			report.Errors++
 			if onAuthFail != nil {
 				onAuthFail(reason)
 			}
 			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		case http.StatusForbidden:
+			reason := extractProblemJSONReason(body, "HamQTH callsign not managed by account (HTTP 403)")
+			report.Errors++
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+		case http.StatusBadRequest, http.StatusNotFound:
+			reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH QSO upload rejected (HTTP %d)", status))
+			report.Errors++
+			return lastAcceptedAt, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
 		case http.StatusTooManyRequests:
+			s.recordHamQTHRateLimit(ctx, acctID, headers)
 			reason := extractProblemJSONReason(body, "HamQTH rate limited QSO upload (HTTP 429)")
 			report.Errors++
 			s.logger.WarnContext(ctx, "HamQTH rate limited; stopping QSO upload batch",
@@ -861,6 +904,15 @@ func (s *Service) uploadDxQSOBatches(
 				)
 				return lastAcceptedAt, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 			}
+			if status == http.StatusBadRequest {
+				s.logger.WarnContext(ctx, "DxQSO upload permanently rejected",
+					"logbook_id", logbookID,
+					"station_location_id", stationLocationID,
+					"status", status,
+					"reason", reason,
+				)
+				return lastAcceptedAt, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+			}
 			s.logger.WarnContext(ctx, "DxQSO upload rejected",
 				"logbook_id", logbookID,
 				"station_location_id", stationLocationID,
@@ -1201,6 +1253,8 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 				return report, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 			}
 			if payloadTooLarge {
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Message = reason
 				s.logger.WarnContext(ctx, "POTACAT payload too large; stopping upload batch",
 					"logbook_id", logbookID,
 					"station_location_id", cred.StationLocationID,
@@ -1208,7 +1262,19 @@ func (s *Service) uploadPOTACAT(ctx context.Context, logbookID string) (SyncRepo
 					"request_id", parsedErr.RequestID,
 					"reason", reason,
 				)
-				break
+				return report, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+			}
+			if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusConflict {
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Message = reason
+				s.logger.WarnContext(ctx, "POTACAT upload permanently rejected",
+					"logbook_id", logbookID,
+					"station_location_id", cred.StationLocationID,
+					"status", status,
+					"request_id", parsedErr.RequestID,
+					"reason", reason,
+				)
+				return report, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
 			}
 			if validationErr {
 				s.logger.WarnContext(ctx, "POTACAT batch validation failed; continuing",
@@ -1508,6 +1574,19 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 					"reason", reason,
 				)
 				return report, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+			}
+			if status == http.StatusBadRequest || status == http.StatusMethodNotAllowed || status == http.StatusNotAcceptable {
+				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected QSO (HTTP %d)", status))
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Errors++
+				report.Message = reason
+				s.logger.WarnContext(ctx, "WebADIF QSO upload permanently rejected",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"status", status,
+					"reason", reason,
+				)
+				return report, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
 			}
 			if status < http.StatusOK || status >= http.StatusMultipleChoices {
 				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected QSO (HTTP %d)", status))

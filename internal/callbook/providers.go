@@ -27,8 +27,9 @@ const (
 	hamQTHV2CallURLFmt  = "https://www.hamqth.com/api/v2/callbook/%s"
 	callookURLFmt       = "https://callook.info/%s/json"
 	qrzNonSubWarning    = "QRZ.com account is a non-subscriber; XML lookups return limited data."
-	maxResponseBytes    = 1 << 20 // 1 MiB
-	hamQTHSafetyMargin  = 5 * time.Minute
+	maxResponseBytes      = 1 << 20 // 1 MiB
+	hamQTHSafetyMargin    = 5 * time.Minute
+	hamQTHDefaultCooldown = 10 * time.Minute
 )
 
 var (
@@ -49,10 +50,12 @@ func (e *httpStatusError) Error() string {
 }
 
 // transientWarningError carries a user-facing warning for a temporary upstream failure
-// that should not disable the provider account.
+// that should not disable the provider account. When BlockedUntil is non-nil, the caller
+// persists the cooldown on the provider account without disabling it.
 type transientWarningError struct {
-	Message string
-	Err     error
+	Message      string
+	Err          error
+	BlockedUntil *time.Time
 }
 
 func (e *transientWarningError) Error() string {
@@ -686,9 +689,15 @@ func (s *Service) queryHamQTHV2(ctx context.Context, token, call string, isAPIKe
 			case http.StatusNotFound:
 				return Result{}, ErrNotFound
 			case http.StatusTooManyRequests:
+				delay := statusErr.RetryAfter
+				if delay <= 0 {
+					delay = hamQTHDefaultCooldown
+				}
+				until := time.Now().UTC().Add(delay)
 				return Result{}, &transientWarningError{
-					Message: formatRateLimitWarning(sourceHamQTH, statusErr.RetryAfter, detail),
-					Err:     statusErr,
+					Message:      formatRateLimitWarning(sourceHamQTH, delay, detail),
+					Err:          statusErr,
+					BlockedUntil: &until,
 				}
 			default:
 				if detail != "" {
@@ -784,9 +793,15 @@ func (s *Service) lookupHamQTH(ctx context.Context, username, secret, call strin
 				case http.StatusUnauthorized:
 					return authResult{}, newAuthError(sourceHamQTH, firstNonEmpty(detail, "invalid username or password"))
 				case http.StatusTooManyRequests:
+					delay := statusErr.RetryAfter
+					if delay <= 0 {
+						delay = hamQTHDefaultCooldown
+					}
+					until := time.Now().UTC().Add(delay)
 					return authResult{}, &transientWarningError{
-						Message: formatRateLimitWarning(sourceHamQTH, statusErr.RetryAfter, detail),
-						Err:     statusErr,
+						Message:      formatRateLimitWarning(sourceHamQTH, delay, detail),
+						Err:          statusErr,
+						BlockedUntil: &until,
 					}
 				default:
 					if detail != "" {

@@ -72,6 +72,8 @@ var (
 	ErrAccountDisabled = errors.New("syncer: provider credentials disabled after authentication failure")
 	// ErrRateLimited reports that a provider rate-limited or blocked requests.
 	ErrRateLimited = errors.New("syncer: provider rate limited or blocked")
+	// ErrPermanentRejection reports that a provider permanently rejected a request.
+	ErrPermanentRejection = errors.New("syncer: provider permanently rejected request")
 	// ErrEQSLRejected reports that eQSL rejected an upload or download request.
 	ErrEQSLRejected = errors.New("syncer: eQSL rejected request")
 	// ErrMissingDxQSOVendorToken reports that no DxQSO application vendor token is configured.
@@ -533,6 +535,9 @@ func (s *Service) loadProviderAccount(
 		}
 		return link, acct, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 	}
+	if acct.BlockedUntil != nil && acct.BlockedUntil.After(time.Now().UTC()) {
+		return link, acct, fmt.Errorf("%w: rate-limited or blocked until %s UTC", ErrRateLimited, acct.BlockedUntil.UTC().Format("2006-01-02 15:04"))
+	}
 	return link, acct, nil
 }
 
@@ -604,7 +609,6 @@ func (s *Service) updateLocationCredSyncState(
 	}
 }
 
-//nolint:unused // consumed by rate-limited provider sync handlers
 func (s *Service) setProviderAccountBlockedUntil(ctx context.Context, accountID string, until time.Time) {
 	if s.db == nil || strings.TrimSpace(accountID) == "" || until.IsZero() {
 		return
@@ -624,6 +628,37 @@ func (s *Service) setProviderAccountBlockedUntil(ctx context.Context, accountID 
 			"error", err,
 		)
 	}
+}
+
+func (s *Service) disableLogbookProviderLink(ctx context.Context, linkID, reason string) {
+	if s.db == nil || strings.TrimSpace(linkID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "provider permanently rejected sync for this logbook"
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.LogbookProviderLink{}).
+		Where("id = ?", linkID).
+		Select("upload_enabled", "download_enabled", "last_sync_result", "updated_at").
+		Updates(map[string]any{
+			"upload_enabled":   false,
+			"download_enabled": false,
+			"last_sync_result": reason,
+			"updated_at":       now,
+		}).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to disable logbook provider link",
+			"link_id", linkID,
+			"error", err,
+		)
+		return
+	}
+	s.logger.WarnContext(ctx, "auto-disabled logbook provider link after permanent rejection",
+		"link_id", linkID,
+		"reason", reason,
+	)
 }
 
 func (s *Service) loadStationLocationCredentials(

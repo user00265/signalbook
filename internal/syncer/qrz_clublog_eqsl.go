@@ -32,16 +32,20 @@ const (
 	qrzMaxConsecutive5xx     = 3
 	clubLogAPIBase           = "https://clublog.org/api/v1"
 	clubLogBatchMax          = 100
-	clubLogPollInterval      = 5 * time.Second
-	clubLogPollTimeout       = 30 * time.Minute
-	clubLogMaxRetryAfterWait = 2 * time.Minute
-	eqslBaseURL              = "https://www.eqsl.cc/qslcard/"
+	clubLogPollInterval       = 5 * time.Second
+	clubLogPollTimeout        = 30 * time.Minute
+	clubLogMaxRetryAfterWait  = 2 * time.Minute
+	clubLogBlock444Cooldown   = time.Hour
+	clubLogDefault429Cooldown = 15 * time.Minute
+	eqslBaseURL               = "https://www.eqsl.cc/qslcard/"
 	eqslImportEndpoint       = "https://www.eqsl.cc/qslcard/ImportADIF.cfm"
 	eqslInboxEndpoint        = "https://www.eqsl.cc/qslcard/DownloadInBox.cfm"
 	eqslGetCardEndpoint      = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
 )
 
 var (
+	errClubLogForbidden = errors.New("ClubLog forbidden")
+
 	reQRZKey      = regexp.MustCompile(`(?:^|&)([A-Z][A-Z0-9_]*)=`)
 	reEQSLADILink = regexp.MustCompile(`(?i)href\s*=\s*["']?([^"'\s>]+\.adi)["']?`)
 	reEQSLImgSrc  = regexp.MustCompile(`(?i)<img[^>]+src\s*=\s*["']([^"']+)["']`)
@@ -430,6 +434,9 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 					msg = "RESULT=" + result
 				}
 				s.updateLocationCredSyncState(ctx, cred.ID, "QRZ fetch failed: "+msg, "", nil)
+				if result == "FAIL" {
+					return report, fmt.Errorf("%w: QRZ fetch failed: %s", ErrPermanentRejection, msg)
+				}
 				return report, fmt.Errorf("syncer: QRZ fetch failed: %s", msg)
 			}
 
@@ -636,10 +643,25 @@ func (s *Service) doClubLogRequest(
 
 		status, respBody, headers, err = s.doHTTPRequest(ctx, req, maxResponseBytes)
 		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				until := time.Now().UTC().Add(clubLogBlock444Cooldown)
+				s.setProviderAccountBlockedUntil(ctx, acctID, until)
+				return status, respBody, headers, true, fmt.Errorf(
+					"%w: ClubLog blocked request (HTTP 444); pausing until %s UTC to avoid prolonging block",
+					ErrRateLimited,
+					until.Format("2006-01-02 15:04"),
+				)
+			}
 			return status, respBody, headers, false, err
 		}
 		if status == 444 {
-			return status, respBody, headers, true, fmt.Errorf("%w: ClubLog blocked request (HTTP 444)", ErrRateLimited)
+			until := time.Now().UTC().Add(clubLogBlock444Cooldown)
+			s.setProviderAccountBlockedUntil(ctx, acctID, until)
+			return status, respBody, headers, true, fmt.Errorf(
+				"%w: ClubLog blocked request (HTTP 444); pausing until %s UTC to avoid prolonging block",
+				ErrRateLimited,
+				until.Format("2006-01-02 15:04"),
+			)
 		}
 		if status != http.StatusTooManyRequests {
 			return status, respBody, headers, false, nil
@@ -657,9 +679,11 @@ func (s *Service) doClubLogRequest(
 			}
 			continue
 		}
+		cooldown := clubLogDefault429Cooldown
 		if ok && delay > 0 {
-			s.setProviderAccountBlockedUntil(ctx, acctID, now.Add(delay))
+			cooldown = delay
 		}
+		s.setProviderAccountBlockedUntil(ctx, acctID, now.Add(cooldown))
 		reason := extractProblemJSONReason(respBody, "ClubLog rate limited (HTTP 429)")
 		return status, respBody, headers, true, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 	}
@@ -702,7 +726,11 @@ func (s *Service) uploadClubLogSingleQSO(
 	}
 	if status == http.StatusForbidden {
 		reason := extractProblemJSONReason(body, "ClubLog callsign not on account (HTTP 403)")
-		return false, false, false, fmt.Errorf("syncer: ClubLog forbidden: %s", reason)
+		return false, false, false, fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+	}
+	if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog returned HTTP %d", status))
+		return false, false, false, fmt.Errorf("%w: ClubLog rejected QSO (HTTP %d): %s", ErrPermanentRejection, status, reason)
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
 		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog returned HTTP %d", status))
@@ -802,7 +830,11 @@ func (s *Service) uploadClubLogBatch(
 	}
 	if status == http.StatusForbidden {
 		reason := extractProblemJSONReason(body, "ClubLog callsign not on account (HTTP 403)")
-		return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog batch forbidden: %s", reason)
+		return 0, len(group), false, false, fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+	}
+	if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog batch returned HTTP %d", status))
+		return 0, len(group), false, false, fmt.Errorf("%w: ClubLog batch rejected (HTTP %d): %s", ErrPermanentRejection, status, reason)
 	}
 	if status != http.StatusOK && status != http.StatusCreated {
 		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog batch returned HTTP %d", status))
@@ -904,7 +936,11 @@ func (s *Service) uploadClubLogFile(
 	}
 	if status == http.StatusForbidden {
 		reason := extractProblemJSONReason(body, "ClubLog callsign not on account (HTTP 403)")
-		return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog file upload forbidden: %s", reason)
+		return 0, len(group), false, false, fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+	}
+	if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog file upload returned HTTP %d", status))
+		return 0, len(group), false, false, fmt.Errorf("%w: ClubLog file upload rejected (HTTP %d): %s", ErrPermanentRejection, status, reason)
 	}
 	if status != http.StatusAccepted && status != http.StatusOK {
 		reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog file upload returned HTTP %d", status))
@@ -969,6 +1005,14 @@ func (s *Service) uploadClubLogFile(
 			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
 			return 0, len(group), true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 		}
+		if pollStatus == http.StatusForbidden {
+			reason := extractProblemJSONReason(pollBody, "ClubLog callsign not on account (HTTP 403)")
+			return 0, len(group), false, false, fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+		}
+		if pollStatus == http.StatusNotFound || pollStatus == http.StatusConflict || pollStatus == http.StatusUnprocessableEntity {
+			reason := extractProblemJSONReason(pollBody, fmt.Sprintf("ClubLog upload poll returned HTTP %d", pollStatus))
+			return 0, len(group), false, false, fmt.Errorf("%w: ClubLog upload poll failed (HTTP %d): %s", ErrPermanentRejection, pollStatus, reason)
+		}
 		if pollStatus != http.StatusOK {
 			reason := extractProblemJSONReason(pollBody, fmt.Sprintf("ClubLog upload poll returned HTTP %d", pollStatus))
 			return 0, len(group), false, false, fmt.Errorf("syncer: ClubLog upload poll failed (HTTP %d): %s", pollStatus, reason)
@@ -1029,6 +1073,14 @@ func (s *Service) uploadClubLogFile(
 			reason := extractProblemJSONReason(pBody, "ClubLog rejected token (HTTP 401)")
 			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
 			return 0, len(group), true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+		}
+		if pStatus == http.StatusForbidden {
+			reason := extractProblemJSONReason(pBody, "ClubLog callsign not on account (HTTP 403)")
+			return 0, len(group), false, false, fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+		}
+		if pStatus == http.StatusNotFound || pStatus == http.StatusConflict || pStatus == http.StatusUnprocessableEntity {
+			reason := extractProblemJSONReason(pBody, fmt.Sprintf("ClubLog upload page returned HTTP %d", pStatus))
+			return 0, len(group), false, false, fmt.Errorf("%w: ClubLog upload pagination failed (HTTP %d): %s", ErrPermanentRejection, pStatus, reason)
 		}
 		if pStatus != http.StatusOK {
 			reason := extractProblemJSONReason(pBody, fmt.Sprintf("ClubLog upload page returned HTTP %d", pStatus))
@@ -1158,7 +1210,13 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 		switch {
 		case len(group) == 1:
 			uploaded, authFail, rateLimited, upErr := s.uploadClubLogSingleQSO(ctx, logbookID, token, operatorCall, acct.ID, group[0], now)
-			if authFail || rateLimited {
+			if errors.Is(upErr, errClubLogForbidden) {
+				report.Errors++
+				report.Message = upErr.Error()
+				s.disableLogbookProviderLink(ctx, link.ID, report.Message)
+				return report, upErr
+			}
+			if authFail || rateLimited || errors.Is(upErr, ErrPermanentRejection) {
 				report.Errors++
 				report.Message = upErr.Error()
 				s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
@@ -1181,7 +1239,12 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 			uploaded, errCount, authFail, rateLimited, upErr := s.uploadClubLogBatch(ctx, logbookID, token, operatorCall, acct.ID, group, now)
 			report.Uploaded += uploaded
 			report.Errors += errCount
-			if authFail || rateLimited {
+			if errors.Is(upErr, errClubLogForbidden) {
+				report.Message = upErr.Error()
+				s.disableLogbookProviderLink(ctx, link.ID, report.Message)
+				return report, upErr
+			}
+			if authFail || rateLimited || errors.Is(upErr, ErrPermanentRejection) {
 				report.Message = upErr.Error()
 				s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
 				return report, upErr
@@ -1199,7 +1262,12 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 			uploaded, errCount, authFail, rateLimited, upErr := s.uploadClubLogFile(ctx, logbookID, token, operatorCall, acct.ID, callsign, group, now)
 			report.Uploaded += uploaded
 			report.Errors += errCount
-			if authFail || rateLimited {
+			if errors.Is(upErr, errClubLogForbidden) {
+				report.Message = upErr.Error()
+				s.disableLogbookProviderLink(ctx, link.ID, report.Message)
+				return report, upErr
+			}
+			if authFail || rateLimited || errors.Is(upErr, ErrPermanentRejection) {
 				report.Message = upErr.Error()
 				s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
 				return report, upErr
@@ -1272,11 +1340,19 @@ func (s *Service) downloadClubLog(ctx context.Context, logbookID string, fullRec
 		}
 
 		if err := s.downloadClubLogMatches(ctx, logbookID, token, operatorCall, acct.ID, callsign, since, now, &report); err != nil {
-			s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+			if errors.Is(err, errClubLogForbidden) {
+				s.disableLogbookProviderLink(ctx, link.ID, err.Error())
+			} else {
+				s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+			}
 			return report, err
 		}
 		if err := s.downloadClubLogLoTWState(ctx, logbookID, token, operatorCall, acct.ID, callsign, since, now, &report); err != nil {
-			s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+			if errors.Is(err, errClubLogForbidden) {
+				s.disableLogbookProviderLink(ctx, link.ID, err.Error())
+			} else {
+				s.updateLinkSyncState(ctx, link.ID, "download", err.Error(), false, nil)
+			}
 			return report, err
 		}
 	}
@@ -1335,13 +1411,13 @@ func (s *Service) downloadClubLogMatches(
 			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
 			return fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 		}
-		if status == http.StatusForbidden || status == http.StatusNotFound {
-			s.logger.WarnContext(ctx, "skipping ClubLog matches for callsign",
-				"logbook_id", logbookID,
-				"callsign", callsign,
-				"status", status,
-			)
-			return nil
+		if status == http.StatusForbidden {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog callsign %s not on account (HTTP 403)", callsign))
+			return fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+		}
+		if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog matches returned HTTP %d", status))
+			return fmt.Errorf("%w: ClubLog matches failed (HTTP %d): %s", ErrPermanentRejection, status, reason)
 		}
 		if status != http.StatusOK {
 			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog matches returned HTTP %d", status))
@@ -1475,8 +1551,13 @@ func (s *Service) downloadClubLogLoTWState(
 			s.disableProviderAccount(ctx, acctID, ProviderClubLog, reason)
 			return fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 		}
-		if status == http.StatusForbidden || status == http.StatusNotFound {
-			return nil
+		if status == http.StatusForbidden {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog callsign %s not on account (HTTP 403)", callsign))
+			return fmt.Errorf("%w: %w: %s", ErrPermanentRejection, errClubLogForbidden, reason)
+		}
+		if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog lotw-state returned HTTP %d", status))
+			return fmt.Errorf("%w: ClubLog lotw-state failed (HTTP %d): %s", ErrPermanentRejection, status, reason)
 		}
 		if status != http.StatusOK {
 			reason := extractProblemJSONReason(body, fmt.Sprintf("ClubLog lotw-state returned HTTP %d", status))

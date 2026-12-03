@@ -162,6 +162,9 @@ func (s *Service) pushRealtimeClubLog(
 		return false, false, ErrNoCredentials
 	}
 	uploaded, authFail, rateLimited, err := s.uploadClubLogSingleQSO(ctx, logbookID, token, operatorCall, acct.ID, q, now)
+	if errors.Is(err, errClubLogForbidden) {
+		authFail = true
+	}
 	if rateLimited && err == nil {
 		err = ErrRateLimited
 	}
@@ -259,6 +262,10 @@ func (s *Service) pushRealtimeWebADIF(
 		reason := extractJSONErrorReason(body, "webadif rate limited (HTTP 429)")
 		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 	}
+	if status == http.StatusBadRequest || status == http.StatusMethodNotAllowed || status == http.StatusNotAcceptable {
+		reason := extractJSONErrorReason(body, fmt.Sprintf("HTTP %d", status))
+		return false, false, fmt.Errorf("%w: webadif rejected realtime QSO (HTTP %d): %s", ErrPermanentRejection, status, reason)
+	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		reason := extractJSONErrorReason(body, fmt.Sprintf("HTTP %d", status))
 		return false, false, fmt.Errorf("webadif rejected realtime QSO (HTTP %d): %s", status, reason)
@@ -295,6 +302,9 @@ func (s *Service) pushRealtimeDxQSO(
 		}
 		if rateLimited {
 			return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
+		}
+		if status == http.StatusBadRequest {
+			return false, false, fmt.Errorf("%w: dxqso rejected realtime QSO (HTTP %d): %s", ErrPermanentRejection, status, reason)
 		}
 		return false, false, fmt.Errorf("dxqso rejected realtime QSO (HTTP %d): %s", status, reason)
 	}
@@ -350,6 +360,9 @@ func (s *Service) pushRealtimePOTACAT(
 	if rateLimited {
 		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 	}
+	if status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusRequestEntityTooLarge {
+		return false, false, fmt.Errorf("%w: potacat rejected realtime QSO (HTTP %d): %s", ErrPermanentRejection, status, reason)
+	}
 	return false, false, fmt.Errorf("potacat rejected realtime QSO (HTTP %d): %s", status, reason)
 }
 
@@ -375,7 +388,7 @@ func (s *Service) pushRealtimeHamQTH(
 		return false, false, nil
 	}
 
-	token, _, authFail, rateLimited, err := s.resolveHamQTHBearerToken(ctx, username, secret)
+	token, _, authFail, rateLimited, err := s.resolveHamQTHBearerToken(ctx, username, secret, linkedAccountID)
 	if err != nil {
 		if authFail {
 			if linkedAccountID != "" {
@@ -389,7 +402,7 @@ func (s *Service) pushRealtimeHamQTH(
 		return false, false, err
 	}
 
-	status, body, err := s.postHamQTHSingleQSO(ctx, token, username, q)
+	status, body, headers, err := s.postHamQTHSingleQSO(ctx, token, username, q)
 	if err != nil {
 		return false, false, err
 	}
@@ -398,13 +411,20 @@ func (s *Service) pushRealtimeHamQTH(
 		return true, false, nil
 	case http.StatusConflict:
 		return false, false, nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected credentials (HTTP %d)", status))
+	case http.StatusUnauthorized:
+		reason := extractProblemJSONReason(body, "HamQTH rejected credentials (HTTP 401)")
 		if linkedAccountID != "" {
 			s.disableProviderAccount(ctx, linkedAccountID, ProviderHamQTH, reason)
 		}
 		return false, true, fmt.Errorf("hamqth rejected credentials: %s", reason)
+	case http.StatusForbidden:
+		reason := extractProblemJSONReason(body, "HamQTH callsign not managed by account (HTTP 403)")
+		return false, false, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
+		reason := extractProblemJSONReason(body, fmt.Sprintf("HamQTH rejected realtime QSO (HTTP %d)", status))
+		return false, false, fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
 	case http.StatusTooManyRequests:
+		s.recordHamQTHRateLimit(ctx, linkedAccountID, headers)
 		reason := extractProblemJSONReason(body, "HamQTH rate limited (HTTP 429)")
 		return false, false, fmt.Errorf("%w: %s", ErrRateLimited, reason)
 	default:

@@ -309,6 +309,10 @@ func (s *Service) lookupExact(
 				warnings = appendUniqueWarning(warnings, formatDisabledWarning(acct))
 				continue
 			}
+			if acct.BlockedUntil != nil && acct.BlockedUntil.After(time.Now().UTC()) {
+				warnings = appendUniqueWarning(warnings, formatCooldownWarning(acct))
+				continue
+			}
 			res, err := s.lookupProvider(ctx, acct, call)
 			if err == nil {
 				return res, warnings, nil
@@ -340,6 +344,12 @@ func (s *Service) lookupExact(
 			transientFailCount++
 			var twErr *transientWarningError
 			if errors.As(err, &twErr) {
+				if twErr.BlockedUntil != nil {
+					until := twErr.BlockedUntil.UTC()
+					s.setAccountBlockedUntil(ctx, acct, until)
+					acct.BlockedUntil = &until
+					byProvider[provKey] = acct
+				}
 				warnings = appendUniqueWarning(warnings, twErr.Message)
 			}
 			s.logger.WarnContext(ctx, "callbook provider lookup failed",
@@ -401,6 +411,28 @@ func (s *Service) disableAccount(ctx context.Context, acct model.ProviderAccount
 	}
 }
 
+func (s *Service) setAccountBlockedUntil(ctx context.Context, acct model.ProviderAccount, until time.Time) {
+	if s.db == nil || acct.ID == "" || until.IsZero() {
+		return
+	}
+	ts := until.UTC()
+	now := time.Now().UTC()
+	if err := s.db.WithContext(ctx).
+		Model(&model.ProviderAccount{}).
+		Where("id = ?", acct.ID).
+		Select("blocked_until", "updated_at").
+		Updates(map[string]any{
+			"blocked_until": &ts,
+			"updated_at":    now,
+		}).Error; err != nil {
+		s.logger.WarnContext(ctx, "failed to persist callbook account blocked_until",
+			"account_id", acct.ID,
+			"provider", acct.Provider,
+			"error", err,
+		)
+	}
+}
+
 func normalizeProviderKey(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "hamqth":
@@ -423,6 +455,12 @@ func providerDisplayName(provider string) string {
 	default:
 		return provider
 	}
+}
+
+func formatCooldownWarning(acct model.ProviderAccount) string {
+	name := providerDisplayName(acct.Provider)
+	untilStr := acct.BlockedUntil.UTC().Format("2006-01-02 15:04 UTC")
+	return fmt.Sprintf("%s is rate-limited until %s.", name, untilStr)
 }
 
 func formatDisabledWarning(acct model.ProviderAccount) string {
@@ -489,8 +527,12 @@ func disabledWarningsBeforeSource(order []string, byProvider map[string]model.Pr
 		if providerDisplayName(provKey) == source {
 			break
 		}
-		if acct, ok := byProvider[provKey]; ok && acct.Disabled {
-			out = append(out, formatDisabledWarning(acct))
+		if acct, ok := byProvider[provKey]; ok {
+			if acct.Disabled {
+				out = append(out, formatDisabledWarning(acct))
+			} else if acct.BlockedUntil != nil && acct.BlockedUntil.After(time.Now().UTC()) {
+				out = append(out, formatCooldownWarning(acct))
+			}
 		}
 	}
 	return out

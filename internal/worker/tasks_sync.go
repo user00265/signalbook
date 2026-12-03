@@ -190,6 +190,7 @@ func isPermanentSyncError(err error) bool {
 	}
 	return errors.Is(err, syncer.ErrAccountDisabled) ||
 		errors.Is(err, syncer.ErrRateLimited) ||
+		errors.Is(err, syncer.ErrPermanentRejection) ||
 		errors.Is(err, syncer.ErrEQSLRejected) ||
 		errors.Is(err, syncer.ErrNoCredentials) ||
 		errors.Is(err, syncer.ErrInvalidInput) ||
