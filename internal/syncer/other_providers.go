@@ -1830,21 +1830,27 @@ func isQO100Endpoint(endpoint string) bool {
 }
 
 func isQO100QSO(q model.QSO) bool {
-	return strings.EqualFold(strings.TrimSpace(q.PropMode), "SAT") &&
-		strings.EqualFold(strings.TrimSpace(q.SatName), "QO-100")
+	return strings.EqualFold(strings.TrimSpace(q.SatName), "QO-100")
 }
 
 func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderWebADIF, Direction: "upload"}
 
-	creds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredWebADIF)
-	if err != nil {
-		return report, err
-	}
-	if len(creds) == 0 {
-		return report, ErrNoCredentials
+	type webADIFTarget struct {
+		stationLocationID string
+		endpoint          string
+		apiKey            string
+		lastSyncAt        *time.Time
+		onAuthFail        func(reason string)
+		onSyncState       func(result string, syncAt *time.Time)
 	}
 
+	creds, locErr := s.loadStationLocationCredentials(ctx, logbookID, locCredWebADIF)
+	if locErr != nil && !errors.Is(locErr, ErrAccountDisabled) {
+		return report, locErr
+	}
+
+	targets := make([]webADIFTarget, 0, len(creds))
 	for _, cred := range creds {
 		apiKey := strings.TrimSpace(cred.Secret)
 		if apiKey == "" {
@@ -1858,14 +1864,64 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 		if !strings.HasSuffix(strings.ToLower(endpoint), "/qso") {
 			endpoint += "/qso"
 		}
+		credID := cred.ID
+		targets = append(targets, webADIFTarget{
+			stationLocationID: cred.StationLocationID,
+			endpoint:          endpoint,
+			apiKey:            apiKey,
+			lastSyncAt:        cred.LastSyncAt,
+			onAuthFail: func(reason string) {
+				s.disableLocationCredential(ctx, credID, locCredWebADIF, reason)
+			},
+			onSyncState: func(result string, syncAt *time.Time) {
+				s.updateLocationCredSyncState(ctx, credID, result, "", syncAt)
+			},
+		})
+	}
 
-		query := s.db.WithContext(ctx).
-			Where("logbook_id = ? AND station_location_id = ?", logbookID, cred.StationLocationID)
-		if cred.LastSyncAt != nil && !cred.LastSyncAt.IsZero() {
-			query = query.Where("updated_at > ?", cred.LastSyncAt.UTC())
+	if len(targets) == 0 {
+		// Fallback to logbook-linked WebADIF ProviderAccount when no active station-location credentials exist.
+		link, acct, acctErr := s.loadProviderAccount(ctx, logbookID, ProviderWebADIF)
+		if acctErr == nil && strings.TrimSpace(acct.Secret) != "" {
+			acctID := acct.ID
+			linkID := link.ID
+			lastSyncAt := link.LastUploadAt
+			if lastSyncAt == nil || lastSyncAt.IsZero() {
+				lastSyncAt = link.LastSyncAt
+			}
+			targets = append(targets, webADIFTarget{
+				endpoint:   defaultWebADIFBaseURL + "/qso",
+				apiKey:     strings.TrimSpace(acct.Secret),
+				lastSyncAt: lastSyncAt,
+				onAuthFail: func(reason string) {
+					s.disableProviderAccount(ctx, acctID, ProviderWebADIF, reason)
+				},
+				onSyncState: func(result string, syncAt *time.Time) {
+					s.updateLinkSyncState(ctx, linkID, "upload", result, syncAt != nil, syncAt)
+				},
+			})
+		} else if acctErr != nil && !errors.Is(acctErr, ErrNoCredentials) {
+			return report, acctErr
 		}
-		if isQO100Endpoint(endpoint) {
-			query = query.Where("UPPER(prop_mode) = ? AND UPPER(sat_name) = ?", "SAT", "QO-100")
+	}
+
+	if len(targets) == 0 {
+		if locErr != nil {
+			return report, locErr
+		}
+		return report, ErrNoCredentials
+	}
+
+	for _, target := range targets {
+		query := s.db.WithContext(ctx).Where("logbook_id = ?", logbookID)
+		if target.stationLocationID != "" {
+			query = query.Where("station_location_id = ?", target.stationLocationID)
+		}
+		if target.lastSyncAt != nil && !target.lastSyncAt.IsZero() {
+			query = query.Where("updated_at > ?", target.lastSyncAt.UTC())
+		}
+		if isQO100Endpoint(target.endpoint) {
+			query = query.Where("UPPER(sat_name) = ?", "QO-100")
 		}
 
 		var qsos []model.QSO
@@ -1876,23 +1932,29 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 			continue
 		}
 
-		var lastAcceptedAt *time.Time
+		var (
+			lastAcceptedAt *time.Time
+			credUploaded   int
+			credErrors     int
+		)
 		for _, q := range qsos {
 			if err := ctx.Err(); err != nil {
-				s.updateLocationCredSyncState(ctx, cred.ID, err.Error(), "", lastAcceptedAt)
+				target.onSyncState(err.Error(), lastAcceptedAt)
 				return report, err
 			}
 
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(formatQSOAsADIF(q)))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.endpoint, strings.NewReader(formatQSOAsADIF(q)))
 			if err != nil {
+				credErrors++
 				report.Errors++
 				break
 			}
-			req.Header.Set("X-API-Key", apiKey)
+			req.Header.Set("X-API-Key", target.apiKey)
 			req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
 			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
 			if err != nil {
+				credErrors++
 				report.Errors++
 				s.logger.WarnContext(ctx, "WebADIF QSO upload request failed",
 					"logbook_id", logbookID,
@@ -1903,15 +1965,15 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 			}
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
 				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected credentials (HTTP %d)", status))
-				s.disableLocationCredential(ctx, cred.ID, locCredWebADIF, reason)
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				target.onAuthFail(reason)
+				target.onSyncState(reason, lastAcceptedAt)
 				report.Errors++
 				report.Message = reason
 				return report, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 			}
 			if status == http.StatusTooManyRequests {
 				reason := extractJSONErrorReason(body, "WebADIF rate limited QSO upload (HTTP 429)")
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				target.onSyncState(reason, lastAcceptedAt)
 				report.Errors++
 				report.Message = reason
 				s.logger.WarnContext(ctx, "WebADIF rate limited; stopping upload batch",
@@ -1923,7 +1985,7 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 			}
 			if status == http.StatusBadRequest || status == http.StatusMethodNotAllowed || status == http.StatusNotAcceptable {
 				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected QSO (HTTP %d)", status))
-				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				target.onSyncState(reason, lastAcceptedAt)
 				report.Errors++
 				report.Message = reason
 				s.logger.WarnContext(ctx, "WebADIF QSO upload permanently rejected",
@@ -1936,6 +1998,7 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 			}
 			if status < http.StatusOK || status >= http.StatusMultipleChoices {
 				reason := extractJSONErrorReason(body, fmt.Sprintf("WebADIF rejected QSO (HTTP %d)", status))
+				credErrors++
 				report.Errors++
 				s.logger.WarnContext(ctx, "WebADIF QSO upload failed",
 					"logbook_id", logbookID,
@@ -1946,13 +2009,14 @@ func (s *Service) uploadWebADIF(ctx context.Context, logbookID string) (SyncRepo
 				break
 			}
 
+			credUploaded++
 			report.Uploaded++
 			ts := q.UpdatedAt.UTC()
 			lastAcceptedAt = &ts
 		}
 
-		credMsg := fmt.Sprintf("uploaded %d QSOs to WebADIF (%d errors)", report.Uploaded, report.Errors)
-		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAcceptedAt)
+		credMsg := fmt.Sprintf("uploaded %d QSOs to WebADIF (%d errors)", credUploaded, credErrors)
+		target.onSyncState(credMsg, lastAcceptedAt)
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to WebADIF (%d errors)", report.Uploaded, report.Errors)

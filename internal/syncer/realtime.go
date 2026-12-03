@@ -80,7 +80,7 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 		case locCredHRDLog:
 			pushed, authFail, pushErr = s.pushRealtimeHRDLog(ctx, logbookID, q, cred, now)
 		case locCredWebADIF:
-			pushed, authFail, pushErr = s.pushRealtimeWebADIF(ctx, q, cred)
+			pushed, authFail, pushErr = s.pushRealtimeWebADIF(ctx, logbookID, q, cred)
 		case locCredDxQSO:
 			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, logbookID, q, cred)
 		case locCredPOTACAT:
@@ -208,10 +208,20 @@ func (s *Service) pushRealtimeHRDLog(
 
 func (s *Service) pushRealtimeWebADIF(
 	ctx context.Context,
+	logbookID string,
 	q model.QSO,
 	cred model.StationLocationCredential,
 ) (bool, bool, error) {
 	apiKey := strings.TrimSpace(cred.Secret)
+	var linkedAccountID string
+	if apiKey == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderWebADIF)
+		if err != nil {
+			return false, false, err
+		}
+		apiKey = strings.TrimSpace(acct.Secret)
+		linkedAccountID = acct.ID
+	}
 	if apiKey == "" {
 		return false, false, nil
 	}
@@ -239,6 +249,9 @@ func (s *Service) pushRealtimeWebADIF(
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		reason := extractJSONErrorReason(body, fmt.Sprintf("webadif rejected credentials (HTTP %d)", status))
+		if linkedAccountID != "" {
+			s.disableProviderAccount(ctx, linkedAccountID, ProviderWebADIF, reason)
+		}
 		return false, true, fmt.Errorf("webadif rejected credentials: %s", reason)
 	}
 	if status == http.StatusTooManyRequests {
@@ -252,6 +265,10 @@ func (s *Service) pushRealtimeWebADIF(
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		reason := extractJSONErrorReason(body, fmt.Sprintf("HTTP %d", status))
 		return false, false, fmt.Errorf("webadif rejected realtime QSO (HTTP %d): %s", status, reason)
+	}
+	if cred.ID != "" {
+		qUpdatedAt := q.UpdatedAt.UTC()
+		s.updateLocationCredSyncState(ctx, cred.ID, "pushed realtime QSO", "", &qUpdatedAt)
 	}
 	return true, false, nil
 }
