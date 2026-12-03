@@ -36,7 +36,7 @@ const (
 	potacatProgramID       = "SignalBook"
 	potacatMaxBatchCount   = 200
 	potacatMaxPayloadBytes = 1_900_000
-	defaultDCLEndpoint     = "https://dcl.darc.de/api/v1/adif"
+	defaultDCLEndpoint     = "https://api.dcl.darc.de/api/v1/adif-import"
 	defaultWebADIFBaseURL  = "https://qo100dx.club/api"
 )
 
@@ -1635,9 +1635,16 @@ func (s *Service) uploadDCL(ctx context.Context, logbookID string) (SyncReport, 
 				continue
 			}
 
-			if err := s.postDCLBatch(ctx, logbookID, endpoint, token, qsos, now, &report); err != nil {
+			credID := cred.ID
+			if err := s.postDCLBatch(ctx, logbookID, endpoint, token, qsos, now, &report, func(reason string) {
+				s.disableLocationCredential(ctx, credID, locCredDCL, reason)
+			}); err != nil {
+				report.Message = err.Error()
+				s.updateLocationCredSyncState(ctx, cred.ID, report.Message, "", nil)
 				return report, err
 			}
+			credMsg := fmt.Sprintf("uploaded %d QSOs to DCL (%d errors)", report.Uploaded, report.Errors)
+			s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", &now)
 		}
 
 		report.Message = fmt.Sprintf("uploaded %d QSOs to DCL (%d errors)", report.Uploaded, report.Errors)
@@ -1667,7 +1674,11 @@ func (s *Service) uploadDCL(ctx context.Context, logbookID string) (SyncReport, 
 		return report, fmt.Errorf("syncer: query pending DCL QSOs: %w", err)
 	}
 	if len(qsos) > 0 {
-		if err := s.postDCLBatch(ctx, logbookID, defaultDCLEndpoint, token, qsos, now, &report); err != nil {
+		if err := s.postDCLBatch(ctx, logbookID, defaultDCLEndpoint, token, qsos, now, &report, func(reason string) {
+			s.disableProviderAccount(ctx, acct.ID, ProviderDCL, reason)
+		}); err != nil {
+			report.Message = err.Error()
+			s.updateLinkSyncState(ctx, link.ID, "upload", report.Message, false, nil)
 			return report, err
 		}
 	}
@@ -1688,25 +1699,74 @@ func (s *Service) postDCLBatch(
 	qsos []model.QSO,
 	now time.Time,
 	report *SyncReport,
+	onAuthFail func(reason string),
 ) error {
 	payload := s.formatQSOsAsADIF(qsos, nil, nil)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(payload))
+	bodyBytes, err := json.Marshal(struct {
+		Key  string `json:"key"`
+		ADIF string `json:"adif"`
+	}{
+		Key:  token,
+		ADIF: payload,
+	})
 	if err != nil {
 		report.Errors += len(qsos)
-		return nil
+		return fmt.Errorf("syncer: marshal DCL ADIF payload: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 
-	status, _, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		report.Errors += len(qsos)
+		return fmt.Errorf("syncer: build DCL upload request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		report.Errors += len(qsos)
+		s.logger.WarnContext(ctx, "DCL ADIF upload request failed",
+			"logbook_id", logbookID,
+			"error", err,
+		)
+		return fmt.Errorf("syncer: DCL ADIF upload failed: %w", err)
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		reason := extractJSONErrorReason(body, fmt.Sprintf("DCL rejected credentials (HTTP %d)", status))
+		report.Errors += len(qsos)
+		if onAuthFail != nil {
+			onAuthFail(reason)
+		}
+		return fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
+	}
+	if status == http.StatusTooManyRequests {
+		reason := extractJSONErrorReason(body, "DCL rate limited ADIF upload (HTTP 429)")
+		report.Errors += len(qsos)
+		s.logger.WarnContext(ctx, "DCL rate limited ADIF upload",
+			"logbook_id", logbookID,
+			"reason", reason,
+		)
+		return fmt.Errorf("%w: %s", ErrRateLimited, reason)
+	}
+	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		reason := extractJSONErrorReason(body, fmt.Sprintf("DCL rejected ADIF upload (HTTP %d)", status))
+		report.Errors += len(qsos)
+		s.logger.WarnContext(ctx, "DCL ADIF upload permanently rejected",
+			"logbook_id", logbookID,
+			"status", status,
+			"reason", reason,
+		)
+		return fmt.Errorf("%w: %s", ErrPermanentRejection, reason)
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		reason := extractJSONErrorReason(body, fmt.Sprintf("DCL ADIF upload failed (HTTP %d)", status))
 		report.Errors += len(qsos)
 		s.logger.WarnContext(ctx, "DCL ADIF upload failed",
 			"logbook_id", logbookID,
 			"status", status,
-			"error", err,
+			"reason", reason,
 		)
-		return nil
+		return fmt.Errorf("syncer: %s", reason)
 	}
 
 	ids := make([]string, 0, len(qsos))

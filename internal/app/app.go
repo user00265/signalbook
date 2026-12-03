@@ -209,6 +209,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 			"api.dxqso.net":               {RequestsPerSecond: 1, Burst: 3},
 			"api.potacat.com":             {RequestsPerSecond: 1, Burst: 3},
 			"dcl.darc.de":                 {RequestsPerSecond: 1, Burst: 3},
+			"api.dcl.darc.de":             {RequestsPerSecond: 1, Burst: 3},
 			"qo100dx.club":                {RequestsPerSecond: 1, Burst: 3},
 			"nominatim.openstreetmap.org": {RequestsPerSecond: 1, Burst: 1},
 			"www.hamqsl.com":              {RequestsPerSecond: 0.5, Burst: 1},
