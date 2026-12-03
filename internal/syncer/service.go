@@ -298,11 +298,22 @@ func qsoToADIFFields(q model.QSO) map[string]string {
 }
 
 // formatQSOAsADIF formats a single QSO as an ADIF 3.1.8 record using adif.NewWriter
-// and exact integer-Hz to MHz conversion via adif.FormatHzToMHz.
-func formatQSOAsADIF(q model.QSO) string {
+// and exact integer-Hz to MHz conversion via adif.FormatHzToMHz. Any non-empty
+// entries in extra are merged onto the record with upper-cased field names.
+func formatQSOAsADIF(q model.QSO, extra ...map[string]string) string {
+	fields := qsoToADIFFields(q)
+	for _, m := range extra {
+		for k, v := range m {
+			key := strings.ToUpper(strings.TrimSpace(k))
+			val := strings.TrimSpace(v)
+			if key != "" && val != "" {
+				fields[key] = val
+			}
+		}
+	}
 	var buf bytes.Buffer
 	w := adif.NewWriter(&buf)
-	_ = w.WriteRecord(qsoToADIFFields(q))
+	_ = w.WriteRecord(fields)
 	return buf.String()
 }
 

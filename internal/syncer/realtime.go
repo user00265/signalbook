@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -178,49 +177,11 @@ func (s *Service) pushRealtimeHRDLog(
 	cred model.StationLocationCredential,
 	now time.Time,
 ) (bool, bool, error) {
-	uploadCode := strings.TrimSpace(cred.Secret)
-	if uploadCode == "" || q.HRDLogUploadStatus == adif.QSLSentYes {
+	if strings.TrimSpace(cred.Secret) == "" || q.HRDLogUploadStatus == adif.QSLSentYes {
 		return false, false, nil
 	}
-	callsign := strings.ToUpper(strings.TrimSpace(cred.Username))
-	if callsign == "" {
-		callsign = strings.ToUpper(strings.TrimSpace(q.StationCallsign))
-	}
-	form := url.Values{
-		"Callsign": {callsign},
-		"Code":     {uploadCode},
-		"App":      {"SignalBook"},
-		"ADIFData": {formatQSOAsADIF(q)},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hrdLogEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return false, false, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-	if err != nil {
-		return false, false, err
-	}
-	lowerBody := strings.ToLower(string(body))
-	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
-		strings.Contains(lowerBody, "unknown user") || strings.Contains(lowerBody, "invalid code") {
-		return false, true, fmt.Errorf("hrdlog rejected credentials (HTTP %d)", status)
-	}
-	if status != http.StatusOK || strings.Contains(lowerBody, "<error>") {
-		return false, false, fmt.Errorf("hrdlog rejected realtime QSO (HTTP %d)", status)
-	}
-	if err := s.db.WithContext(ctx).
-		Model(&model.QSO{}).
-		Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-		Updates(map[string]any{
-			"hrdlog_upload_status": adif.QSLSentYes,
-			"hrdlog_upload_date":   &now,
-			"updated_at":           now,
-		}).Error; err != nil {
-		return false, false, err
-	}
-	return true, false, nil
+	uploaded, _, authFail, err := s.uploadHRDLogQSO(ctx, logbookID, q, cred, now)
+	return uploaded, authFail, err
 }
 
 func (s *Service) pushRealtimeWebADIF(

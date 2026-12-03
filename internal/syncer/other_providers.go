@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +40,135 @@ const (
 	defaultWebADIFBaseURL  = "https://qo100dx.club/api"
 )
 
+type hrdLogNewEntryResponse struct {
+	XMLName  xml.Name `xml:"HrdLog"`
+	NewEntry *struct {
+		Insert *int   `xml:"insert"`
+		ID     string `xml:"id"`
+		Error  string `xml:"error"`
+	} `xml:"NewEntry"`
+}
+
+func parseHRDLogNewEntryResponse(status int, body []byte) (inserted bool, duplicate bool, authFail bool, err error) {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return false, false, true, fmt.Errorf("HRDlog rejected credentials (HTTP %d)", status)
+	}
+	if status == http.StatusTooManyRequests {
+		return false, false, false, fmt.Errorf("%w: HRDlog rate limited (HTTP 429)", ErrRateLimited)
+	}
+	if status != http.StatusOK {
+		return false, false, false, fmt.Errorf("HRDlog returned HTTP %d", status)
+	}
+
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF}))
+	var resp hrdLogNewEntryResponse
+	if err := xml.Unmarshal(trimmed, &resp); err != nil || resp.NewEntry == nil {
+		return false, false, false, errors.New("HRDlog returned unexpected non-XML response")
+	}
+
+	if errMsg := strings.TrimSpace(resp.NewEntry.Error); errMsg != "" {
+		lower := strings.ToLower(errMsg)
+		isAuthFail := strings.Contains(lower, "unknown user") ||
+			strings.Contains(lower, "invalid code") ||
+			strings.Contains(lower, "wrong code") ||
+			strings.Contains(lower, "wrong callsign") ||
+			strings.Contains(lower, "unauthorized")
+		return false, false, isAuthFail, fmt.Errorf("HRDlog rejected QSO: %s", errMsg)
+	}
+
+	if resp.NewEntry.Insert == nil {
+		return false, false, false, errors.New("HRDlog response missing insert count")
+	}
+	if *resp.NewEntry.Insert == 0 {
+		return false, true, false, nil
+	}
+	if *resp.NewEntry.Insert > 0 {
+		return true, false, false, nil
+	}
+	return false, false, false, fmt.Errorf("HRDlog returned unexpected insert count %d", *resp.NewEntry.Insert)
+}
+
+func hrdLogExtraADIFFields(q model.QSO) map[string]string {
+	extra := make(map[string]string, 7)
+	if v := strings.TrimSpace(q.QSLSent); v != "" {
+		extra["QSL_SENT"] = v
+	}
+	if v := strings.TrimSpace(q.QSLSentVia); v != "" {
+		extra["QSL_SENT_VIA"] = v
+	}
+	if v := strings.TrimSpace(q.QSLRcvd); v != "" {
+		extra["QSL_RCVD"] = v
+	}
+	if v := strings.TrimSpace(q.EQSLQSLRcvd); v != "" {
+		extra["EQSL_QSL_RCVD"] = v
+	}
+	if v := strings.TrimSpace(q.LoTWQSLRcvd); v != "" {
+		extra["LOTW_QSL_RCVD"] = v
+	}
+	if v := strings.TrimSpace(q.LoTWQSLSent); v != "" {
+		extra["LOTW_QSL_SENT"] = v
+	}
+	if q.DistanceKm > 0 {
+		extra["DISTANCE"] = strconv.Itoa(q.DistanceKm)
+	}
+	return extra
+}
+
+func (s *Service) uploadHRDLogQSO(
+	ctx context.Context,
+	logbookID string,
+	q model.QSO,
+	cred model.StationLocationCredential,
+	now time.Time,
+) (uploaded bool, duplicate bool, authFail bool, err error) {
+	uploadCode := strings.TrimSpace(cred.Secret)
+	if uploadCode == "" {
+		return false, false, false, nil
+	}
+
+	callsign := strings.ToUpper(strings.TrimSpace(cred.Username))
+	if callsign == "" {
+		callsign = strings.ToUpper(strings.TrimSpace(q.StationCallsign))
+	}
+
+	form := url.Values{
+		"Callsign": {callsign},
+		"Code":     {uploadCode},
+		"App":      {"SignalBook"},
+		"ADIFData": {formatQSOAsADIF(q, hrdLogExtraADIFFields(q))},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hrdLogEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return false, false, false, fmt.Errorf("syncer: build HRDlog upload request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		return false, false, false, err
+	}
+
+	inserted, dup, isAuthFail, err := parseHRDLogNewEntryResponse(status, body)
+	if err != nil {
+		return false, false, isAuthFail, err
+	}
+
+	if inserted || dup {
+		if err := s.db.WithContext(ctx).
+			Model(&model.QSO{}).
+			Where("id = ? AND logbook_id = ?", q.ID, logbookID).
+			Updates(map[string]any{
+				"hrdlog_upload_status": adif.QSLSentYes,
+				"hrdlog_upload_date":   &now,
+				"updated_at":           now,
+			}).Error; err != nil {
+			return false, false, false, fmt.Errorf("syncer: mark HRDlog QSO uploaded: %w", err)
+		}
+	}
+
+	return inserted, dup, false, nil
+}
+
 func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderHRDLog, Direction: "upload"}
 
@@ -52,8 +182,7 @@ func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncRepor
 
 	now := time.Now().UTC()
 	for _, cred := range creds {
-		uploadCode := strings.TrimSpace(cred.Secret)
-		if uploadCode == "" {
+		if strings.TrimSpace(cred.Secret) == "" {
 			continue
 		}
 
@@ -68,68 +197,59 @@ func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncRepor
 			return report, fmt.Errorf("syncer: query pending HRDlog QSOs: %w", err)
 		}
 
+		var lastAcceptedAt *time.Time
 		for _, q := range qsos {
 			if err := ctx.Err(); err != nil {
+				s.updateLocationCredSyncState(ctx, cred.ID, err.Error(), "", lastAcceptedAt)
 				return report, err
 			}
 
-			callsign := strings.ToUpper(strings.TrimSpace(cred.Username))
-			if callsign == "" {
-				callsign = strings.ToUpper(strings.TrimSpace(q.StationCallsign))
-			}
-
-			form := url.Values{
-				"Callsign": {callsign},
-				"Code":     {uploadCode},
-				"App":      {"SignalBook"},
-				"ADIFData": {formatQSOAsADIF(q)},
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, hrdLogEndpoint, strings.NewReader(form.Encode()))
-			if err != nil {
+			uploaded, duplicate, authFail, reqErr := s.uploadHRDLogQSO(ctx, logbookID, q, cred, now)
+			if authFail {
 				report.Errors++
-				continue
+				reason := reqErr.Error()
+				s.disableLocationCredential(ctx, cred.ID, locCredHRDLog, reason)
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Message = reason
+				return report, fmt.Errorf("%w: %s", ErrAccountDisabled, reason)
 			}
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-			status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-			if err != nil {
+			if errors.Is(reqErr, ErrRateLimited) {
 				report.Errors++
-				s.logger.WarnContext(ctx, "HRDlog upload request failed",
+				reason := reqErr.Error()
+				s.updateLocationCredSyncState(ctx, cred.ID, reason, "", lastAcceptedAt)
+				report.Message = reason
+				return report, reqErr
+			}
+			if reqErr != nil {
+				report.Errors++
+				s.logger.WarnContext(ctx, "HRDlog QSO upload failed",
 					"logbook_id", logbookID,
 					"qso_id", q.ID,
-					"error", err,
+					"error", reqErr,
 				)
 				continue
 			}
-
-			if status != http.StatusOK || strings.Contains(strings.ToLower(string(body)), "<error>") {
-				report.Errors++
-				s.logger.WarnContext(ctx, "HRDlog rejected QSO upload",
-					"logbook_id", logbookID,
-					"qso_id", q.ID,
-					"status", status,
-				)
-				continue
+			if duplicate {
+				report.Skipped++
+				ts := now
+				lastAcceptedAt = &ts
 			}
-
-			if err := s.db.WithContext(ctx).
-				Model(&model.QSO{}).
-				Where("id = ? AND logbook_id = ?", q.ID, logbookID).
-				Updates(map[string]any{
-					"hrdlog_upload_status": adif.QSLSentYes,
-					"hrdlog_upload_date":   &now,
-					"updated_at":           now,
-				}).Error; err != nil {
-				return report, fmt.Errorf("syncer: mark HRDlog QSO uploaded: %w", err)
+			if uploaded {
+				report.Uploaded++
+				ts := now
+				lastAcceptedAt = &ts
 			}
-			report.Uploaded++
 		}
+
+		credMsg := fmt.Sprintf("uploaded %d QSOs to HRDlog (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
+		s.updateLocationCredSyncState(ctx, cred.ID, credMsg, "", lastAcceptedAt)
 	}
 
-	report.Message = fmt.Sprintf("uploaded %d QSOs to HRDlog (%d errors)", report.Uploaded, report.Errors)
+	report.Message = fmt.Sprintf("uploaded %d QSOs to HRDlog (%d skipped, %d errors)", report.Uploaded, report.Skipped, report.Errors)
 	s.logger.InfoContext(ctx, "completed HRDlog upload",
 		"logbook_id", logbookID,
 		"uploaded", report.Uploaded,
+		"skipped", report.Skipped,
 		"errors", report.Errors,
 	)
 	return report, nil
