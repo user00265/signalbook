@@ -213,6 +213,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/logbooks", s.handleListLogbooks)
 			authed.Post("/logbooks", s.handleCreateLogbook)
 			authed.Put("/logbooks/{id}", s.handleUpdateLogbook)
+			authed.Delete("/logbooks/{id}", s.handleDeleteLogbook)
 
 			authed.Get("/logbooks/{id}/members", s.handleListLogbookMembers)
 			authed.Post("/logbooks/{id}/members", s.handleUpsertLogbookMember)
@@ -232,6 +233,7 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 			authed.Get("/logbooks/{id}/qsos", s.handleListQSOs)
 			authed.Post("/logbooks/{id}/qsos", s.handleCreateQSO)
+			authed.Delete("/logbooks/{id}/qsos", s.handleClearLogbookQSOs)
 			authed.Post("/logbooks/{id}/qsos/move", s.handleMoveQSOs)
 			authed.Post("/logbooks/{id}/qsos/bulk", s.handleBulkEditQSOs)
 			authed.Post("/logbooks/{id}/qsos/export-adif", s.handleExportSelectedADIF)

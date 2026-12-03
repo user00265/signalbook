@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/id"
@@ -1904,6 +1906,224 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"logbook": lb,
+	})
+}
+
+func (s *server) handleClearLogbookQSOs(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if logbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"logbook_id":   logbookID,
+			"deleted_qsos": 0,
+		})
+		return
+	}
+	if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLogbook); !ok {
+		return
+	}
+
+	var (
+		blobKeys    []string
+		deletedQSOs int64
+	)
+	now := time.Now().UTC()
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.QSLImage{}).
+			Where("logbook_id = ?", logbookID).
+			Pluck("blob_key", &blobKeys).Error; err != nil {
+			return fmt.Errorf("load QSL image keys: %w", err)
+		}
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.QSLImage{}).Error; err != nil {
+			return fmt.Errorf("delete QSL images: %w", err)
+		}
+		if err := tx.Model(&model.OQRSRequest{}).
+			Where("logbook_id = ?", logbookID).
+			Updates(map[string]any{
+				"matched_qso_id": "",
+				"updated_at":     now,
+			}).Error; err != nil {
+			return fmt.Errorf("unlink OQRS requests: %w", err)
+		}
+		res := tx.Where("logbook_id = ?", logbookID).Delete(&model.QSO{})
+		if res.Error != nil {
+			return fmt.Errorf("delete QSOs: %w", res.Error)
+		}
+		deletedQSOs = res.RowsAffected
+
+		if err := tx.Model(&model.LogbookProviderLink{}).
+			Where("logbook_id = ?", logbookID).
+			Updates(map[string]any{
+				"last_sync_at":     nil,
+				"last_upload_at":   nil,
+				"last_download_at": nil,
+				"sync_cursor":      "",
+				"last_sync_result": "Logbook QSOs cleared",
+				"updated_at":       now,
+			}).Error; err != nil {
+			return fmt.Errorf("reset provider sync watermarks: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to clear logbook QSOs", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to clear logbook QSOs")
+		return
+	}
+
+	if s.deps.Blobs != nil {
+		for _, key := range blobKeys {
+			if k := strings.TrimSpace(key); k != "" {
+				if delErr := s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, k); delErr != nil {
+					s.deps.Logger.WarnContext(r.Context(), "failed to delete QSL image blob after clearing logbook", "blob_key", k, "error", delErr)
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logbook_id":   logbookID,
+		"deleted_qsos": deletedQSOs,
+	})
+}
+
+func (s *server) handleDeleteLogbook(w http.ResponseWriter, r *http.Request) {
+	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if logbookID == "" {
+		writeError(w, http.StatusBadRequest, "logbook ID is required")
+		return
+	}
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":           logbookID,
+			"deleted":      true,
+			"deleted_qsos": 0,
+		})
+		return
+	}
+	userID, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionManageLogbook)
+	if !ok {
+		return
+	}
+
+	var lb model.Logbook
+	if err := s.deps.DB.WithContext(r.Context()).Where("id = ?", logbookID).First(&lb).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "logbook not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load logbook for delete", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete logbook")
+		return
+	}
+
+	if !lb.IsClub {
+		var personalCount int64
+		if err := s.deps.DB.WithContext(r.Context()).
+			Model(&model.Logbook{}).
+			Where("owner_user_id = ? AND is_club = ?", userID, false).
+			Count(&personalCount).Error; err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to count personal logbooks", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to delete logbook")
+			return
+		}
+		if personalCount <= 1 {
+			writeError(w, http.StatusBadRequest, "cannot delete your last personal logbook; clear its QSOs instead or create another logbook first")
+			return
+		}
+	}
+
+	var (
+		blobKeys    []string
+		deletedQSOs int64
+	)
+	err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.QSLImage{}).
+			Where("logbook_id = ?", logbookID).
+			Pluck("blob_key", &blobKeys).Error; err != nil {
+			return fmt.Errorf("load QSL image keys: %w", err)
+		}
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.QSLImage{}).Error; err != nil {
+			return fmt.Errorf("delete QSL images: %w", err)
+		}
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.OQRSRequest{}).Error; err != nil {
+			return fmt.Errorf("delete OQRS requests: %w", err)
+		}
+		res := tx.Where("logbook_id = ?", logbookID).Delete(&model.QSO{})
+		if res.Error != nil {
+			return fmt.Errorf("delete QSOs: %w", res.Error)
+		}
+		deletedQSOs = res.RowsAffected
+
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.SyncSchedule{}).Error; err != nil {
+			return fmt.Errorf("delete sync schedules: %w", err)
+		}
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.LogbookProviderLink{}).Error; err != nil {
+			return fmt.Errorf("delete provider links: %w", err)
+		}
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.LogbookStationLocation{}).Error; err != nil {
+			return fmt.Errorf("delete station location links: %w", err)
+		}
+
+		// Delete logbook-owned station locations (leaving shared personal locations intact).
+		var ownedLocIDs []string
+		if err := tx.Model(&model.StationLocation{}).
+			Where("owner_type = ? AND owner_id = ?", "logbook", logbookID).
+			Pluck("id", &ownedLocIDs).Error; err != nil {
+			return fmt.Errorf("load logbook-owned locations: %w", err)
+		}
+		if len(ownedLocIDs) > 0 {
+			if err := tx.Where("station_location_id IN ?", ownedLocIDs).Delete(&model.StationLocationCredential{}).Error; err != nil {
+				return fmt.Errorf("delete logbook location credentials: %w", err)
+			}
+			if err := tx.Where("station_location_id IN ?", ownedLocIDs).Delete(&model.LogbookStationLocation{}).Error; err != nil {
+				return fmt.Errorf("delete logbook location links: %w", err)
+			}
+			if err := tx.Where("id IN ?", ownedLocIDs).Delete(&model.StationLocation{}).Error; err != nil {
+				return fmt.Errorf("delete logbook-owned locations: %w", err)
+			}
+		}
+
+		if err := tx.Where("owner_type = ? AND owner_id = ?", providerOwnerLogbook, logbookID).Delete(&model.ProviderAccount{}).Error; err != nil {
+			return fmt.Errorf("delete logbook provider accounts: %w", err)
+		}
+		if err := tx.Where("owner_type = ? AND owner_id = ?", providerOwnerLogbook, logbookID).Delete(&model.LoTWCert{}).Error; err != nil {
+			return fmt.Errorf("delete logbook LoTW certs: %w", err)
+		}
+		if err := tx.Where("owner_type = ? AND owner_id = ?", providerOwnerLogbook, logbookID).Delete(&model.LoTWPendingRenewal{}).Error; err != nil {
+			return fmt.Errorf("delete logbook LoTW pending renewals: %w", err)
+		}
+		if err := tx.Where("logbook_id = ?", logbookID).Delete(&model.LogbookMember{}).Error; err != nil {
+			return fmt.Errorf("delete logbook members: %w", err)
+		}
+		if err := tx.Where("id = ?", logbookID).Delete(&model.Logbook{}).Error; err != nil {
+			return fmt.Errorf("delete logbook: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		s.deps.Logger.ErrorContext(r.Context(), "failed to delete logbook", "logbook_id", logbookID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete logbook")
+		return
+	}
+
+	if s.deps.Blobs != nil {
+		for _, key := range blobKeys {
+			if k := strings.TrimSpace(key); k != "" {
+				if delErr := s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, k); delErr != nil {
+					s.deps.Logger.WarnContext(r.Context(), "failed to delete QSL image blob after deleting logbook", "blob_key", k, "error", delErr)
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":           logbookID,
+		"deleted":      true,
+		"deleted_qsos": deletedQSOs,
 	})
 }
 

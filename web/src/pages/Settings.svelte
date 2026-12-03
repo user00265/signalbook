@@ -1453,6 +1453,80 @@
     }
   }
 
+  let logbookDangerMode = $state(''); // '' | 'clear' | 'delete'
+  let logbookDangerTarget = $state(null);
+  let logbookDangerConfirmText = $state('');
+  let logbookDangerBusy = $state(false);
+  let logbookDangerError = $state('');
+
+  let personalLogbookCount = $derived(
+    logbooksList.filter((lb) => !(lb.is_club || lb.kind === 'club')).length
+  );
+
+  function openLogbookDangerModal(mode, lb) {
+    logbookDangerMode = mode;
+    logbookDangerTarget = lb;
+    logbookDangerConfirmText = '';
+    logbookDangerError = '';
+  }
+
+  function closeLogbookDangerModal() {
+    if (logbookDangerBusy) return;
+    logbookDangerMode = '';
+    logbookDangerTarget = null;
+    logbookDangerConfirmText = '';
+    logbookDangerError = '';
+  }
+
+  async function handleConfirmLogbookDangerAction(event) {
+    event.preventDefault();
+    if (!logbookDangerTarget || !logbookDangerMode) return;
+    const expectedName = String(logbookDangerTarget.name || '').trim();
+    if (logbookDangerConfirmText.trim() !== expectedName) {
+      logbookDangerError = `Type "${expectedName}" to confirm.`;
+      return;
+    }
+
+    logbookDangerBusy = true;
+    logbookDangerError = '';
+    clearFeedback();
+    const targetId = logbookDangerTarget.id;
+    const targetName = logbookDangerTarget.name;
+    const mode = logbookDangerMode;
+
+    try {
+      if (mode === 'clear') {
+        const res = await api.delete(`/logbooks/${encodeURIComponent(targetId)}/qsos`);
+        const count = Number(res?.deleted_qsos || 0);
+        logbooksList = logbooksList.map((item) =>
+          String(item.id) === String(targetId) ? { ...item, qso_count: 0 } : item
+        );
+        sectionMessage = `Cleared ${formatNumber(count, displayPrefs)} ${count === 1 ? 'QSO' : 'QSOs'} from "${targetName}".`;
+      } else if (mode === 'delete') {
+        const res = await api.delete(`/logbooks/${encodeURIComponent(targetId)}`);
+        const count = Number(res?.deleted_qsos || 0);
+        logbooksList = logbooksList.filter((item) => String(item.id) !== String(targetId));
+        if (String(membersLogbookId) === String(targetId)) {
+          membersLogbookId = logbooksList[0] ? String(logbooksList[0].id) : '';
+        }
+        sectionMessage = `Deleted logbook "${targetName}" (${formatNumber(count, displayPrefs)} ${count === 1 ? 'QSO' : 'QSOs'} removed).`;
+      }
+      logbookDangerMode = '';
+      logbookDangerTarget = null;
+      logbookDangerConfirmText = '';
+      await refreshParent();
+    } catch (err) {
+      logbookDangerError =
+        err instanceof ApiError
+          ? err.message
+          : mode === 'clear'
+            ? 'Could not clear logbook QSOs. Try again.'
+            : 'Could not delete logbook. Try again.';
+    } finally {
+      logbookDangerBusy = false;
+    }
+  }
+
   async function loadLogbookMembers(lbId) {
     if (!lbId) return;
     membersLoading = true;
@@ -4023,6 +4097,51 @@
                     </p>
                   {/if}
                 </form>
+
+                {#if selectedMembersLogbook.role === 'officer' || !selectedMembersLogbook.role}
+                  {@const isLastPersonal = !(selectedMembersLogbook.is_club || selectedMembersLogbook.kind === 'club') && personalLogbookCount <= 1}
+                  <div class="p-4 border border-alert/40 rounded-md bg-alert/5 flex flex-col gap-3">
+                    <div>
+                      <h3 class="text-sm font-semibold text-alert">Danger zone</h3>
+                      <p class="text-xs text-muted mt-0.5">
+                        Clear all contacts in <strong>{selectedMembersLogbook.name}</strong> or permanently delete the logbook.
+                      </p>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-alert/20">
+                      <div class="text-xs text-ink">
+                        <div class="font-medium">Clear all QSOs</div>
+                        <div class="text-muted">Deletes every QSO and QSL card image in this logbook, keeping settings and locations.</div>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        onclick={() => openLogbookDangerModal('clear', selectedMembersLogbook)}
+                      >
+                        Clear QSOs
+                      </button>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-alert/20">
+                      <div class="text-xs text-ink">
+                        <div class="font-medium">Delete logbook</div>
+                        <div class="text-muted">
+                          {#if isLastPersonal}
+                            You cannot delete your last personal logbook. Clear its QSOs or create another logbook first.
+                          {:else}
+                            Permanently removes this logbook, its QSOs, provider links, and schedules. Shared personal locations are kept.
+                          {/if}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        disabled={isLastPersonal}
+                        onclick={() => openLogbookDangerModal('delete', selectedMembersLogbook)}
+                      >
+                        Delete logbook
+                      </button>
+                    </div>
+                  </div>
+                {/if}
               {/if}
 
               {#if clubStationsEnabled && selectedMembersLogbook && (selectedMembersLogbook.kind === 'club' || selectedMembersLogbook.is_club)}
@@ -6414,6 +6533,81 @@
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if logbookDangerMode && logbookDangerTarget}
+    <div
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="logbook-danger-modal-title"
+    >
+      <div class="modal-panel max-w-md w-full">
+        <div class="modal-head">
+          <h2 id="logbook-danger-modal-title" class="card-title">
+            {logbookDangerMode === 'clear' ? 'Clear all QSOs' : 'Delete logbook'}
+          </h2>
+        </div>
+        <form class="p-4 flex flex-col gap-3" onsubmit={handleConfirmLogbookDangerAction} novalidate>
+          <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+            {#if logbookDangerMode === 'clear'}
+              <p class="font-semibold">This action cannot be undone</p>
+              <p class="mt-1">
+                All <strong>{formatNumber(logbookDangerTarget.qso_count ?? 0, displayPrefs)}</strong> QSOs and QSL card images in
+                <strong>{logbookDangerTarget.name}</strong> ({logbookDangerTarget.callsign || logbookDangerTarget.station_callsign})
+                will be permanently deleted, and sync watermarks will be reset.
+              </p>
+            {:else}
+              <p class="font-semibold">This action cannot be undone</p>
+              <p class="mt-1">
+                Logbook <strong>{logbookDangerTarget.name}</strong> ({logbookDangerTarget.callsign || logbookDangerTarget.station_callsign}),
+                all <strong>{formatNumber(logbookDangerTarget.qso_count ?? 0, displayPrefs)}</strong> QSOs, QSL card images,
+                provider links, and sync schedules will be permanently deleted. Shared personal station locations will not be removed.
+              </p>
+            {/if}
+          </div>
+          {#if logbookDangerError}
+            <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-alert" role="alert">
+              {logbookDangerError}
+            </div>
+          {/if}
+          <div class="field">
+            <label for="logbook-danger-confirm">
+              Type <strong class="mono">{logbookDangerTarget.name}</strong> to confirm
+            </label>
+            <input
+              id="logbook-danger-confirm"
+              type="text"
+              class="input"
+              bind:value={logbookDangerConfirmText}
+              placeholder={logbookDangerTarget.name}
+              autocomplete="off"
+            />
+          </div>
+          <div class="flex justify-end gap-2 pt-2 border-t border-border-muted">
+            <button
+              type="button"
+              class="btn"
+              disabled={logbookDangerBusy}
+              onclick={closeLogbookDangerModal}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              class="btn btn-danger"
+              disabled={logbookDangerBusy || logbookDangerConfirmText.trim() !== String(logbookDangerTarget.name || '').trim()}
+            >
+              {#if logbookDangerBusy}
+                {logbookDangerMode === 'clear' ? 'Clearing...' : 'Deleting...'}
+              {:else}
+                {logbookDangerMode === 'clear' ? 'Clear all QSOs' : 'Delete logbook'}
+              {/if}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   {/if}
