@@ -2074,6 +2074,114 @@ func eqslExplicitError(body string) (string, bool) {
 	return "", false
 }
 
+var errEQSLDBUpdate = errors.New("syncer: mark eQSL QSOs uploaded")
+
+func (s *Service) postEQSLBatch(
+	ctx context.Context,
+	logbookID, locID, username, password, qthNickname string,
+	group []model.QSO,
+	now time.Time,
+) (added int, skipped int, notes []string, authFail bool, rateLimited bool, err error) {
+	headerFields := map[string]string{
+		"EQSL_USER": username,
+		"EQSL_PSWD": password,
+	}
+	var recordFields map[string]string
+	if nick := strings.TrimSpace(qthNickname); nick != "" {
+		recordFields = map[string]string{"APP_EQSL_QTH_NICKNAME": nick}
+	}
+
+	adifPayload := s.formatQSOsAsADIF(group, headerFields, recordFields)
+
+	var payload bytes.Buffer
+	mw := multipart.NewWriter(&payload)
+	part, partErr := mw.CreateFormFile("Filename", "signalbook.adi")
+	if partErr != nil {
+		return 0, 0, nil, false, false, fmt.Errorf("syncer: create eQSL ADIF form part: %w", partErr)
+	}
+	if _, writeErr := io.WriteString(part, adifPayload); writeErr != nil {
+		return 0, 0, nil, false, false, fmt.Errorf("syncer: write eQSL ADIF form part: %w", writeErr)
+	}
+	if closeErr := mw.Close(); closeErr != nil {
+		return 0, 0, nil, false, false, fmt.Errorf("syncer: close eQSL multipart payload: %w", closeErr)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, eqslImportEndpoint, &payload)
+	if err != nil {
+		return 0, 0, nil, false, false, fmt.Errorf("syncer: build eQSL upload request: %w", err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
+	if err != nil {
+		s.logger.WarnContext(ctx, "eQSL upload request failed",
+			"logbook_id", logbookID,
+			"station_location_id", locID,
+			"error", err,
+		)
+		return 0, 0, nil, false, false, err
+	}
+
+	bodyStr := string(body)
+	if authReason, isAuth := eqslAuthError(status, bodyStr); isAuth {
+		return 0, 0, nil, true, false, fmt.Errorf("%w: %s", ErrAccountDisabled, authReason)
+	}
+	if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL {
+		return 0, 0, nil, false, true, fmt.Errorf("%w: %s", ErrRateLimited, rlReason)
+	}
+
+	parsed := parseEQSLUploadResponse(bodyStr)
+	if len(parsed.warnings) > 0 {
+		notes = append(notes, parsed.warnings...)
+	}
+	if len(parsed.cautions) > 0 {
+		notes = append(notes, parsed.cautions...)
+		s.logger.WarnContext(ctx, "eQSL upload returned cautions",
+			"logbook_id", logbookID,
+			"station_location_id", locID,
+			"cautions", strings.Join(parsed.cautions, "; "),
+		)
+	}
+
+	rejected := status != http.StatusOK ||
+		len(parsed.errors) > 0 ||
+		!parsed.hasResult
+	if rejected {
+		errNotes := parsed.errors
+		if len(errNotes) == 0 {
+			errNotes = []string{fmt.Sprintf("eQSL rejected upload (HTTP %d)", status)}
+		}
+		notes = append(notes, errNotes...)
+		s.logger.WarnContext(ctx, "eQSL rejected ADIF upload",
+			"logbook_id", logbookID,
+			"station_location_id", locID,
+			"status", status,
+			"added", parsed.added,
+			"total", parsed.total,
+		)
+		return 0, 0, notes, false, false, fmt.Errorf("%w: %s", ErrEQSLRejected, strings.Join(errNotes, "; "))
+	}
+
+	ids := make([]string, 0, len(group))
+	for _, q := range group {
+		ids = append(ids, q.ID)
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Where("id IN ? AND logbook_id = ?", ids, logbookID).
+		Updates(map[string]any{
+			"eqsl_qsl_sent":      adif.QSLSentYes,
+			"eqsl_qsl_sent_date": &now,
+			"updated_at":         now,
+		}).Error; err != nil {
+		return 0, 0, notes, false, false, fmt.Errorf("%w: %w", errEQSLDBUpdate, err)
+	}
+	if s := parsed.total - parsed.added; s > 0 {
+		skipped = s
+	}
+	return parsed.added, skipped, notes, false, false, nil
+}
+
 func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderEQSL, Direction: "upload"}
 
@@ -2123,11 +2231,6 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		byLoc[q.StationLocationID] = append(byLoc[q.StationLocationID], q)
 	}
 
-	headerFields := map[string]string{
-		"EQSL_USER": username,
-		"EQSL_PSWD": password,
-	}
-
 	now := time.Now().UTC()
 	var notes []string
 
@@ -2137,111 +2240,37 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		}
 
 		group := byLoc[locID]
-		var recordFields map[string]string
-		if nick := qthByLoc[locID]; nick != "" {
-			recordFields = map[string]string{"APP_EQSL_QTH_NICKNAME": nick}
+		added, skipped, batchNotes, authFail, rateLimited, batchErr := s.postEQSLBatch(
+			ctx, logbookID, locID, username, password, qthByLoc[locID], group, now,
+		)
+		if len(batchNotes) > 0 {
+			notes = append(notes, batchNotes...)
 		}
-
-		adifPayload := s.formatQSOsAsADIF(group, headerFields, recordFields)
-
-		var payload bytes.Buffer
-		mw := multipart.NewWriter(&payload)
-		part, partErr := mw.CreateFormFile("Filename", "signalbook.adi")
-		if partErr != nil {
+		if authFail {
+			reason := batchErr.Error()
+			s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, reason)
 			report.Errors += len(group)
-			continue
+			report.Message = reason
+			s.updateLinkSyncState(ctx, link.ID, "upload", reason, false, nil)
+			return report, batchErr
 		}
-		if _, writeErr := io.WriteString(part, adifPayload); writeErr != nil {
+		if rateLimited {
+			reason := batchErr.Error()
 			report.Errors += len(group)
-			continue
+			report.Message = reason
+			s.updateLinkSyncState(ctx, link.ID, "upload", reason, false, nil)
+			return report, batchErr
 		}
-		if closeErr := mw.Close(); closeErr != nil {
-			report.Errors += len(group)
-			continue
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, eqslImportEndpoint, &payload)
-		if err != nil {
-			report.Errors += len(group)
-			continue
-		}
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-
-		status, body, _, err := s.doHTTPRequest(ctx, req, maxResponseBytes)
-		if err != nil {
-			report.Errors += len(group)
-			s.logger.WarnContext(ctx, "eQSL upload request failed",
-				"logbook_id", logbookID,
-				"station_location_id", locID,
-				"error", err,
-			)
-			continue
-		}
-
-		bodyStr := string(body)
-		if authReason, isAuth := eqslAuthError(status, bodyStr); isAuth {
-			s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, authReason)
-			report.Errors += len(group)
-			report.Message = authReason
-			s.updateLinkSyncState(ctx, link.ID, "upload", authReason, false, nil)
-			return report, fmt.Errorf("%w: %s", ErrAccountDisabled, authReason)
-		}
-		if rlReason, isRL := isEQSLRateLimited(bodyStr); isRL {
-			report.Errors += len(group)
-			report.Message = rlReason
-			s.updateLinkSyncState(ctx, link.ID, "upload", rlReason, false, nil)
-			return report, fmt.Errorf("%w: %s", ErrRateLimited, rlReason)
-		}
-
-		parsed := parseEQSLUploadResponse(bodyStr)
-		if len(parsed.warnings) > 0 {
-			notes = append(notes, parsed.warnings...)
-		}
-		if len(parsed.cautions) > 0 {
-			notes = append(notes, parsed.cautions...)
-			s.logger.WarnContext(ctx, "eQSL upload returned cautions",
-				"logbook_id", logbookID,
-				"station_location_id", locID,
-				"cautions", strings.Join(parsed.cautions, "; "),
-			)
-		}
-		rejected := status != http.StatusOK ||
-			len(parsed.errors) > 0 ||
-			!parsed.hasResult
-		if rejected {
-			report.Errors += len(group)
-			notes = append(notes, parsed.errors...)
-			if len(parsed.errors) == 0 {
-				notes = append(notes, fmt.Sprintf("eQSL rejected upload (HTTP %d)", status))
+		if batchErr != nil {
+			if errors.Is(batchErr, errEQSLDBUpdate) {
+				return report, batchErr
 			}
-			s.logger.WarnContext(ctx, "eQSL rejected ADIF upload",
-				"logbook_id", logbookID,
-				"station_location_id", locID,
-				"status", status,
-				"added", parsed.added,
-				"total", parsed.total,
-			)
+			report.Errors += len(group)
 			continue
 		}
 
-		ids := make([]string, 0, len(group))
-		for _, q := range group {
-			ids = append(ids, q.ID)
-		}
-		if err := s.db.WithContext(ctx).
-			Model(&model.QSO{}).
-			Where("id IN ? AND logbook_id = ?", ids, logbookID).
-			Updates(map[string]any{
-				"eqsl_qsl_sent":      adif.QSLSentYes,
-				"eqsl_qsl_sent_date": &now,
-				"updated_at":         now,
-			}).Error; err != nil {
-			return report, fmt.Errorf("syncer: mark eQSL QSOs uploaded: %w", err)
-		}
-		report.Uploaded += parsed.added
-		if skipped := parsed.total - parsed.added; skipped > 0 {
-			report.Skipped += skipped
-		}
+		report.Uploaded += added
+		report.Skipped += skipped
 	}
 
 	report.Message = fmt.Sprintf("uploaded %d QSOs to eQSL (%d errors)", report.Uploaded, report.Errors)

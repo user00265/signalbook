@@ -34,6 +34,7 @@ type LogbookProviderLink struct {
 	ProviderAccountID string     `gorm:"type:char(36);not null;index" json:"provider_account_id"`
 	UploadEnabled     bool       `gorm:"not null;default:false" json:"upload_enabled"`
 	DownloadEnabled   bool       `gorm:"not null;default:false" json:"download_enabled"`
+	RealtimeEnabled   bool       `gorm:"not null;default:false" json:"realtime_enabled"`
 	LastSyncAt        *time.Time `gorm:"" json:"last_sync_at"`
 	LastUploadAt      *time.Time `gorm:"" json:"last_upload_at"`
 	LastDownloadAt    *time.Time `gorm:"" json:"last_download_at"`

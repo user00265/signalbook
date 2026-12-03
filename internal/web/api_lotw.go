@@ -67,6 +67,7 @@ type linkLogbookProviderRequest struct {
 	ProviderAccountID string `json:"provider_account_id"`
 	UploadEnabled     bool   `json:"upload_enabled"`
 	DownloadEnabled   bool   `json:"download_enabled"`
+	RealtimeEnabled   bool   `json:"realtime_enabled"`
 }
 
 type renewLoTWCertRequest struct {
@@ -698,6 +699,7 @@ func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Reques
 				ProviderAccountID: accountID,
 				UploadEnabled:     req.UploadEnabled,
 				DownloadEnabled:   req.DownloadEnabled,
+				RealtimeEnabled:   req.RealtimeEnabled,
 				CreatedAt:         now,
 				UpdatedAt:         now,
 			},
@@ -760,6 +762,7 @@ func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Reques
 			link.ProviderAccountID = acct.ID
 			link.UploadEnabled = req.UploadEnabled
 			link.DownloadEnabled = req.DownloadEnabled
+			link.RealtimeEnabled = req.RealtimeEnabled
 			link.UpdatedAt = now
 			return tx.Save(&link).Error
 		}
@@ -778,6 +781,7 @@ func (s *server) handleLinkLogbookProvider(w http.ResponseWriter, r *http.Reques
 			ProviderAccountID: acct.ID,
 			UploadEnabled:     req.UploadEnabled,
 			DownloadEnabled:   req.DownloadEnabled,
+			RealtimeEnabled:   req.RealtimeEnabled,
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		}

@@ -485,27 +485,42 @@
       value: 'lotw',
       label: 'ARRL LoTW',
       supportsDownload: true,
+      supportsEditDelete: false,
       hint: 'Uploads use callsign certificates; account is used for confirmation downloads.'
     },
-    { value: 'qrz', label: 'QRZ.com Logbook', supportsDownload: true, hint: '' },
+    {
+      value: 'qrz',
+      label: 'QRZ.com Logbook',
+      supportsDownload: true,
+      supportsEditDelete: true,
+      hint: ''
+    },
     {
       value: 'clublog',
       label: 'ClubLog',
       supportsDownload: true,
+      supportsEditDelete: true,
       hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).'
     },
     {
       value: 'eqsl',
       label: 'eQSL.cc',
       supportsDownload: true,
+      supportsEditDelete: false,
       hint: 'For multiple eQSL accounts/locations, set each station location’s QTH Nickname under Station Locations → Location credentials → eQSL.cc QTH Nickname.'
     },
-    { value: 'hrdlog', label: 'HRDlog', supportsDownload: false, hint: '' },
-    { value: 'hamqth', label: 'HamQTH', supportsDownload: false, hint: '' },
-    { value: 'dxqso', label: 'DxQSO', supportsDownload: false, hint: '' },
-    { value: 'potacat', label: 'POTACAT', supportsDownload: false, hint: '' },
-    { value: 'dcl', label: 'DARC DCL', supportsDownload: false, hint: '' },
-    { value: 'webadif', label: 'WebADIF / QO-100', supportsDownload: false, hint: '' }
+    { value: 'hrdlog', label: 'HRDlog', supportsDownload: false, supportsEditDelete: true, hint: '' },
+    { value: 'hamqth', label: 'HamQTH', supportsDownload: false, supportsEditDelete: true, hint: '' },
+    { value: 'dxqso', label: 'DxQSO', supportsDownload: false, supportsEditDelete: true, hint: '' },
+    { value: 'potacat', label: 'POTACAT', supportsDownload: false, supportsEditDelete: true, hint: '' },
+    { value: 'dcl', label: 'DARC DCL', supportsDownload: false, supportsEditDelete: false, hint: '' },
+    {
+      value: 'webadif',
+      label: 'WebADIF / QO-100',
+      supportsDownload: false,
+      supportsEditDelete: false,
+      hint: ''
+    }
   ];
 
   let visibleLogbookSyncProviders = $derived(
@@ -2309,7 +2324,8 @@
         }
         drafts[spec.value] = {
           accountId: link?.provider_account_id ? String(link.provider_account_id) : '',
-          direction
+          direction,
+          realtimeEnabled: Boolean(link?.realtime_enabled)
         };
       }
       logbookSyncDrafts = drafts;
@@ -2329,7 +2345,11 @@
     clearFeedback();
     const lb = selectedMembersLogbook;
     if (!lb?.id) return;
-    const draft = logbookSyncDrafts[provider] || { accountId: '', direction: 'none' };
+    const draft = logbookSyncDrafts[provider] || {
+      accountId: '',
+      direction: 'none',
+      realtimeEnabled: false
+    };
     const dir = draft.direction || 'none';
     const enabled = dir !== 'none';
     const uploadEnabled = dir === 'upload' || dir === 'both';
@@ -2342,7 +2362,8 @@
           provider,
           provider_account_id: draft.accountId,
           upload_enabled: uploadEnabled,
-          download_enabled: downloadEnabled
+          download_enabled: downloadEnabled,
+          realtime_enabled: Boolean(draft.realtimeEnabled)
         });
       } else {
         await api.delete(
@@ -4505,13 +4526,22 @@
                       <th>Service</th>
                       <th>Account</th>
                       <th>Sync direction</th>
+                      <th
+                        title="Push newly logged QSOs immediately (and propagate edits/deletes where supported). Bulk imports still use scheduled sync."
+                      >
+                        Real-time
+                      </th>
                       <th>Last sync</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {#each visibleLogbookSyncProviders as spec (spec.value)}
-                      {@const draft = logbookSyncDrafts[spec.value] || { accountId: '', direction: 'none' }}
+                      {@const draft = logbookSyncDrafts[spec.value] || {
+                        accountId: '',
+                        direction: 'none',
+                        realtimeEnabled: false
+                      }}
                       {@const accts = syncAccountsForProvider(spec.value)}
                       {@const sched = syncSchedules.find((s) => String(s.provider || '').toLowerCase() === spec.value)}
                       {@const link = logbookProviderLinks.find((l) => String(l.provider || '').toLowerCase() === spec.value)}
@@ -4533,9 +4563,14 @@
                             aria-label={`${spec.label} account`}
                             value={draft.accountId}
                             onchange={(e) => {
+                              const nextAccountId = e.currentTarget.value;
                               logbookSyncDrafts = {
                                 ...logbookSyncDrafts,
-                                [spec.value]: { ...draft, accountId: e.currentTarget.value }
+                                [spec.value]: {
+                                  ...draft,
+                                  accountId: nextAccountId,
+                                  realtimeEnabled: nextAccountId ? Boolean(draft.realtimeEnabled) : false
+                                }
                               };
                             }}
                           >
@@ -4566,6 +4601,35 @@
                               <option value="both">Both (upload &amp; download)</option>
                             {/if}
                           </select>
+                        </td>
+                        <td>
+                          <label
+                            class="inline-flex items-center gap-2 text-xs text-ink whitespace-nowrap"
+                            class:cursor-pointer={Boolean(draft.accountId)}
+                            class:cursor-not-allowed={!draft.accountId}
+                            class:opacity-60={!draft.accountId}
+                            title="Push newly logged QSOs immediately (and propagate edits/deletes where supported). Bulk imports still use scheduled sync."
+                          >
+                            <input
+                              type="checkbox"
+                              class="accent-[var(--accent)]"
+                              aria-label={`Real-time sync for ${spec.label}`}
+                              checked={Boolean(draft.realtimeEnabled)}
+                              disabled={!draft.accountId}
+                              onchange={(e) => {
+                                logbookSyncDrafts = {
+                                  ...logbookSyncDrafts,
+                                  [spec.value]: {
+                                    ...draft,
+                                    realtimeEnabled: e.currentTarget.checked
+                                  }
+                                };
+                              }}
+                            />
+                            <span class="text-muted">
+                              {spec.supportsEditDelete ? 'Add, edit, delete' : 'Add only'}
+                            </span>
+                          </label>
                         </td>
                         <td class="mono text-xs whitespace-nowrap text-muted">
                           {formatIsoDate(sched?.last_run_at || link?.last_sync_at)}

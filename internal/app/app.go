@@ -371,7 +371,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	worker.RegisterMaintenanceTasks(rt, a.Blobs, logger)
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
-	worker.RegisterSyncTasks(rt, syncerSvc, gormDB, mailerSvc, logger)
+	worker.RegisterSyncTasks(rt, syncerSvc, lotwSvc, gormDB, mailerSvc, logger)
 	worker.RegisterScheduledSyncTask(rt, gormDB, a.Queue, logger)
 	worker.RegisterNotificationTasks(rt, gormDB, mailerSvc, logger)
 	a.Worker = rt

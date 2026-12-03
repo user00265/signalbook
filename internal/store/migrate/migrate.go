@@ -65,6 +65,7 @@ func NewProvider(gormDB *gorm.DB, driver string, logger *slog.Logger) (*goose.Pr
 		v0016LocationCredentialHealthMigration(gormDB),
 		v0017SpecCleanupSyncStateMigration(gormDB),
 		v0018SatelliteTranspondersMigration(gormDB),
+		v0019RealtimeSyncAndDxQSOIDMigration(gormDB),
 	}
 
 	opts := []goose.ProviderOption{

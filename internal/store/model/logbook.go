@@ -250,6 +250,7 @@ type QSO struct {
 	ClubLogQSLRcvd      string     `gorm:"column:clublog_qsl_rcvd;type:varchar(4);not null;default:'N'" json:"clublog_qsl_rcvd"`
 	ClubLogQSLRcvdDate  *time.Time `gorm:"column:clublog_qsl_rcvd_date" json:"clublog_qsl_rcvd_date"`
 	ClubLogQSOID        string     `gorm:"column:clublog_qso_id;type:varchar(64);not null;default:''" json:"clublog_qso_id"`
+	DxQSOQSOID          string     `gorm:"column:dxqso_qso_id;type:varchar(64);not null;default:''" json:"dxqso_qso_id"`
 	HRDLogUploadStatus  string     `gorm:"column:hrdlog_upload_status;type:varchar(4);not null;default:'N'" json:"hrdlog_upload_status"`
 	HRDLogUploadDate    *time.Time `gorm:"column:hrdlog_upload_date" json:"hrdlog_upload_date"`
 	DCLQSLSent          string     `gorm:"column:dcl_qsl_sent;type:varchar(4);not null;default:'N'" json:"dcl_qsl_sent"`

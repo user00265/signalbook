@@ -22,6 +22,7 @@ import (
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
 	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/syncer"
 	"github.com/user00265/signalbook/internal/worker"
 )
 
@@ -255,18 +256,36 @@ func (s *server) handleCreateQSO(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// enqueueRealtimeQSOIfEnabled schedules a background per-QSO realtime push when the
-// QSO's station location has at least one realtime-enabled credential. Bulk imports
-// (ADIF, SimpleFLE, CLI) do not call this and use scheduled batch uploaders instead.
-func (s *server) enqueueRealtimeQSOIfEnabled(ctx context.Context, logbookID string, saved model.QSO) {
-	if s.deps.Queue == nil || s.deps.DB == nil || strings.TrimSpace(saved.StationLocationID) == "" {
-		return
+func (s *server) hasRealtimeSyncEnabled(ctx context.Context, logbookID, stationLocationID string) bool {
+	if s.deps.Queue == nil || s.deps.DB == nil {
+		return false
 	}
-	var count int64
-	if err := s.deps.DB.WithContext(ctx).
-		Model(&model.StationLocationCredential{}).
-		Where("station_location_id = ? AND realtime_enabled = ?", saved.StationLocationID, true).
-		Count(&count).Error; err != nil || count == 0 {
+	if locID := strings.TrimSpace(stationLocationID); locID != "" {
+		var credCount int64
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.StationLocationCredential{}).
+			Where("station_location_id = ? AND realtime_enabled = ? AND disabled = ?", locID, true, false).
+			Count(&credCount).Error; err == nil && credCount > 0 {
+			return true
+		}
+	}
+	if lbID := strings.TrimSpace(logbookID); lbID != "" {
+		var linkCount int64
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.LogbookProviderLink{}).
+			Where("logbook_id = ? AND realtime_enabled = ?", lbID, true).
+			Count(&linkCount).Error; err == nil && linkCount > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// enqueueRealtimeQSOIfEnabled schedules a background per-QSO realtime push when the
+// QSO's station location or logbook has at least one realtime-enabled credential or link.
+// Bulk imports (ADIF, SimpleFLE, CLI) do not call this and use scheduled batch uploaders instead.
+func (s *server) enqueueRealtimeQSOIfEnabled(ctx context.Context, logbookID string, saved model.QSO) {
+	if !s.hasRealtimeSyncEnabled(ctx, logbookID, saved.StationLocationID) {
 		return
 	}
 	payload, err := json.Marshal(worker.RealtimeQSOPayload{
@@ -282,6 +301,50 @@ func (s *server) enqueueRealtimeQSOIfEnabled(ctx context.Context, logbookID stri
 		s.deps.Logger.WarnContext(ctx, "failed to enqueue realtime QSO sync job",
 			"logbook_id", logbookID,
 			"qso_id", saved.ID,
+			"error", err,
+		)
+	}
+}
+
+func (s *server) enqueueRealtimeUpdateIfEnabled(ctx context.Context, logbookID string, updated model.QSO, prior syncer.QSOSnapshot) {
+	if !s.hasRealtimeSyncEnabled(ctx, logbookID, updated.StationLocationID) {
+		return
+	}
+	payload, err := json.Marshal(worker.UpdateQSOPayload{
+		LogbookID: logbookID,
+		QSOID:     updated.ID,
+		Prior:     prior,
+	})
+	if err != nil {
+		return
+	}
+	if _, err := s.deps.Queue.Enqueue(ctx, worker.TaskSyncUpdateQSO, payload, queue.EnqueueOptions{
+		MaxAttempts: 3,
+	}); err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to enqueue remote QSO update job",
+			"logbook_id", logbookID,
+			"qso_id", updated.ID,
+			"error", err,
+		)
+	}
+}
+
+func (s *server) enqueueRealtimeDeleteIfEnabled(ctx context.Context, snap syncer.QSOSnapshot) {
+	if !s.hasRealtimeSyncEnabled(ctx, snap.LogbookID, snap.StationLocationID) {
+		return
+	}
+	payload, err := json.Marshal(worker.DeleteQSOPayload{
+		Snapshot: snap,
+	})
+	if err != nil {
+		return
+	}
+	if _, err := s.deps.Queue.Enqueue(ctx, worker.TaskSyncDeleteQSO, payload, queue.EnqueueOptions{
+		MaxAttempts: 3,
+	}); err != nil {
+		s.deps.Logger.WarnContext(ctx, "failed to enqueue remote QSO delete job",
+			"logbook_id", snap.LogbookID,
+			"qso_id", snap.ID,
 			"error", err,
 		)
 	}
@@ -424,6 +487,7 @@ func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	prior := syncer.SnapshotFromQSO(existing)
 	updated, err := s.deps.QSOs.Update(r.Context(), logbookID, qsoID, &patch)
 	if err != nil {
 		switch {
@@ -437,6 +501,8 @@ func (s *server) handleUpdateQSO(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+
+	s.enqueueRealtimeUpdateIfEnabled(r.Context(), logbookID, updated, prior)
 
 	updatedSlice := []model.QSO{updated}
 	s.attachQSOActivity(r.Context(), updatedSlice)
@@ -474,6 +540,17 @@ func (s *server) handleDeleteQSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	existing, err := s.deps.QSOs.Get(r.Context(), logbookID, qsoID)
+	if err != nil {
+		if errors.Is(err, qso.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "QSO not found")
+			return
+		}
+		s.deps.Logger.ErrorContext(r.Context(), "failed to load QSO for delete", "logbook_id", logbookID, "qso_id", qsoID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to delete QSO")
+		return
+	}
+
 	if err := s.deps.QSOs.Delete(r.Context(), logbookID, qsoID); err != nil {
 		if errors.Is(err, qso.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "QSO not found")
@@ -483,6 +560,8 @@ func (s *server) handleDeleteQSO(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete QSO")
 		return
 	}
+
+	s.enqueueRealtimeDeleteIfEnabled(r.Context(), syncer.SnapshotFromQSO(existing))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      qsoID,

@@ -44,9 +44,20 @@ type hrdLogNewEntryResponse struct {
 	XMLName  xml.Name `xml:"HrdLog"`
 	NewEntry *struct {
 		Insert *int   `xml:"insert"`
+		Update *int   `xml:"update"`
+		Delete *int   `xml:"delete"`
 		ID     string `xml:"id"`
 		Error  string `xml:"error"`
 	} `xml:"NewEntry"`
+}
+
+func isHRDLogAuthError(errMsg string) bool {
+	lower := strings.ToLower(errMsg)
+	return strings.Contains(lower, "unknown user") ||
+		strings.Contains(lower, "invalid code") ||
+		strings.Contains(lower, "wrong code") ||
+		strings.Contains(lower, "wrong callsign") ||
+		strings.Contains(lower, "unauthorized")
 }
 
 func parseHRDLogNewEntryResponse(status int, body []byte) (inserted bool, duplicate bool, authFail bool, err error) {
@@ -67,13 +78,7 @@ func parseHRDLogNewEntryResponse(status int, body []byte) (inserted bool, duplic
 	}
 
 	if errMsg := strings.TrimSpace(resp.NewEntry.Error); errMsg != "" {
-		lower := strings.ToLower(errMsg)
-		isAuthFail := strings.Contains(lower, "unknown user") ||
-			strings.Contains(lower, "invalid code") ||
-			strings.Contains(lower, "wrong code") ||
-			strings.Contains(lower, "wrong callsign") ||
-			strings.Contains(lower, "unauthorized")
-		return false, false, isAuthFail, fmt.Errorf("HRDlog rejected QSO: %s", errMsg)
+		return false, false, isHRDLogAuthError(errMsg), fmt.Errorf("HRDlog rejected QSO: %s", errMsg)
 	}
 
 	if resp.NewEntry.Insert == nil {
@@ -86,6 +91,51 @@ func parseHRDLogNewEntryResponse(status int, body []byte) (inserted bool, duplic
 		return true, false, false, nil
 	}
 	return false, false, false, fmt.Errorf("HRDlog returned unexpected insert count %d", *resp.NewEntry.Insert)
+}
+
+func parseHRDLogMutationResponse(op string, status int, body []byte) (affected bool, notFound bool, authFail bool, err error) {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return false, false, true, fmt.Errorf("HRDlog rejected credentials (HTTP %d)", status)
+	}
+	if status == http.StatusTooManyRequests {
+		return false, false, false, fmt.Errorf("%w: HRDlog rate limited (HTTP 429)", ErrRateLimited)
+	}
+	if status != http.StatusOK {
+		return false, false, false, fmt.Errorf("HRDlog %s returned HTTP %d", op, status)
+	}
+
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF}))
+	var resp hrdLogNewEntryResponse
+	if err := xml.Unmarshal(trimmed, &resp); err != nil || resp.NewEntry == nil {
+		return false, false, false, fmt.Errorf("HRDlog %s returned unexpected non-XML response", op)
+	}
+
+	if errMsg := strings.TrimSpace(resp.NewEntry.Error); errMsg != "" {
+		if strings.Contains(strings.ToLower(errMsg), "unable to find qso") {
+			return false, true, false, nil
+		}
+		return false, false, isHRDLogAuthError(errMsg), fmt.Errorf("HRDlog rejected %s: %s", op, errMsg)
+	}
+
+	var count *int
+	switch op {
+	case "update":
+		count = resp.NewEntry.Update
+	case "delete":
+		count = resp.NewEntry.Delete
+	default:
+		return false, false, false, fmt.Errorf("HRDlog unsupported mutation op %q", op)
+	}
+	if count == nil {
+		return false, false, false, fmt.Errorf("HRDlog response missing %s count", op)
+	}
+	if *count == 0 {
+		return false, true, false, nil
+	}
+	if *count > 0 {
+		return true, false, false, nil
+	}
+	return false, false, false, fmt.Errorf("HRDlog returned unexpected %s count %d", op, *count)
 }
 
 func hrdLogExtraADIFFields(q model.QSO) map[string]string {
@@ -751,6 +801,7 @@ func (s *Service) runHamQTHUpload(
 }
 
 type dxqsoQSOInput struct {
+	QSOID           string `json:"qso_id,omitempty"`
 	Call            string `json:"call"`
 	QSODate         string `json:"qso_date"`
 	TimeOn          string `json:"time_on"`
@@ -821,6 +872,7 @@ type dxqsoUploadResponse struct {
 func qsoToDxQSOInput(q model.QSO) dxqsoQSOInput {
 	qsoDate, timeOn := adif.FormatDateTime(q.QSOStart)
 	in := dxqsoQSOInput{
+		QSOID:           strings.TrimSpace(q.DxQSOQSOID),
 		Call:            strings.ToUpper(strings.TrimSpace(q.Call)),
 		QSODate:         qsoDate,
 		TimeOn:          timeOn,
@@ -1055,6 +1107,22 @@ func (s *Service) uploadDxQSO(ctx context.Context, logbookID string) (SyncReport
 	return report, nil
 }
 
+func extractDxQSOID(v any) string {
+	switch id := v.(type) {
+	case string:
+		return strings.TrimSpace(id)
+	case float64:
+		if id > 0 && id == float64(int64(id)) {
+			return strconv.FormatInt(int64(id), 10)
+		}
+		return ""
+	case json.Number:
+		return strings.TrimSpace(id.String())
+	default:
+		return ""
+	}
+}
+
 func (s *Service) uploadDxQSOBatches(
 	ctx context.Context,
 	logbookID, stationLocationID, endpoint, vendorToken, stationToken string,
@@ -1146,6 +1214,21 @@ func (s *Service) uploadDxQSOBatches(
 					"station", item.Station,
 					"reason", item.Reason,
 				)
+			}
+			if !strings.EqualFold(item.Action, "rejected") && item.Index >= 0 && item.Index < len(batch) {
+				if extID := extractDxQSOID(item.QSOID); extID != "" {
+					if err := s.db.WithContext(ctx).
+						Model(&model.QSO{}).
+						Where("id = ? AND logbook_id = ?", batch[item.Index].ID, logbookID).
+						UpdateColumn("dxqso_qso_id", extID).Error; err != nil {
+						s.logger.WarnContext(ctx, "failed to persist DxQSO external QSO ID",
+							"logbook_id", logbookID,
+							"qso_id", batch[item.Index].ID,
+							"dxqso_qso_id", extID,
+							"error", err,
+						)
+					}
+				}
 			}
 		}
 

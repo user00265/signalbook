@@ -17,7 +17,7 @@ import (
 )
 
 // RealtimeReport summarizes a single-QSO realtime push across all enabled providers
-// on the QSO's station location.
+// on the QSO's station location and logbook provider links.
 type RealtimeReport struct {
 	QSOID    string   `json:"qso_id"`
 	Pushed   []string `json:"pushed"`
@@ -25,11 +25,91 @@ type RealtimeReport struct {
 	Errors   int      `json:"errors"`
 }
 
+type realtimeTarget struct {
+	provider string
+	cred     model.StationLocationCredential
+	link     model.LogbookProviderLink
+}
+
+func normalizeRealtimeProvider(raw string) string {
+	switch p := strings.ToLower(strings.TrimSpace(raw)); p {
+	case locCredQRZ:
+		return ProviderQRZ
+	case locCredEQSLQTH:
+		return ProviderEQSL
+	default:
+		return p
+	}
+}
+
+func (s *Service) loadRealtimeTargets(ctx context.Context, logbookID, stationLocationID string) ([]realtimeTarget, error) {
+	var creds []model.StationLocationCredential
+	if locID := strings.TrimSpace(stationLocationID); locID != "" {
+		if err := s.db.WithContext(ctx).
+			Where("station_location_id = ? AND realtime_enabled = ? AND disabled = ?", locID, true, false).
+			Find(&creds).Error; err != nil {
+			return nil, fmt.Errorf("syncer: load realtime station credentials: %w", err)
+		}
+	}
+
+	var links []model.LogbookProviderLink
+	if err := s.db.WithContext(ctx).
+		Where("logbook_id = ? AND realtime_enabled = ?", logbookID, true).
+		Find(&links).Error; err != nil {
+		return nil, fmt.Errorf("syncer: load realtime provider links: %w", err)
+	}
+
+	targets := make([]realtimeTarget, 0, len(creds)+len(links))
+	indexByProvider := make(map[string]int, len(creds)+len(links))
+	for _, cred := range creds {
+		prov := normalizeRealtimeProvider(cred.Provider)
+		if prov == "" || prov == "lotw" {
+			continue
+		}
+		if _, exists := indexByProvider[prov]; exists {
+			continue
+		}
+		indexByProvider[prov] = len(targets)
+		targets = append(targets, realtimeTarget{
+			provider: prov,
+			cred:     cred,
+		})
+	}
+	for _, link := range links {
+		prov := normalizeRealtimeProvider(link.Provider)
+		if prov == "" || prov == "lotw" {
+			continue
+		}
+		if idx, exists := indexByProvider[prov]; exists {
+			targets[idx].link = link
+			continue
+		}
+		indexByProvider[prov] = len(targets)
+		targets = append(targets, realtimeTarget{
+			provider: prov,
+			cred:     model.StationLocationCredential{Provider: prov},
+			link:     link,
+		})
+	}
+	return targets, nil
+}
+
+func (s *Service) disableRealtimeTarget(ctx context.Context, target realtimeTarget, reason string) {
+	if target.cred.ID != "" {
+		s.disableLocationCredential(ctx, target.cred.ID, target.provider, reason)
+	}
+	if target.link.ID != "" {
+		s.disableLogbookProviderLink(ctx, target.link.ID, "realtime", reason)
+	}
+}
+
 // PushRealtimeQSO pushes a single newly logged QSO to every realtime-capable provider
-// enabled on the QSO's station location (QRZ, ClubLog, HRDlog, WebADIF/QO-100, DxQSO, POTACAT, HamQTH).
+// enabled on the QSO's station location or logbook provider link
+// (QRZ, ClubLog, eQSL, HRDlog, HamQTH, DxQSO, POTACAT, DCL, WebADIF/QO-100).
+// LoTW is ignored here and handled separately by the worker via lotw.Service.
 // Bulk imports (ADIF, SimpleFLE, CLI) must not invoke this; they rely on batch uploaders.
 // On an explicit authentication rejection, realtime_enabled is automatically turned off
-// on that station-location credential to prevent repeated failed requests.
+// on the credential or link to prevent repeated failed requests.
 func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) (RealtimeReport, error) {
 	logbookID = strings.TrimSpace(logbookID)
 	qsoID = strings.TrimSpace(qsoID)
@@ -47,46 +127,45 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 		}
 		return report, fmt.Errorf("syncer: load QSO for realtime push: %w", err)
 	}
-	if strings.TrimSpace(q.StationLocationID) == "" {
-		return report, nil
-	}
 
-	var creds []model.StationLocationCredential
-	if err := s.db.WithContext(ctx).
-		Where("station_location_id = ? AND realtime_enabled = ? AND disabled = ?", q.StationLocationID, true, false).
-		Find(&creds).Error; err != nil {
-		return report, fmt.Errorf("syncer: load realtime station credentials: %w", err)
+	targets, err := s.loadRealtimeTargets(ctx, logbookID, q.StationLocationID)
+	if err != nil {
+		return report, err
 	}
-	if len(creds) == 0 {
+	if len(targets) == 0 {
 		return report, nil
 	}
 
 	now := time.Now().UTC()
-	for _, cred := range creds {
+	for _, target := range targets {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		prov := strings.ToLower(strings.TrimSpace(cred.Provider))
+		prov := target.provider
 		var (
 			pushed   bool
 			authFail bool
 			pushErr  error
 		)
 		switch prov {
-		case locCredQRZ, ProviderQRZ:
-			pushed, authFail, pushErr = s.pushRealtimeQRZ(ctx, logbookID, q, cred, now)
+		case ProviderQRZ:
+			pushed, authFail, pushErr = s.pushRealtimeQRZ(ctx, logbookID, q, target.cred, now)
 		case ProviderClubLog:
 			pushed, authFail, pushErr = s.pushRealtimeClubLog(ctx, logbookID, q, now)
-		case locCredHRDLog:
-			pushed, authFail, pushErr = s.pushRealtimeHRDLog(ctx, logbookID, q, cred, now)
-		case locCredWebADIF:
-			pushed, authFail, pushErr = s.pushRealtimeWebADIF(ctx, logbookID, q, cred)
-		case locCredDxQSO:
-			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, logbookID, q, cred)
-		case locCredPOTACAT:
-			pushed, authFail, pushErr = s.pushRealtimePOTACAT(ctx, logbookID, q, cred)
-		case locCredHamQTH:
-			pushed, authFail, pushErr = s.pushRealtimeHamQTH(ctx, logbookID, q, cred)
+		case ProviderEQSL:
+			pushed, authFail, pushErr = s.pushRealtimeEQSL(ctx, logbookID, q, now)
+		case ProviderHRDLog:
+			pushed, authFail, pushErr = s.pushRealtimeHRDLog(ctx, logbookID, q, target.cred, now)
+		case ProviderWebADIF:
+			pushed, authFail, pushErr = s.pushRealtimeWebADIF(ctx, logbookID, q, target.cred)
+		case ProviderDxQSO:
+			pushed, authFail, pushErr = s.pushRealtimeDxQSO(ctx, logbookID, q, target.cred)
+		case ProviderPOTACAT:
+			pushed, authFail, pushErr = s.pushRealtimePOTACAT(ctx, logbookID, q, target.cred)
+		case ProviderHamQTH:
+			pushed, authFail, pushErr = s.pushRealtimeHamQTH(ctx, logbookID, q, target.cred)
+		case ProviderDCL:
+			pushed, authFail, pushErr = s.pushRealtimeDCL(ctx, logbookID, q, target.cred, now)
 		default:
 			continue
 		}
@@ -96,7 +175,7 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 			if pushErr != nil {
 				reason = pushErr.Error()
 			}
-			s.disableLocationCredential(ctx, cred.ID, prov, reason)
+			s.disableRealtimeTarget(ctx, target, reason)
 			report.Disabled = append(report.Disabled, prov)
 			report.Errors++
 			s.logger.WarnContext(ctx, "auto-disabled realtime push after authentication rejection",
@@ -121,6 +200,15 @@ func (s *Service) PushRealtimeQSO(ctx context.Context, logbookID, qsoID string) 
 
 		if pushed {
 			report.Pushed = append(report.Pushed, prov)
+			switch prov {
+			case ProviderHamQTH, ProviderDxQSO, ProviderPOTACAT, ProviderWebADIF:
+				qUpdatedAt := q.UpdatedAt.UTC()
+				if target.cred.ID != "" {
+					s.updateLocationCredSyncState(ctx, target.cred.ID, "pushed realtime QSO", "", &qUpdatedAt)
+				} else if target.link.ID != "" {
+					s.updateLinkSyncState(ctx, target.link.ID, "upload", "pushed realtime QSO", true, &qUpdatedAt)
+				}
+			}
 		}
 	}
 
@@ -199,11 +287,122 @@ func (s *Service) pushRealtimeHRDLog(
 	cred model.StationLocationCredential,
 	now time.Time,
 ) (bool, bool, error) {
-	if strings.TrimSpace(cred.Secret) == "" || q.HRDLogUploadStatus == adif.QSLSentYes {
+	if q.HRDLogUploadStatus == adif.QSLSentYes {
+		return false, false, nil
+	}
+	var linkedAccountID string
+	if strings.TrimSpace(cred.Secret) == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderHRDLog)
+		if err != nil {
+			return false, false, err
+		}
+		cred.Username = acct.Username
+		cred.Secret = acct.Secret
+		linkedAccountID = acct.ID
+	}
+	if strings.TrimSpace(cred.Secret) == "" {
 		return false, false, nil
 	}
 	uploaded, _, authFail, err := s.uploadHRDLogQSO(ctx, logbookID, q, cred, now)
+	if authFail && linkedAccountID != "" {
+		reason := "HRDlog rejected credentials"
+		if err != nil {
+			reason = err.Error()
+		}
+		s.disableProviderAccount(ctx, linkedAccountID, ProviderHRDLog, reason)
+	}
 	return uploaded, authFail, err
+}
+
+func (s *Service) pushRealtimeEQSL(
+	ctx context.Context,
+	logbookID string,
+	q model.QSO,
+	now time.Time,
+) (bool, bool, error) {
+	if q.EQSLQSLSent == adif.QSLSentYes {
+		return false, false, nil
+	}
+	_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderEQSL)
+	if err != nil {
+		return false, false, err
+	}
+	username := strings.TrimSpace(acct.Username)
+	password := acct.Secret
+	if username == "" || password == "" {
+		return false, false, ErrNoCredentials
+	}
+
+	qthNickname := ""
+	if locID := strings.TrimSpace(q.StationLocationID); locID != "" {
+		var qthCred model.StationLocationCredential
+		if err := s.db.WithContext(ctx).
+			Where("station_location_id = ? AND provider = ? AND disabled = ?", locID, locCredEQSLQTH, false).
+			First(&qthCred).Error; err == nil {
+			qthNickname = strings.TrimSpace(qthCred.Username)
+			if qthNickname == "" {
+				qthNickname = strings.TrimSpace(qthCred.Secret)
+			}
+		}
+	}
+
+	added, _, _, authFail, _, err := s.postEQSLBatch(ctx, logbookID, q.StationLocationID, username, password, qthNickname, []model.QSO{q}, now)
+	if authFail {
+		reason := "eQSL rejected credentials"
+		if err != nil {
+			reason = err.Error()
+		}
+		s.disableProviderAccount(ctx, acct.ID, ProviderEQSL, reason)
+		return false, true, err
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return added > 0, false, nil
+}
+
+func (s *Service) pushRealtimeDCL(
+	ctx context.Context,
+	logbookID string,
+	q model.QSO,
+	cred model.StationLocationCredential,
+	now time.Time,
+) (bool, bool, error) {
+	if q.DCLQSLSent == adif.QSLSentYes {
+		return false, false, nil
+	}
+	token := strings.TrimSpace(cred.Secret)
+	var linkedAccountID string
+	if token == "" {
+		_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderDCL)
+		if err != nil {
+			return false, false, err
+		}
+		token = strings.TrimSpace(acct.Secret)
+		linkedAccountID = acct.ID
+	}
+	if token == "" {
+		return false, false, nil
+	}
+	endpoint := strings.TrimSpace(cred.EndpointURL)
+	if endpoint == "" {
+		endpoint = defaultDCLEndpoint
+	}
+
+	var (
+		syncReport SyncReport
+		authFail   bool
+	)
+	err := s.postDCLBatch(ctx, logbookID, endpoint, token, []model.QSO{q}, now, &syncReport, func(reason string) {
+		authFail = true
+		if linkedAccountID != "" {
+			s.disableProviderAccount(ctx, linkedAccountID, ProviderDCL, reason)
+		}
+	})
+	if err != nil {
+		return false, authFail, err
+	}
+	return syncReport.Uploaded > 0, false, nil
 }
 
 func (s *Service) pushRealtimeWebADIF(
@@ -265,10 +464,6 @@ func (s *Service) pushRealtimeWebADIF(
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		reason := extractJSONErrorReason(body, fmt.Sprintf("HTTP %d", status))
 		return false, false, fmt.Errorf("webadif rejected realtime QSO (HTTP %d): %s", status, reason)
-	}
-	if cred.ID != "" {
-		qUpdatedAt := q.UpdatedAt.UTC()
-		s.updateLocationCredSyncState(ctx, cred.ID, "pushed realtime QSO", "", &qUpdatedAt)
 	}
 	return true, false, nil
 }
@@ -337,6 +532,21 @@ func (s *Service) pushRealtimeDxQSO(
 			reason = respMsg
 		}
 		return false, false, fmt.Errorf("dxqso rejected realtime QSO: %s", reason)
+	}
+	if len(resp.Results) > 0 {
+		if extID := extractDxQSOID(resp.Results[0].QSOID); extID != "" {
+			if err := s.db.WithContext(ctx).
+				Model(&model.QSO{}).
+				Where("id = ? AND logbook_id = ?", q.ID, logbookID).
+				UpdateColumn("dxqso_qso_id", extID).Error; err != nil {
+				s.logger.WarnContext(ctx, "failed to persist DxQSO external QSO ID",
+					"logbook_id", logbookID,
+					"qso_id", q.ID,
+					"dxqso_qso_id", extID,
+					"error", err,
+				)
+			}
+		}
 	}
 	return true, false, nil
 }

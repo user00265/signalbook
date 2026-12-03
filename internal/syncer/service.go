@@ -666,6 +666,9 @@ func (s *Service) disableLogbookProviderLink(ctx context.Context, linkID, direct
 	case "upload":
 		updates["upload_enabled"] = false
 		cols = append(cols, "upload_enabled")
+	case "realtime":
+		updates["realtime_enabled"] = false
+		cols = append(cols, "realtime_enabled")
 	default:
 		updates["upload_enabled"] = false
 		updates["download_enabled"] = false
