@@ -1943,8 +1943,8 @@ func (s *server) handleClearLogbookQSOs(w http.ResponseWriter, r *http.Request) 
 		if err := tx.Model(&model.OQRSRequest{}).
 			Where("logbook_id = ?", logbookID).
 			Updates(map[string]any{
-				"matched_qso_id": "",
-				"updated_at":     now,
+				"qso_id":     nil,
+				"updated_at": now,
 			}).Error; err != nil {
 			return fmt.Errorf("unlink OQRS requests: %w", err)
 		}

@@ -6381,13 +6381,13 @@
   {#if editingProviderAccount}
     {@const editProv = String(editingProviderAccount.provider || '').toLowerCase()}
     <div
-      class="modal-backdrop"
+      class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-provider-account-title"
     >
-      <div class="modal-panel max-w-md w-full">
-        <div class="modal-head">
+      <div class="card w-full max-w-md shadow-xl">
+        <div class="card-header">
           <h2 id="edit-provider-account-title" class="card-title">
             Edit {providerLabel(editingProviderAccount.provider)} account
           </h2>
@@ -6486,13 +6486,13 @@
 
   {#if hamqthReplaceModalOpen && selectedMembersLogbook}
     <div
-      class="modal-backdrop"
+      class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="hamqth-replace-modal-title"
     >
-      <div class="modal-panel max-w-md w-full">
-        <div class="modal-head">
+      <div class="card w-full max-w-md shadow-xl">
+        <div class="card-header">
           <div class="flex items-center gap-2">
             <AlertTriangle class="w-4 h-4 text-alert shrink-0" aria-hidden="true" />
             <h2 id="hamqth-replace-modal-title" class="card-title">
@@ -6539,13 +6539,13 @@
 
   {#if logbookDangerMode && logbookDangerTarget}
     <div
-      class="modal-backdrop"
+      class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="logbook-danger-modal-title"
     >
-      <div class="modal-panel max-w-md w-full">
-        <div class="modal-head">
+      <div class="card w-full max-w-md shadow-xl">
+        <div class="card-header">
           <h2 id="logbook-danger-modal-title" class="card-title">
             {logbookDangerMode === 'clear' ? 'Clear all QSOs' : 'Delete logbook'}
           </h2>
