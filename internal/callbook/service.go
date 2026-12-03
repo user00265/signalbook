@@ -51,27 +51,35 @@ var ErrNotFound = errors.New("callbook: callsign not found")
 // ErrProvidersUnavailable reports that every attempted callbook provider failed transiently.
 var ErrProvidersUnavailable = errors.New("callbook: all upstream providers failed")
 
+// LookupOptions controls optional behavior for a callbook lookup.
+type LookupOptions struct {
+	// Force invalidates and bypasses any cached entry for the callsign,
+	// querying configured providers sequentially and refreshing the cache.
+	Force bool
+}
+
 // Result holds normalized operator and station metadata returned by a callbook lookup.
 type Result struct {
-	Callsign string   `json:"callsign"`
-	Name     string   `json:"name"`
-	QTH      string   `json:"qth"`
-	Grid     string   `json:"grid"`
-	State    string   `json:"state"`
-	County   string   `json:"county"`
-	Country  string   `json:"country"`
-	DXCC     int      `json:"dxcc"`
-	CQZone   int      `json:"cq_zone"`
-	ITUZone  int      `json:"itu_zone"`
-	IOTA     string   `json:"iota,omitempty"`
-	DOK      string   `json:"dok,omitempty"`
-	Lat      *float64 `json:"lat,omitempty"`
-	Lon      *float64 `json:"lon,omitempty"`
-	Email    string   `json:"email"`
-	QSLInfo  string   `json:"qsl_info"`
-	ImageURL string   `json:"image_url"`
-	Source   string   `json:"source"`
-	Warnings []string `json:"warnings,omitempty"`
+	Callsign  string     `json:"callsign"`
+	Name      string     `json:"name"`
+	QTH       string     `json:"qth"`
+	Grid      string     `json:"grid"`
+	State     string     `json:"state"`
+	County    string     `json:"county"`
+	Country   string     `json:"country"`
+	DXCC      int        `json:"dxcc"`
+	CQZone    int        `json:"cq_zone"`
+	ITUZone   int        `json:"itu_zone"`
+	IOTA      string     `json:"iota,omitempty"`
+	DOK       string     `json:"dok,omitempty"`
+	Lat       *float64   `json:"lat,omitempty"`
+	Lon       *float64   `json:"lon,omitempty"`
+	Email     string     `json:"email"`
+	QSLInfo   string     `json:"qsl_info"`
+	ImageURL  string     `json:"image_url"`
+	Source    string     `json:"source"`
+	FetchedAt *time.Time `json:"fetched_at,omitempty"`
+	Warnings  []string   `json:"warnings,omitempty"`
 }
 
 type sessionKey struct {
@@ -132,9 +140,14 @@ func (s *Service) agentString() string {
 // Lookup resolves callsign metadata for userID by querying configured XML callbook
 // providers in priority order (qrz_xml -> hamqth -> qrzru_xml) and falling back
 // to Callook.info when no configured provider matches.
-func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, error) {
+func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...LookupOptions) (Result, error) {
 	if s.httpClient == nil {
 		return Result{}, errors.New("callbook: http client is required")
+	}
+
+	var opt LookupOptions
+	if len(opts) > 0 {
+		opt = opts[0]
 	}
 
 	parsed := radio.ParseCallsign(rawCall)
@@ -185,21 +198,11 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 		}
 	}
 
-	activeOrder := make([]string, 0, len(order))
-	for _, name := range order {
-		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "callook":
-			activeOrder = append(activeOrder, "callook")
-		case "qrz", "qrz_xml", "hamqth", "qrzru", "qrzru_xml":
-			provKey := normalizeProviderKey(name)
-			if acct, ok := byProvider[provKey]; ok && !acct.Disabled {
-				activeOrder = append(activeOrder, provKey)
-			}
-		}
-	}
-
-	cacheKey := userID + ":" + strings.Join(activeOrder, ",") + ":" + call
-	if ttlSec > 0 {
+	cacheKey := call
+	if opt.Force {
+		s.deleteCached(ctx, cacheKey)
+		s.logger.DebugContext(ctx, "callbook cache invalidated (forced lookup)", "callsign", call)
+	} else if ttlSec > 0 {
 		if cached, ok := s.getCached(ctx, cacheKey); ok {
 			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", cached.Source)
 			cached.Warnings = disabledWarningsBeforeSource(order, byProvider, cached.Source)
@@ -210,6 +213,8 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string) (Result, e
 
 	storeCache := func(r Result, warnList []string) Result {
 		providerWarnings := r.Warnings
+		now := time.Now().UTC()
+		r.FetchedAt = &now
 		if ttlSec > 0 {
 			toStore := r
 			toStore.Warnings = nil
@@ -588,6 +593,23 @@ func (s *Service) setCached(ctx context.Context, cacheKey string, res Result, tt
 		return
 	}
 	s.maybeReapExpired(ctx, now)
+}
+
+func (s *Service) deleteCached(ctx context.Context, cacheKey string) {
+	if s.redis != nil {
+		if err := s.redis.Del(ctx, redisKeyPrefix+cacheKey).Err(); err != nil {
+			s.logger.WarnContext(ctx, "callbook redis cache delete failed", "cache_key", cacheKey, "error", err)
+		}
+		return
+	}
+	if s.db == nil {
+		return
+	}
+	if err := s.db.WithContext(ctx).
+		Where("cache_key = ?", cacheKey).
+		Delete(&model.CallbookCache{}).Error; err != nil {
+		s.logger.WarnContext(ctx, "callbook db cache delete failed", "cache_key", cacheKey, "error", err)
+	}
 }
 
 func (s *Service) maybeReapExpired(ctx context.Context, now time.Time) {

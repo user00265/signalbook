@@ -337,7 +337,7 @@
       <h1 class="text-xl font-semibold tracking-tight text-ink">Dashboard</h1>
       {#if activeLogbook}
         <span class="text-sm text-muted">
-          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || activeLogbook.station_callsign || activeLogbook.callsign}</span>{#if activeLocation?.name} ({activeLocation.name}){/if}
+          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || activeLogbook.station_callsign || activeLogbook.callsign}</span>{#if activeLocation?.name}{' '}({activeLocation.name}){/if}
           <span class="mx-1">/</span>
           Logbook <span class="font-medium text-ink">{activeLogbook.name}</span>
         </span>

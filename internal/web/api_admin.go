@@ -111,21 +111,6 @@ func (s *server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *server) handleAdminResetMapTiles(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
-		return
-	}
-	saved, err := s.settingsService().ResetMapTiles(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to reset map tile settings")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"settings": saved,
-		"message":  "Map tile settings reset to defaults.",
-	})
-}
-
 func (s *server) handleAdminTestEmail(w http.ResponseWriter, r *http.Request) {
 	adminUser, ok := s.requireAdmin(w, r)
 	if !ok {

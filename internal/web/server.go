@@ -293,7 +293,6 @@ func NewRouter(deps Deps) (http.Handler, error) {
 
 				admin.Get("/settings", s.handleAdminGetSettings)
 				admin.Put("/settings", s.handleAdminUpdateSettings)
-				admin.Post("/settings/maptiles/reset", s.handleAdminResetMapTiles)
 				admin.Post("/settings/email/test", s.handleAdminTestEmail)
 
 				admin.Get("/users", s.handleAdminListUsers)
@@ -739,22 +738,20 @@ func extractAuthToken(r *http.Request) string {
 	return extractBearerToken(r)
 }
 
-func (s *server) mapTileConfig(ctx context.Context) mapTileSettings {
+func (s *server) mapTileConfig(_ context.Context) mapTileSettings {
 	cfg := mapTileSettings{
-		URL:         settings.DefaultMapTileURL,
-		Attribution: settings.DefaultMapAttribution,
-		Subdomains:  settings.DefaultMapSubdomains,
+		URL:         config.DefaultMapTileURL,
+		Attribution: config.DefaultMapAttribution,
+		Subdomains:  config.DefaultMapSubdomains,
 	}
-	if s.deps.Settings != nil {
-		if appCfg, err := s.deps.Settings.Load(ctx); err == nil {
-			if u := strings.TrimSpace(appCfg.MapTileURL); u != "" {
-				cfg.URL = u
-			}
-			if a := strings.TrimSpace(appCfg.MapAttribution); a != "" {
-				cfg.Attribution = a
-			}
-			cfg.Subdomains = strings.TrimSpace(appCfg.MapSubdomains)
+	if s.deps.Config != nil {
+		if u := strings.TrimSpace(s.deps.Config.Map.TileURL); u != "" {
+			cfg.URL = u
 		}
+		if a := strings.TrimSpace(s.deps.Config.Map.Attribution); a != "" {
+			cfg.Attribution = a
+		}
+		cfg.Subdomains = strings.TrimSpace(s.deps.Config.Map.Subdomains)
 	}
 	return cfg
 }

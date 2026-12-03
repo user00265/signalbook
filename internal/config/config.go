@@ -27,9 +27,10 @@ type Config struct {
 	Encryption    EncryptionConfig `yaml:"encryption"`
 	Storage       StorageConfig    `yaml:"storage"`
 	OIDC          OIDCConfig       `yaml:"oidc"`
-	Proxy         ProxyConfig      `yaml:"proxy"`
-	Worker        WorkerConfig     `yaml:"worker"`
+	Proxy            ProxyConfig      `yaml:"proxy"`
+	Worker           WorkerConfig     `yaml:"worker"`
 	Log              LogConfig        `yaml:"log"`
+	Map              MapConfig        `yaml:"map"`
 	ClubLogAPIKey    string           `yaml:"clublog_api_key"`
 	DxQSOVendorToken string           `yaml:"dxqso_vendor_token"`
 }
@@ -146,6 +147,20 @@ type LogConfig struct {
 	Format string `yaml:"format"`
 }
 
+// MapConfig configures the raster tile server used by QSO and grid maps.
+type MapConfig struct {
+	TileURL     string `yaml:"tile_url"`
+	Subdomains  string `yaml:"subdomains"`
+	Attribution string `yaml:"attribution"`
+}
+
+// Default map tile configuration values.
+const (
+	DefaultMapTileURL     = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+	DefaultMapSubdomains  = "abc"
+	DefaultMapAttribution = "© OpenStreetMap contributors"
+)
+
 func defaults() *Config {
 	return &Config{
 		Server: ServerConfig{
@@ -189,6 +204,11 @@ func defaults() *Config {
 		Log: LogConfig{
 			Level:  "info",
 			Format: "json",
+		},
+		Map: MapConfig{
+			TileURL:     DefaultMapTileURL,
+			Subdomains:  DefaultMapSubdomains,
+			Attribution: DefaultMapAttribution,
 		},
 	}
 }
@@ -444,6 +464,10 @@ func applyEnv(cfg *Config) error {
 
 	envString("SIGNALBOOK_LOG_LEVEL", &cfg.Log.Level)
 	envString("SIGNALBOOK_LOG_FORMAT", &cfg.Log.Format)
+
+	envString("SIGNALBOOK_MAP_TILE_URL", &cfg.Map.TileURL)
+	envString("SIGNALBOOK_MAP_SUBDOMAINS", &cfg.Map.Subdomains)
+	envString("SIGNALBOOK_MAP_ATTRIBUTION", &cfg.Map.Attribution)
 
 	envString("SIGNALBOOK_CLUBLOG_API_KEY", &cfg.ClubLogAPIKey)
 	envString("SIGNALBOOK_DXQSO_VENDOR_TOKEN", &cfg.DxQSOVendorToken)

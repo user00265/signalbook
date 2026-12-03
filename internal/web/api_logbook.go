@@ -320,9 +320,10 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		seenModes[label] = struct{}{}
 		enabledModes = append(enabledModes, label)
 	}
-	tileURL := appCfg.MapTileURL
-	attribution := appCfg.MapAttribution
-	subdomains := strings.TrimSpace(appCfg.MapSubdomains)
+	tiles := s.mapTileConfig(r.Context())
+	tileURL := tiles.URL
+	attribution := tiles.Attribution
+	subdomains := tiles.Subdomains
 	appDefaults := map[string]any{
 		"default_palette":          appCfg.DefaultPalette,
 		"default_units":            appCfg.DefaultUnits,

@@ -154,7 +154,10 @@ func (s *server) handleLookupCallbook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.deps.Callbook.Lookup(r.Context(), userID, call)
+	forceRaw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("force")))
+	force := forceRaw == "1" || forceRaw == "true" || forceRaw == "yes"
+
+	res, err := s.deps.Callbook.Lookup(r.Context(), userID, call, callbook.LookupOptions{Force: force})
 	if err != nil {
 		writeLookupErr := func(status int, message string) {
 			if len(res.Warnings) > 0 {

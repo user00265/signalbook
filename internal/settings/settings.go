@@ -20,12 +20,6 @@ import (
 )
 
 const (
-	// DefaultMapTileURL is the default raster tile URL template for QSO and grid maps.
-	DefaultMapTileURL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-	// DefaultMapAttribution is the default attribution string for map tiles.
-	DefaultMapAttribution = "© OpenStreetMap contributors"
-	// DefaultMapSubdomains is the default subdomain set for tiled map servers.
-	DefaultMapSubdomains = "abc"
 	// DefaultHamsOfNoteURL is the default Hams of Note feed URL.
 	DefaultHamsOfNoteURL = "https://ham2k.com/data/hams-of-note.txt"
 
@@ -67,11 +61,6 @@ type AppSettings struct {
 	EmailFromName   string `json:"email_from_name"`
 	EmailFromAddr   string `json:"email_from_address"`
 
-	// Maptiles
-	MapTileURL     string `json:"map_tile_url"`
-	MapAttribution string `json:"map_attribution"`
-	MapSubdomains  string `json:"map_subdomains"`
-
 	// DXCluster
 	DXCacheURL    string `json:"dxcache_url"`
 	DXMaxAgeMins  int    `json:"dxcluster_maxage"`
@@ -104,9 +93,6 @@ func Defaults() AppSettings {
 		SMTPPort:               587,
 		SMTPEncryption:         "starttls",
 		EmailFromName:          "Signal Book",
-		MapTileURL:             DefaultMapTileURL,
-		MapAttribution:         DefaultMapAttribution,
-		MapSubdomains:          DefaultMapSubdomains,
 		DXMaxAgeMins:           60,
 		DXDEContinent:          "NA",
 		HamsOfNoteURL:          DefaultHamsOfNoteURL,
@@ -205,10 +191,6 @@ func (s *Service) Load(ctx context.Context) (AppSettings, error) {
 	applyString(kv, "email_from_name", &cfg.EmailFromName)
 	applyString(kv, "email_from_address", &cfg.EmailFromAddr)
 
-	applyString(kv, "map_tile_url", &cfg.MapTileURL)
-	applyString(kv, "map_attribution", &cfg.MapAttribution)
-	applyString(kv, "map_subdomains", &cfg.MapSubdomains)
-
 	applyString(kv, "dxcache_url", &cfg.DXCacheURL)
 	applyInt(kv, "dxcluster_maxage", &cfg.DXMaxAgeMins)
 	applyString(kv, "dxcluster_decont", &cfg.DXDEContinent)
@@ -277,15 +259,6 @@ func Validate(cfg *AppSettings) error {
 	default:
 		return fmt.Errorf("invalid smtp_encryption %q: must be starttls, tls, or none", cfg.SMTPEncryption)
 	}
-	cfg.MapTileURL = strings.TrimSpace(cfg.MapTileURL)
-	if cfg.MapTileURL == "" {
-		cfg.MapTileURL = DefaultMapTileURL
-	}
-	cfg.MapAttribution = strings.TrimSpace(cfg.MapAttribution)
-	if cfg.MapAttribution == "" {
-		cfg.MapAttribution = DefaultMapAttribution
-	}
-	cfg.MapSubdomains = strings.TrimSpace(cfg.MapSubdomains)
 	if cfg.DXMaxAgeMins < 1 || cfg.DXMaxAgeMins > 1440 {
 		return errors.New("dxcluster_maxage must be between 1 and 1440")
 	}
@@ -363,9 +336,6 @@ func (s *Service) Save(ctx context.Context, cfg AppSettings) (AppSettings, error
 		"smtp_username":            cfg.SMTPUsername,
 		"email_from_name":          cfg.EmailFromName,
 		"email_from_address":       cfg.EmailFromAddr,
-		"map_tile_url":             cfg.MapTileURL,
-		"map_attribution":          cfg.MapAttribution,
-		"map_subdomains":           cfg.MapSubdomains,
 		"dxcache_url":              cfg.DXCacheURL,
 		"dxcluster_maxage":         strconv.Itoa(cfg.DXMaxAgeMins),
 		"dxcluster_decont":         cfg.DXDEContinent,
@@ -421,18 +391,6 @@ func (s *Service) Save(ctx context.Context, cfg AppSettings) (AppSettings, error
 	}
 
 	return s.Load(ctx)
-}
-
-// ResetMapTiles resets map tile URL, attribution, and subdomains back to defaults.
-func (s *Service) ResetMapTiles(ctx context.Context) (AppSettings, error) {
-	cfg, err := s.Load(ctx)
-	if err != nil {
-		return cfg, err
-	}
-	cfg.MapTileURL = DefaultMapTileURL
-	cfg.MapAttribution = DefaultMapAttribution
-	cfg.MapSubdomains = DefaultMapSubdomains
-	return s.Save(ctx, cfg)
 }
 
 // ListModes returns all ADIF modes merged with any admin enable/disable overrides.

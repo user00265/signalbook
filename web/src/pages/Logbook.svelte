@@ -858,8 +858,9 @@
       if (i > 0) {
         await sleep(350);
       }
+      const lookupURL = `/callbook/${encodeURIComponent(call)}${forceOverwrite ? '?force=1' : ''}`;
       try {
-        const res = await api.get(`/callbook/${encodeURIComponent(call)}`);
+        const res = await api.get(lookupURL);
         if (res && typeof res === 'object') {
           lookupCache.set(call, res);
           recordWarnings(res);
@@ -869,7 +870,7 @@
         if (err?.status === 429) {
           await sleep(1500);
           try {
-            const retryRes = await api.get(`/callbook/${encodeURIComponent(call)}`);
+            const retryRes = await api.get(lookupURL);
             if (retryRes && typeof retryRes === 'object') {
               lookupCache.set(call, retryRes);
               recordWarnings(retryRes);
@@ -1819,7 +1820,7 @@
       <h1 class="text-xl font-semibold tracking-tight text-ink">Logbook</h1>
       {#if activeLogbook}
         <span class="text-sm text-muted">
-          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || activeLogbook.callsign}</span>{#if activeLocation?.name} ({activeLocation.name}){/if}
+          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || activeLogbook.callsign}</span>{#if activeLocation?.name}{' '}({activeLocation.name}){/if}
           <span class="mx-1">/</span>
           Logbook <span class="font-medium text-ink">{activeLogbook.name}</span>
         </span>

@@ -1809,7 +1809,7 @@
                   {activeLocation?.station_callsign || activeLogbook.callsign}
                 </span>
                 <span class="truncate text-muted hidden xl:inline">
-                  {activeLogbook.name}{#if activeLocation?.name} · {activeLocation.name}{/if}
+                  {activeLocation?.name ? `${activeLogbook.name} · ${activeLocation.name}` : activeLogbook.name}
                 </span>
               {:else}
                 <span class="truncate text-muted">All logbooks</span>

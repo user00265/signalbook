@@ -18,7 +18,6 @@
     { id: 'general', label: 'General & security' },
     { id: 'appearance', label: 'Appearance' },
     { id: 'email', label: 'Email' },
-    { id: 'maptiles', label: 'Maptiles' },
     { id: 'dxcluster', label: 'DXCluster' },
     { id: 'hon', label: 'Hams of Note' },
     { id: 'users', label: 'Users' },
@@ -91,9 +90,6 @@
     smtp_password_set: false,
     email_from_name: 'Signal Book',
     email_from_address: '',
-    map_tile_url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    map_attribution: '© OpenStreetMap contributors',
-    map_subdomains: 'abc',
     dxcache_url: '',
     dxcluster_maxage: 60,
     dxcluster_decont: 'NA',
@@ -270,23 +266,6 @@
       await onSettingsUpdated();
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Could not save settings.';
-    } finally {
-      saving = false;
-    }
-  }
-
-  async function handleResetMapTiles() {
-    clearFeedback();
-    saving = true;
-    try {
-      const res = await api.post('/admin/settings/maptiles/reset', {});
-      if (res?.settings) {
-        settings = { ...settings, ...res.settings, smtp_password: '' };
-      }
-      notice = res?.message || 'Map tile settings reset to defaults.';
-      await onSettingsUpdated();
-    } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Could not reset map tile settings.';
     } finally {
       saving = false;
     }
@@ -705,38 +684,6 @@
           </div>
           <button type="submit" class="btn btn-primary" disabled={saving}>
             {saving ? 'Saving...' : 'Save email settings'}
-          </button>
-        </div>
-      </div>
-    </form>
-
-  {:else if activeTab === 'maptiles'}
-    <form class="card" onsubmit={saveSettings}>
-      <div class="card-header">
-        <h2 class="text-sm font-semibold">Map tile server</h2>
-      </div>
-      <div class="card-body space-y-4">
-        <div class="field">
-          <label for="map-tile-url">Tile URL template</label>
-          <input id="map-tile-url" type="url" class="mono" bind:value={settings.map_tile_url} />
-          <span class="field-hint">Supports {'{s}'}, {'{z}'}, {'{x}'}, {'{y}'} placeholders.</span>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="field">
-            <label for="map-subdomains">Subdomains</label>
-            <input id="map-subdomains" type="text" class="mono" bind:value={settings.map_subdomains} placeholder="abc" />
-          </div>
-          <div class="field">
-            <label for="map-attr">Attribution text</label>
-            <input id="map-attr" type="text" bind:value={settings.map_attribution} />
-          </div>
-        </div>
-        <div class="flex flex-wrap justify-between gap-2">
-          <button type="button" class="btn" disabled={saving} onclick={handleResetMapTiles}>
-            Reset to defaults
-          </button>
-          <button type="submit" class="btn btn-primary" disabled={saving}>
-            {saving ? 'Saving...' : 'Save map tiles'}
           </button>
         </div>
       </div>
