@@ -30,6 +30,11 @@
       code: 'N',
       label: 'Not heard',
       cls: 'text-alert bg-alert-bg border-alert/35'
+    },
+    no_report: {
+      code: '·',
+      label: 'No report',
+      cls: 'text-muted/60 bg-subtle border-border-muted'
     }
   };
 
@@ -219,15 +224,15 @@
   });
 
   let amsatKpis = $derived.by(() => {
-    const tracked = amsatRows.length;
+    const reporting = amsatRows.length;
     const activeLastHour = amsatRows.filter((row) => {
-      const slots = row.slots || [];
-      if (slots.length === 0) return false;
-      const latest = String(slots[slots.length - 1] || '').toLowerCase();
+      const series = Array.isArray(row.hours) && row.hours.length > 0 ? row.hours : row.slots || [];
+      if (series.length === 0) return false;
+      const latest = String(series[series.length - 1] || '').toLowerCase();
       return latest === 'heard' || latest === 'crew_active';
     }).length;
     const nextPass = passes.length > 0 ? passes[0] : null;
-    return { tracked, activeLastHour, nextPass };
+    return { reporting, activeLastHour, nextPass };
   });
 
   let passSatNames = $derived(new Set(passes.map((p) => p.sat_name)));
@@ -262,17 +267,17 @@
     { id: 'hamsat', label: 'Hamsat activations', count: hamsatAlerts.length }
   ]);
 
-  function expandTo24Hours(slots) {
-    if (!Array.isArray(slots) || slots.length === 0) {
-      return HOURS_24.map(() => 'not_heard');
+  function expandTo24Hours(series) {
+    if (!Array.isArray(series) || series.length === 0) {
+      return HOURS_24.map(() => 'no_report');
     }
-    if (slots.length >= 24) {
-      return slots.slice(slots.length - 24);
+    if (series.length >= 24) {
+      return series.slice(series.length - 24);
     }
     const result = [];
     for (let h = 0; h < 24; h += 1) {
-      const idx = Math.min(slots.length - 1, Math.floor((h * slots.length) / 24));
-      result.push(slots[idx]);
+      const idx = Math.min(series.length - 1, Math.floor((h * series.length) / 24));
+      result.push(series[idx]);
     }
     return result;
   }
@@ -303,18 +308,22 @@
 
   function slotMeta(raw) {
     const key = String(raw || '').toLowerCase();
-    return AMSAT_STATES[key] || AMSAT_STATES.not_heard;
+    return AMSAT_STATES[key] || AMSAT_STATES.no_report;
   }
 
-  function latestAmsatBadge(slots) {
-    if (!Array.isArray(slots) || slots.length === 0) {
-      return { variant: 'unworked', label: 'No reports' };
+  function latestAmsatBadge(series) {
+    if (!Array.isArray(series) || series.length === 0) {
+      return { variant: 'unworked', label: 'No report' };
     }
-    const last = String(slots[slots.length - 1] || '').toLowerCase();
-    if (last === 'heard') return { variant: 'confirmed', label: 'Heard' };
-    if (last === 'crew_active') return { variant: 'queued', label: 'Crew active' };
-    if (last === 'telemetry') return { variant: 'worked', label: 'Telemetry only' };
-    return { variant: 'alert', label: 'Not heard' };
+    for (let i = series.length - 1; i >= 0; i -= 1) {
+      const state = String(series[i] || '').toLowerCase();
+      if (!state || state === 'no_report') continue;
+      if (state === 'heard') return { variant: 'confirmed', label: 'Heard' };
+      if (state === 'crew_active') return { variant: 'queued', label: 'Crew active' };
+      if (state === 'telemetry') return { variant: 'worked', label: 'Telemetry only' };
+      if (state === 'not_heard') return { variant: 'alert', label: 'Not heard' };
+    }
+    return { variant: 'unworked', label: 'No report' };
   }
 
   function gridStatusFor(alert, grid) {
@@ -606,10 +615,18 @@
                       </td>
                       <td class="mono">{pass.aos_azimuth}° to {pass.los_azimuth}°</td>
                       <td>
-                        <div class="flex flex-col gap-0.5 text-[13px] mono">
-                          <span>Up {formatFreqMHz(pass.uplink_hz)}</span>
-                          <span class="text-muted">Down {formatFreqMHz(pass.downlink_hz)}</span>
-                        </div>
+                        {#if pass.uplink_hz || pass.downlink_hz}
+                          <div class="flex flex-col gap-0.5 text-[13px] mono">
+                            {#if pass.uplink_hz}
+                              <span>Up {formatFreqMHz(pass.uplink_hz)}</span>
+                            {/if}
+                            {#if pass.downlink_hz}
+                              <span class="text-muted">Down {formatFreqMHz(pass.downlink_hz)}</span>
+                            {/if}
+                          </div>
+                        {:else}
+                          <span class="text-xs text-muted">--</span>
+                        {/if}
                       </td>
                     </tr>
                   {/each}
@@ -622,11 +639,11 @@
         <div id="panel-amsat" role="tabpanel" aria-labelledby="tab-amsat">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 border-b border-border-muted bg-subtle/40">
             <div class="px-4 py-3 rounded-md border border-border-muted bg-surface flex flex-col gap-0.5">
-              <span class="text-xs font-medium text-muted">Satellites tracked</span>
+              <span class="text-xs font-medium text-muted">Satellites reporting</span>
               <span class="text-2xl font-bold leading-tight text-ink mono tabular-nums">
-                {amsatKpis.tracked}
+                {amsatKpis.reporting}
               </span>
-              <span class="text-xs text-muted">Reporting in AMSAT status feed</span>
+              <span class="text-xs text-muted">With reports in the past 24h on status.amsat.org</span>
             </div>
 
             <div class="px-4 py-3 rounded-md border border-border-muted bg-surface flex flex-col gap-0.5">
@@ -688,8 +705,15 @@
               <span>Not heard</span>
             </span>
 
+            <span class="inline-flex items-center gap-1.5">
+              <span class="inline-flex items-center justify-center w-6 h-5 rounded-sm border font-mono text-xs font-semibold text-muted/60 bg-subtle border-border-muted">
+                ·
+              </span>
+              <span>No report</span>
+            </span>
+
             <span class="text-xs text-muted ml-auto">
-              24-hour pill timeline from 0h (oldest) to 23h (latest)
+              24-hour pill timeline from 24h ago (left) to current hour (right)
             </span>
           </div>
 
@@ -708,22 +732,46 @@
                   <tr>
                     <th scope="col">Satellite</th>
                     <th scope="col">Mode</th>
+                    <th scope="col">Next AOS</th>
                     <th scope="col">
                       <div class="flex items-center justify-between gap-2 min-w-[576px]">
                         <span>24-hour status timeline</span>
-                        <span class="mono text-[11px] font-normal text-muted">0h to 23h</span>
+                        <span class="mono text-[11px] font-normal text-muted">24h ago to now</span>
                       </div>
                     </th>
                     <th scope="col">Latest</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {#each amsatRows as row (row.sat_name)}
-                    {@const latest = latestAmsatBadge(row.slots)}
-                    {@const hours = expandTo24Hours(row.slots)}
+                  {#each amsatRows as row, idx (`${row.sat_name}|${row.mode}|${idx}`)}
+                    {@const series = Array.isArray(row.hours) && row.hours.length > 0 ? row.hours : row.slots}
+                    {@const latest = latestAmsatBadge(series)}
+                    {@const hours = expandTo24Hours(series)}
                     <tr>
-                      <td class="callsign whitespace-nowrap">{row.sat_name}</td>
+                      <td class="whitespace-nowrap">
+                        <div class="inline-flex items-center gap-1.5">
+                          <span class="callsign">{row.sat_name}</span>
+                          {#if row.report_count > 0}
+                            <span
+                              class="px-1.5 py-0.5 rounded bg-subtle border border-border-muted mono text-[11px] text-muted"
+                              title={`${row.report_count} reports in past 24h`}
+                            >
+                              {row.report_count}
+                            </span>
+                          {/if}
+                        </div>
+                      </td>
                       <td class="whitespace-nowrap">{row.mode}</td>
+                      <td class="whitespace-nowrap mono text-xs">
+                        {#if row.next_aos}
+                          <span class="text-ink">{formatUtcTime(row.next_aos)}</span>
+                          {#if row.next_max_el}
+                            <span class="text-muted ml-1">{row.next_max_el}°</span>
+                          {/if}
+                        {:else}
+                          <span class="text-muted">--</span>
+                        {/if}
+                      </td>
                       <td>
                         <div class="grid grid-cols-24 gap-1 min-w-[576px]" role="list" aria-label={`${row.sat_name} 24-hour timeline`}>
                           {#each hours as slot, hourIdx}
@@ -733,19 +781,19 @@
                             <span
                               role="listitem"
                               class={`inline-flex items-center justify-center h-6 rounded-xs border font-mono text-[11px] font-semibold leading-none select-none ${meta.cls}`}
-                              title={`${row.sat_name} (${row.mode}) — ${hourIdx}h (${ageText}): ${meta.label}`}
-                              aria-label={`${row.sat_name} hour ${hourIdx} (${ageText}): ${meta.label}`}
+                              title={`${row.sat_name} (${row.mode}) — ${ageText}: ${meta.label}`}
+                              aria-label={`${row.sat_name} ${ageText}: ${meta.label}`}
                             >
                               {meta.code}
                             </span>
                           {/each}
                         </div>
                         <div class="flex items-center justify-between mt-1 text-[10px] mono text-muted min-w-[576px]">
-                          <span>0h</span>
-                          <span>6h</span>
-                          <span>12h</span>
-                          <span>18h</span>
-                          <span>23h</span>
+                          <span>-24h</span>
+                          <span>-18h</span>
+                          <span>-12h</span>
+                          <span>-6h</span>
+                          <span>Now</span>
                         </div>
                       </td>
                       <td class="whitespace-nowrap">

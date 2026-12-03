@@ -98,12 +98,15 @@ func (UserActivity) TableName() string {
 	return "user_activities"
 }
 
-// Satellite stores amateur satellite metadata, NORAD identifiers, and orbital elements.
+// Satellite stores amateur satellite metadata, NORAD identifiers, transponder info, and orbital elements.
 type Satellite struct {
 	Name         string     `gorm:"type:varchar(64);primaryKey" json:"name"`
 	DisplayName  string     `gorm:"type:varchar(128)" json:"display_name"`
 	NoradID      int        `gorm:"index" json:"norad_id"`
 	LoTW         bool       `gorm:"not null;default:false" json:"lotw"`
+	Mode         string     `gorm:"type:varchar(64);not null;default:''" json:"mode"`
+	UplinkHz     int64      `gorm:"not null;default:0" json:"uplink_hz"`
+	DownlinkHz   int64      `gorm:"not null;default:0" json:"downlink_hz"`
 	TLELine1     string     `gorm:"type:varchar(128)" json:"tle_line1"`
 	TLELine2     string     `gorm:"type:varchar(128)" json:"tle_line2"`
 	OMMJSON      string     `gorm:"type:text" json:"omm_json"`

@@ -23,9 +23,10 @@ import (
 const (
 	lotwConfigVersionURL = "https://lotw.arrl.org/lotw/config_xml_version"
 	lotwConfigURL        = "https://lotw.arrl.org/lotw/config.tq6"
-	lotwNoradURL         = "https://www.df2et.de/cqrlog/lotw_norad.csv"
-	amsatDailyTLEURL     = "https://www.amsat.org/tle/dailytle.txt"
-	celestrakAmateurURL  = "https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=JSON"
+	lotwNoradURL          = "https://www.df2et.de/cqrlog/lotw_norad.csv"
+	amsatDailyTLEURL      = "https://www.amsat.org/tle/dailytle.txt"
+	celestrakAmateurURL   = "https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=JSON"
+	satnogsTransmitterURL = "https://db.satnogs.org/api/transmitters/?format=json&status=active&service=Amateur"
 
 	lotwConfigFeedKey = "lotw_config"
 )
@@ -250,11 +251,210 @@ func (s *Service) SyncTLEs(ctx context.Context) (string, error) {
 	}
 
 	ommUpdated := s.gapFillCelestrakOMM(ctx, now)
+	txUpdated := s.syncSatNOGSTransponders(ctx, now)
 
 	if s.logger != nil {
-		s.logger.InfoContext(ctx, "synced satellite TLEs", "amsat_updated", amsatUpdated, "omm_updated", ommUpdated)
+		s.logger.InfoContext(ctx, "synced satellite TLEs", "amsat_updated", amsatUpdated, "omm_updated", ommUpdated, "transponders_updated", txUpdated)
 	}
-	return fmt.Sprintf("synced TLEs: %d AMSAT, %d CelesTrak OMM", amsatUpdated, ommUpdated), nil
+	return fmt.Sprintf("synced TLEs: %d AMSAT, %d CelesTrak OMM, %d transponders", amsatUpdated, ommUpdated, txUpdated), nil
+}
+
+type satnogsTransmitter struct {
+	NoradCatID   int    `json:"norad_cat_id"`
+	Description  string `json:"description"`
+	Type         string `json:"type"`
+	Mode         string `json:"mode"`
+	UplinkLow    *int64 `json:"uplink_low"`
+	UplinkHigh   *int64 `json:"uplink_high"`
+	DownlinkLow  *int64 `json:"downlink_low"`
+	DownlinkHigh *int64 `json:"downlink_high"`
+	Alive        bool   `json:"alive"`
+	Status       string `json:"status"`
+}
+
+func (s *Service) syncSatNOGSTransponders(ctx context.Context, now time.Time) int64 {
+	raw, err := s.fetchBytes(ctx, satnogsTransmitterURL)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WarnContext(ctx, "SatNOGS transmitters fetch failed", "error", err)
+		}
+		return 0
+	}
+
+	var items []satnogsTransmitter
+	if err := json.Unmarshal(raw, &items); err != nil {
+		if s.logger != nil {
+			s.logger.WarnContext(ctx, "SatNOGS transmitters JSON decode failed", "error", err)
+		}
+		return 0
+	}
+
+	type bestTx struct {
+		score      int
+		mode       string
+		uplinkHz   int64
+		downlinkHz int64
+	}
+	bestByNorad := make(map[int]bestTx)
+
+	for _, it := range items {
+		if it.NoradCatID <= 0 || !it.Alive || !strings.EqualFold(it.Status, "active") {
+			continue
+		}
+		upHz := centerHz(it.UplinkLow, it.UplinkHigh)
+		downHz := centerHz(it.DownlinkLow, it.DownlinkHigh)
+		if upHz <= 0 && downHz <= 0 {
+			continue
+		}
+		score := scoreSatNOGSTransmitter(it, upHz, downHz)
+		if prev, exists := bestByNorad[it.NoradCatID]; exists && prev.score >= score {
+			continue
+		}
+		bestByNorad[it.NoradCatID] = bestTx{
+			score:      score,
+			mode:       formatSatNOGSMode(upHz, downHz, it.Mode, it.Type),
+			uplinkHz:   upHz,
+			downlinkHz: downHz,
+		}
+	}
+
+	if len(bestByNorad) == 0 {
+		return 0
+	}
+
+	var updated int64
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for noradID, info := range bestByNorad {
+			res := tx.Model(&model.Satellite{}).
+				Where("norad_id = ?", noradID).
+				Updates(map[string]any{
+					"mode":        truncateRunes(info.mode, 64),
+					"uplink_hz":   info.uplinkHz,
+					"downlink_hz": info.downlinkHz,
+					"updated_at":  now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			updated += res.RowsAffected
+		}
+		return nil
+	})
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WarnContext(ctx, "SatNOGS transponder DB update failed", "error", err)
+		}
+		return 0
+	}
+	return updated
+}
+
+func centerHz(low, high *int64) int64 {
+	var lo, hi int64
+	if low != nil && *low > 0 {
+		lo = *low
+	}
+	if high != nil && *high > 0 {
+		hi = *high
+	}
+	if lo > 0 && hi > lo {
+		return lo + (hi-lo)/2
+	}
+	if lo > 0 {
+		return lo
+	}
+	return hi
+}
+
+func scoreSatNOGSTransmitter(it satnogsTransmitter, upHz, downHz int64) int {
+	score := 0
+	txType := strings.ToLower(strings.TrimSpace(it.Type))
+	mode := strings.ToUpper(strings.TrimSpace(it.Mode))
+	desc := strings.ToLower(strings.TrimSpace(it.Description))
+
+	if upHz > 0 && downHz > 0 {
+		score += 100
+	} else if downHz > 0 {
+		score += 10
+	}
+	switch txType {
+	case "transponder":
+		score += 40
+	case "transceiver":
+		score += 30
+	}
+	switch mode {
+	case "FM", "FMN":
+		score += 25
+	case "USB", "LSB", "SSB", "CW":
+		score += 20
+	case "AFSK", "FSK", "GMSK", "BPSK":
+		score += 10
+	}
+	if strings.Contains(desc, "beacon") || strings.Contains(desc, "tlm") || strings.Contains(desc, "telemetry") {
+		score -= 20
+	}
+	return score
+}
+
+func formatSatNOGSMode(upHz, downHz int64, rawMode, rawType string) string {
+	upBand := satBandLetter(upHz)
+	downBand := satBandLetter(downHz)
+	bandPair := ""
+	switch {
+	case upBand != "" && downBand != "":
+		bandPair = upBand + "/" + downBand
+	case downBand != "":
+		bandPair = downBand
+	case upBand != "":
+		bandPair = upBand
+	}
+
+	mode := strings.ToUpper(strings.TrimSpace(rawMode))
+	switch mode {
+	case "FMN":
+		mode = "FM"
+	case "USB", "LSB", "SSB":
+		if strings.EqualFold(strings.TrimSpace(rawType), "transponder") {
+			mode = "Linear"
+		}
+	case "AFSK", "GMSK", "FSK", "BPSK":
+		mode = "PKT"
+	}
+
+	switch {
+	case bandPair != "" && mode != "":
+		return bandPair + " " + mode
+	case bandPair != "":
+		return bandPair
+	case mode != "":
+		return mode
+	default:
+		return "LEO"
+	}
+}
+
+func satBandLetter(hz int64) string {
+	switch {
+	case hz >= 21000000 && hz < 22000000:
+		return "H"
+	case hz >= 28000000 && hz < 30000000:
+		return "A"
+	case hz >= 144000000 && hz < 148000000:
+		return "V"
+	case hz >= 420000000 && hz < 450000000:
+		return "U"
+	case hz >= 1240000000 && hz < 1300000000:
+		return "L"
+	case hz >= 2300000000 && hz < 2450000000:
+		return "S"
+	case hz >= 5650000000 && hz < 5925000000:
+		return "C"
+	case hz >= 10000000000 && hz < 10500000000:
+		return "X"
+	default:
+		return ""
+	}
 }
 
 func (s *Service) gapFillCelestrakOMM(ctx context.Context, now time.Time) int64 {

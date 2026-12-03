@@ -215,6 +215,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 			"hams.at":                     {RequestsPerSecond: 1, Burst: 2},
 			"www.amsat.org":               {RequestsPerSecond: 1, Burst: 2},
 			"status.amsat.org":            {RequestsPerSecond: 1, Burst: 2},
+			"db.satnogs.org":              {RequestsPerSecond: 1, Burst: 2},
 			"celestrak.org":               {RequestsPerSecond: 1, Burst: 2},
 			"storage.sota.org.uk":         {RequestsPerSecond: 1, Burst: 2},
 			"wwff.co":                     {RequestsPerSecond: 1, Burst: 2},

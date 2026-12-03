@@ -48,12 +48,16 @@ type SatellitePass struct {
 
 // AMSATStatusRow summarizes 24 hours of AMSAT transponder reports for one satellite.
 // Slots contains 6 four-hour buckets (-24h..-20h through -4h..now) for the UI grid,
-// while Hours contains the 24 individual hourly buckets.
+// while Hours contains the 24 individual hourly buckets (oldest to newest).
 type AMSATStatusRow struct {
-	SatName string   `json:"sat_name"`
-	Mode    string   `json:"mode"`
-	Slots   []string `json:"slots"`
-	Hours   []string `json:"hours,omitempty"`
+	SatName     string   `json:"sat_name"`
+	NoradID     int      `json:"norad_id,omitempty"`
+	Mode        string   `json:"mode"`
+	ReportCount int      `json:"report_count"`
+	NextAOS     string   `json:"next_aos,omitempty"`
+	NextMaxEl   int      `json:"next_max_el,omitempty"`
+	Slots       []string `json:"slots"`
+	Hours       []string `json:"hours,omitempty"`
 }
 
 // HamsatAlert represents an upcoming satellite activation annotated with worked/confirmed grid status.
@@ -114,7 +118,7 @@ func (s *Service) SatellitesData(
 			if name == "" {
 				name = strings.TrimSpace(sat.Name)
 			}
-			satPasses := predictPasses(name, sat.NoradID, tle, obsLat, obsLon, now, passHorizonHours*time.Hour)
+			satPasses := predictPasses(name, sat.NoradID, sat.Mode, sat.UplinkHz, sat.DownlinkHz, tle, obsLat, obsLon, now, passHorizonHours*time.Hour)
 			resp.Passes = append(resp.Passes, satPasses...)
 		}
 
@@ -131,7 +135,7 @@ func (s *Service) SatellitesData(
 	if err := s.db.WithContext(ctx).
 		Where("feed_key = ?", amsatFeedKey).
 		First(&amsatCache).Error; err == nil && strings.TrimSpace(amsatCache.Payload) != "" {
-		resp.AMSATStatus = buildAMSATMatrix([]byte(amsatCache.Payload), now)
+		resp.AMSATStatus = buildAMSATMatrix([]byte(amsatCache.Payload), now, resp.Passes)
 	}
 
 	// 3. Load worked/confirmed satellite grids and annotate Hamsat activations.
@@ -323,6 +327,9 @@ func parseTLE(line1, line2 string) (tleElements, bool) {
 func predictPasses(
 	satName string,
 	noradID int,
+	mode string,
+	uplinkHz int64,
+	downlinkHz int64,
 	tle tleElements,
 	obsLatDeg, obsLonDeg float64,
 	start time.Time,
@@ -331,6 +338,11 @@ func predictPasses(
 	// Skip geostationary / deep-space objects (mean motion < 2 rev/day do not have LEO passes).
 	if tle.meanMotion < 2.0 {
 		return nil
+	}
+
+	passMode := strings.TrimSpace(mode)
+	if passMode == "" {
+		passMode = "LEO"
 	}
 
 	nRadS := tle.meanMotion * 2.0 * math.Pi / secondsPerDay
@@ -378,7 +390,7 @@ func predictPasses(
 					Satellite:    satName,
 					SatName:      satName,
 					NoradID:      noradID,
-					Mode:         "LEO",
+					Mode:         passMode,
 					AOSUTC:       aosTime.UTC().Format(time.RFC3339),
 					TCAUTC:       tcaTime.UTC().Format(time.RFC3339),
 					LOSUTC:       t.UTC().Format(time.RFC3339),
@@ -387,6 +399,8 @@ func predictPasses(
 					AzimuthDeg:   aosAzInt,
 					AOSAzimuth:   aosAzInt,
 					LOSAzimuth:   losAzInt,
+					UplinkHz:     uplinkHz,
+					DownlinkHz:   downlinkHz,
 				})
 			}
 			inPass = false
@@ -488,33 +502,71 @@ func gmstRad(t time.Time) float64 {
 // --- AMSAT 24-hour status matrix ---
 
 type amsatReport struct {
-	Name         string `json:"name"`
-	ReportedTime string `json:"reported_time"`
-	Report       string `json:"report"`
-	Status       string `json:"status"`
-	Mode         string `json:"mode"`
+	Name                 string `json:"name"`
+	SatelliteDisplayName string `json:"satellite_display_name"`
+	NoradCatID           int    `json:"norad_cat_id"`
+	ReportedTime         string `json:"reported_time"`
+	ObservationTime      string `json:"observation_time"`
+	Report               string `json:"report"`
+	Status               string `json:"status"`
+	Mode                 string `json:"mode"`
+	SupersededBy         *int   `json:"superseded_by"`
 }
 
-func buildAMSATMatrix(raw []byte, now time.Time) []AMSATStatusRow {
+func buildAMSATMatrix(raw []byte, now time.Time, passes []SatellitePass) []AMSATStatusRow {
 	var reports []amsatReport
-	if err := json.Unmarshal(raw, &reports); err != nil {
+	var wrapper struct {
+		Data []amsatReport `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && len(wrapper.Data) > 0 {
+		reports = wrapper.Data
+	} else if err := json.Unmarshal(raw, &reports); err != nil {
 		return make([]AMSATStatusRow, 0)
+	}
+
+	// Index soonest upcoming pass by NORAD ID and normalized satellite name.
+	nextByNorad := make(map[int]SatellitePass, len(passes))
+	nextByKey := make(map[string]SatellitePass, len(passes))
+	for _, p := range passes {
+		if p.NoradID > 0 {
+			if _, ok := nextByNorad[p.NoradID]; !ok {
+				nextByNorad[p.NoradID] = p
+			}
+		}
+		if k := normalizeAMSATSatKey(p.SatName); k != "" {
+			if _, ok := nextByKey[k]; !ok {
+				nextByKey[k] = p
+			}
+		}
 	}
 
 	windowStart := now.UTC().Add(-24 * time.Hour)
 
 	type satStatusAcc struct {
-		mode  string
-		hours [24]int // priority code 0..4
+		displayName string
+		noradID     int
+		mode        string
+		reportCount int
+		hours       [24]int // 0 = no report, 1..4 = Not Heard / Telemetry / Crew Active / Heard
 	}
 	bySat := make(map[string]*satStatusAcc)
 
 	for _, rep := range reports {
-		name := strings.TrimSpace(rep.Name)
-		if name == "" {
+		if rep.SupersededBy != nil {
 			continue
 		}
-		ts, ok := parseFlexibleUTC(rep.ReportedTime)
+		keyName := strings.TrimSpace(rep.Name)
+		if keyName == "" {
+			keyName = strings.TrimSpace(rep.SatelliteDisplayName)
+		}
+		if keyName == "" {
+			continue
+		}
+		rawTime := rep.ReportedTime
+		if rawTime == "" {
+			rawTime = rep.ObservationTime
+		}
+		ts, ok := parseFlexibleUTC(rawTime)
 		if !ok {
 			continue
 		}
@@ -533,21 +585,31 @@ func buildAMSATMatrix(raw []byte, now time.Time) []AMSATStatusRow {
 		}
 		prio := amsatStatusPriority(rawState)
 
-		acc, exists := bySat[name]
+		displayName, parsedMode := splitAMSATDisplayAndMode(rep.SatelliteDisplayName, keyName, rep.Mode)
+
+		acc, exists := bySat[keyName]
 		if !exists {
-			acc = &satStatusAcc{mode: strings.TrimSpace(rep.Mode)}
-			bySat[name] = acc
+			acc = &satStatusAcc{
+				displayName: displayName,
+				noradID:     rep.NoradCatID,
+				mode:        parsedMode,
+			}
+			bySat[keyName] = acc
 		}
-		if acc.mode == "" && rep.Mode != "" {
-			acc.mode = strings.TrimSpace(rep.Mode)
+		if acc.noradID == 0 && rep.NoradCatID > 0 {
+			acc.noradID = rep.NoradCatID
 		}
+		if acc.mode == "" && parsedMode != "" {
+			acc.mode = parsedMode
+		}
+		acc.reportCount++
 		if prio > acc.hours[hourIdx] {
 			acc.hours[hourIdx] = prio
 		}
 	}
 
 	rows := make([]AMSATStatusRow, 0, len(bySat))
-	for name, acc := range bySat {
+	for keyName, acc := range bySat {
 		hours := make([]string, 24)
 		for h := range 24 {
 			hours[h] = amsatPriorityLabel(acc.hours[h])
@@ -566,18 +628,74 @@ func buildAMSATMatrix(raw []byte, now time.Time) []AMSATStatusRow {
 		if mode == "" {
 			mode = "Transponder"
 		}
-		rows = append(rows, AMSATStatusRow{
-			SatName: name,
-			Mode:    mode,
-			Slots:   slots,
-			Hours:   hours,
-		})
+		row := AMSATStatusRow{
+			SatName:     acc.displayName,
+			NoradID:     acc.noradID,
+			Mode:        mode,
+			ReportCount: acc.reportCount,
+			Slots:       slots,
+			Hours:       hours,
+		}
+		if acc.noradID > 0 {
+			if p, ok := nextByNorad[acc.noradID]; ok {
+				row.NextAOS = p.AOSUTC
+				row.NextMaxEl = p.MaxElevation
+			}
+		}
+		if row.NextAOS == "" {
+			if p, ok := nextByKey[normalizeAMSATSatKey(keyName)]; ok {
+				row.NextAOS = p.AOSUTC
+				row.NextMaxEl = p.MaxElevation
+			}
+		}
+		rows = append(rows, row)
 	}
 
 	sort.Slice(rows, func(i, j int) bool {
-		return rows[i].SatName < rows[j].SatName
+		return strings.ToLower(rows[i].SatName) < strings.ToLower(rows[j].SatName)
 	})
 	return rows
+}
+
+func splitAMSATDisplayAndMode(displayName, rawName, explicitMode string) (string, string) {
+	label := strings.TrimSpace(displayName)
+	if label == "" {
+		label = strings.ReplaceAll(strings.TrimSpace(rawName), "_", " ")
+	}
+	mode := strings.TrimSpace(explicitMode)
+	if start := strings.IndexByte(label, '['); start >= 0 {
+		if end := strings.IndexByte(label[start+1:], ']'); end >= 0 {
+			if mode == "" {
+				mode = strings.TrimSpace(label[start+1 : start+1+end])
+			}
+			base := strings.TrimSpace(label[:start])
+			if base != "" {
+				label = base
+			}
+		}
+	}
+	return label, mode
+}
+
+func normalizeAMSATSatKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(s, "[_("); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	s = strings.ToUpper(s)
+	switch s {
+	case "ISS":
+		return "ARISS"
+	case "SONATE-2":
+		return "SONATE"
+	}
+	if strings.HasPrefix(s, "TEVEL2-") {
+		return "TEV2-" + strings.TrimPrefix(s, "TEVEL2-")
+	}
+	return s
 }
 
 // amsatStatusPriority follows Wavelog's Amsatstatus.php priority:
@@ -606,8 +724,10 @@ func amsatPriorityLabel(prio int) string {
 		return "crew_active"
 	case 2:
 		return "telemetry"
-	default:
+	case 1:
 		return "not_heard"
+	default:
+		return "no_report"
 	}
 }
 
