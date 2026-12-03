@@ -18,9 +18,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/lease"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -54,7 +54,7 @@ type Config struct {
 
 type geoCacheEntry struct {
 	fetchedAt time.Time
-	features  []radio.GeoFeature
+	features  []geo.GeoFeature
 }
 
 type gridCacheEntry struct {

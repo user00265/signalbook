@@ -12,7 +12,7 @@ import (
 
 	"gorm.io/gorm/clause"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -163,14 +163,14 @@ func (s *Service) SyncEQSLActivity(ctx context.Context) (string, error) {
 
 // LookupActivity returns all known service activity records for a callsign keyed by service name.
 // If an exact portable/prefixed callsign is not found for a service, it falls back to the base callsign.
-func (s *Service) LookupActivity(ctx context.Context, callsign string) (map[string]model.UserActivity, error) {
-	call := strings.ToUpper(strings.TrimSpace(callsign))
+func (s *Service) LookupActivity(ctx context.Context, rawCall string) (map[string]model.UserActivity, error) {
+	call := strings.ToUpper(strings.TrimSpace(rawCall))
 	result := make(map[string]model.UserActivity)
 	if call == "" {
 		return result, nil
 	}
 
-	base := radio.ParseCallsign(call).Base
+	base := callsign.ParseCallsign(call).Base
 	candidates := []string{call}
 	if base != "" && base != call {
 		candidates = append(candidates, base)
@@ -216,7 +216,7 @@ func (s *Service) LookupActivities(ctx context.Context, callsigns []string) (map
 			seen[call] = struct{}{}
 			lookupSet = append(lookupSet, call)
 		}
-		base := radio.ParseCallsign(call).Base
+		base := callsign.ParseCallsign(call).Base
 		bases[call] = base
 		if base != "" && base != call {
 			if _, ok := seen[base]; !ok {

@@ -18,9 +18,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/auth"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -237,7 +237,7 @@ func (s *server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(req.Username)
 	email := strings.TrimSpace(req.Email)
-	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	callsign := callsign.ParseCallsign(req.Callsign).Normalized
 	if username == "" || email == "" || callsign == "" {
 		writeError(w, http.StatusBadRequest, "username, email, and callsign are required")
 		return

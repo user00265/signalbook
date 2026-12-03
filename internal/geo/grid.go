@@ -1,4 +1,6 @@
-package radio
+// Package geo provides Maidenhead grid conversions, great-circle distance
+// calculations, and GeoJSON polygon point-in-polygon lookups.
+package geo
 
 import (
 	"math"

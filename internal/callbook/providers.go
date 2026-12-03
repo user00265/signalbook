@@ -17,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/user00265/signalbook/internal/httpx"
-	"github.com/user00265/signalbook/internal/radio"
 )
 
 const (
@@ -377,7 +376,7 @@ func (s *Service) lookupQRZCom(ctx context.Context, username, password, call str
 			Callsign: strings.ToUpper(resolvedCall),
 			Name:     name,
 			QTH:      strings.TrimSpace(c.Addr2),
-			Grid:     strings.TrimSpace(c.Grid),
+			Grid:     sanitizeGrid(c.Grid),
 			State:    strings.TrimSpace(c.State),
 			County:   strings.TrimSpace(c.County),
 			Country:  firstNonEmpty(c.Land, c.Country),
@@ -537,11 +536,11 @@ func (s *Service) lookupQRZRu(ctx context.Context, username, password, call stri
 			name = joinName(firstNonEmpty(c.FName, c.Name), c.Surname)
 		}
 
-		res := Result{
+		return Result{
 			Callsign: strings.ToUpper(resolvedCall),
 			Name:     name,
 			QTH:      firstNonEmpty(c.QTH, c.City),
-			Grid:     firstNonEmpty(c.Grid, c.Locator),
+			Grid:     sanitizeGrid(firstNonEmpty(c.Grid, c.Locator)),
 			State:    strings.TrimSpace(c.State),
 			County:   strings.TrimSpace(c.County),
 			Country:  strings.TrimSpace(c.Country),
@@ -552,25 +551,7 @@ func (s *Service) lookupQRZRu(ctx context.Context, username, password, call stri
 			QSLInfo:  firstNonEmpty(c.QSLVia, c.QSLMgr),
 			ImageURL: firstNonEmpty(c.Image, c.Foto),
 			Source:   sourceQRZRu,
-		}
-		if res.DXCC == 0 || res.Country == "" || res.CQZone == 0 || res.ITUZone == 0 {
-			if entity, ok := radio.LookupDXCC(res.Callsign); ok && entity.ADIF > 0 {
-				if res.DXCC == 0 {
-					res.DXCC = entity.ADIF
-				}
-				if res.Country == "" {
-					res.Country = entity.Name
-				}
-				if res.CQZone == 0 {
-					res.CQZone = entity.CQZone
-				}
-				if res.ITUZone == 0 {
-					res.ITUZone = entity.ITUZone
-				}
-			}
-		}
-
-		return res, nil
+		}, nil
 	}
 
 	return s.withSessionRetry(ctx, providerQRZRu, username, authFn, queryFn)
@@ -745,7 +726,7 @@ func (s *Service) queryHamQTHV2(ctx context.Context, token, call string, isAPIKe
 		addrCountry = doc.Address.Country
 	}
 	if doc.Location != nil {
-		grid = strings.TrimSpace(doc.Location.Grid)
+		grid = sanitizeGrid(doc.Location.Grid)
 		lat = doc.Location.Lat
 		lon = doc.Location.Lon
 	}
@@ -891,7 +872,11 @@ func isUSFCCTerritoryDXCC(adif int) bool {
 }
 
 func (s *Service) lookupCallook(ctx context.Context, call string) (Result, error) {
-	if entity, ok := radio.LookupDXCC(call); !ok || !isUSFCCTerritoryDXCC(entity.ADIF) {
+	if s.refdata == nil {
+		return Result{}, errCallookSkipped
+	}
+	entity, ok := s.refdata.LookupDXCC(ctx, call, time.Now().UTC())
+	if !ok || !isUSFCCTerritoryDXCC(entity.ADIF) {
 		return Result{}, errCallookSkipped
 	}
 
@@ -920,32 +905,30 @@ func (s *Service) lookupCallook(ctx context.Context, call string) (Result, error
 		resolvedCall = call
 	}
 
-	grid := strings.TrimSpace(doc.Location.Gridsquare)
-	if strings.EqualFold(grid, "unknown") {
-		grid = ""
-	}
-
 	qth, state := parseCallookCityState(doc.Address.Line2)
-	res := Result{
+	return Result{
 		Callsign: resolvedCall,
 		Name:     strings.TrimSpace(doc.Name),
 		QTH:      qth,
-		Grid:     grid,
+		Grid:     sanitizeGrid(doc.Location.Gridsquare),
 		State:    state,
 		Country:  "United States",
 		Lat:      parseJSONFloatPtr(doc.Location.Latitude),
 		Lon:      parseJSONFloatPtr(doc.Location.Longitude),
 		Source:   sourceCallook,
-	}
+	}, nil
+}
 
-	if entity, ok := radio.LookupDXCC(resolvedCall); ok && entity.ADIF > 0 {
-		res.DXCC = entity.ADIF
-		res.Country = entity.Name
-		res.CQZone = entity.CQZone
-		res.ITUZone = entity.ITUZone
+func sanitizeGrid(raw string) string {
+	g := strings.TrimSpace(raw)
+	if g == "" || strings.EqualFold(g, "unknown") {
+		return ""
 	}
-
-	return res, nil
+	upper := strings.ToUpper(g)
+	if upper == "AA00" || upper == "AA00AA" {
+		return ""
+	}
+	return g
 }
 
 // parseCallookCityState extracts city and 2-letter US state from Callook's

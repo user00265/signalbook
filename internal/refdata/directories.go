@@ -40,6 +40,69 @@ var (
 	rdaDistrictRe = regexp.MustCompile(`^([A-Z]{2}-\d{2})\s+(.+)$`)
 )
 
+// ActivityRefResult holds location metadata resolved from a synced POTA, SOTA, or WWFF reference.
+type ActivityRefResult struct {
+	Program string
+	Ref     string
+	Name    string
+	Grid    string
+	Lat     float64
+	Lon     float64
+	HasPos  bool
+	State   string
+	DXCC    int
+}
+
+// LookupActivityRef looks up a synced POTA, SOTA, or WWFF reference in award_references.
+// Returns false if kind is unsupported, ref is empty, or the reference is not found.
+func (s *Service) LookupActivityRef(ctx context.Context, kind, ref string) (ActivityRefResult, bool) {
+	if s == nil || s.db == nil {
+		return ActivityRefResult{}, false
+	}
+	prog := strings.ToLower(strings.TrimSpace(kind))
+	switch prog {
+	case "pota", "sota", "wwff":
+	default:
+		return ActivityRefResult{}, false
+	}
+
+	rawRef := strings.ToUpper(strings.TrimSpace(ref))
+	if rawRef == "" {
+		return ActivityRefResult{}, false
+	}
+	// Multi-park strings like "US-1234, US-5678" resolve against the first reference.
+	if idx := strings.IndexAny(rawRef, ",; "); idx > 0 {
+		rawRef = strings.TrimSpace(rawRef[:idx])
+	}
+	if rawRef == "" {
+		return ActivityRefResult{}, false
+	}
+
+	var entry model.AwardReference
+	if err := s.db.WithContext(ctx).
+		Where("program = ? AND reference = ?", prog, rawRef).
+		First(&entry).Error; err != nil {
+		return ActivityRefResult{}, false
+	}
+
+	res := ActivityRefResult{
+		Program: entry.Program,
+		Ref:     entry.Reference,
+		Name:    entry.Name,
+		Grid:    strings.ToUpper(strings.TrimSpace(entry.Grid)),
+		DXCC:    entry.EntityADIF,
+	}
+	if entry.Lat != nil && entry.Lon != nil {
+		res.Lat = *entry.Lat
+		res.Lon = *entry.Lon
+		res.HasPos = true
+	}
+	if prog == "pota" && entry.LocationDesc != "" && !strings.Contains(entry.LocationDesc, ",") {
+		res.State = isoSubdivisionCode(entry.LocationDesc)
+	}
+	return res, true
+}
+
 // SyncSOTA downloads the SOTA summits CSV and upserts entries into award_references.
 func (s *Service) SyncSOTA(ctx context.Context) (string, error) {
 	raw, err := s.fetchBytes(ctx, sotaSummitsURL)

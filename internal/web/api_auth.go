@@ -14,8 +14,8 @@ import (
 
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -453,7 +453,7 @@ var errValidation = errors.New("validation error")
 func (s *server) createAccount(ctx context.Context, req setupRequest, isAdmin, requireEmptyUsers, requireCallsign bool) (model.User, error) {
 	username := strings.TrimSpace(req.Username)
 	email := strings.TrimSpace(req.Email)
-	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	callsign := callsign.ParseCallsign(req.Callsign).Normalized
 	tz := strings.TrimSpace(req.Timezone)
 	if tz == "" {
 		tz = "UTC"

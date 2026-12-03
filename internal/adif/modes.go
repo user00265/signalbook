@@ -1,4 +1,4 @@
-package radio
+package adif
 
 import (
 	"errors"
@@ -52,7 +52,7 @@ const (
 )
 
 // ErrInvalidRST reports a signal report that does not match the mode family.
-var ErrInvalidRST = errors.New("radio: invalid signal report")
+var ErrInvalidRST = errors.New("adif: invalid signal report")
 
 // adifModes lists canonical ADIF 3.1.8 modes.
 var adifModes = map[string]struct{}{

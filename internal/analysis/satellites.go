@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -147,7 +148,7 @@ func (s *Service) SatellitesData(
 }
 
 func (s *Service) resolveObserverCoords(ctx context.Context, logbookIDs []string, observerGrid string) (float64, float64, bool) {
-	if lat, lon, ok := radio.GridToLatLon(observerGrid); ok {
+	if lat, lon, ok := geo.GridToLatLon(observerGrid); ok {
 		return lat, lon, true
 	}
 	if len(logbookIDs) == 0 {
@@ -160,7 +161,7 @@ func (s *Service) resolveObserverCoords(ctx context.Context, logbookIDs []string
 		Where("lsl.logbook_id IN ? AND station_locations.gridsquare <> ''", logbookIDs).
 		Order("lsl.is_default DESC, station_locations.created_at ASC").
 		First(&loc).Error; err == nil {
-		if lat, lon, ok := radio.GridToLatLon(loc.Gridsquare); ok {
+		if lat, lon, ok := geo.GridToLatLon(loc.Gridsquare); ok {
 			return lat, lon, true
 		}
 	}
@@ -210,7 +211,7 @@ func (s *Service) enrichHamsatLoTW(ctx context.Context, alerts []HamsatAlert) {
 	for _, a := range alerts {
 		c := strings.ToUpper(strings.TrimSpace(a.Call))
 		addCall(c)
-		if base := radio.ParseCallsign(c).Base; base != "" && base != c {
+		if base := callsign.ParseCallsign(c).Base; base != "" && base != c {
 			addCall(base)
 		}
 	}
@@ -236,7 +237,7 @@ func (s *Service) enrichHamsatLoTW(ctx context.Context, alerts []HamsatAlert) {
 			alerts[i].LoTWLastUpload = dt
 			continue
 		}
-		if base := radio.ParseCallsign(c).Base; base != "" {
+		if base := callsign.ParseCallsign(c).Base; base != "" {
 			if dt, ok := byCall[base]; ok {
 				alerts[i].LoTWLastUpload = dt
 			}

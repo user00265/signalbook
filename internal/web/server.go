@@ -266,6 +266,8 @@ func NewRouter(deps Deps) (http.Handler, error) {
 			authed.Get("/stats", s.handleStats)
 			authed.Get("/awards", s.handleAwards)
 			authed.Get("/satellites", s.handleSatellites)
+			authed.Get("/tools/zone-checker", s.handleZoneChecker)
+			authed.Post("/tools/zone-checker/apply", s.handleZoneCheckerApply)
 
 			authed.Get("/provider-accounts", s.handleListProviderAccounts)
 			authed.Post("/provider-accounts", s.handleCreateProviderAccount)

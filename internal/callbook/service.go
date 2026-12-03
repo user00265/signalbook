@@ -17,7 +17,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/settings"
 	"github.com/user00265/signalbook/internal/store/model"
 )
@@ -102,6 +103,7 @@ type Service struct {
 	redis      *redis.Client
 	httpClient *http.Client
 	settings   *settings.Service
+	refdata    *refdata.Service
 	version    string
 	logger     *slog.Logger
 
@@ -113,7 +115,7 @@ type Service struct {
 
 // NewService constructs a callbook Service using the shared injected *http.Client.
 // redisClient is optional; when nil, callbook caching falls back to the SQL database.
-func NewService(db *gorm.DB, redisClient *redis.Client, httpClient *http.Client, settingsSvc *settings.Service, version string, logger *slog.Logger) *Service {
+func NewService(db *gorm.DB, redisClient *redis.Client, httpClient *http.Client, settingsSvc *settings.Service, refData *refdata.Service, version string, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -126,6 +128,7 @@ func NewService(db *gorm.DB, redisClient *redis.Client, httpClient *http.Client,
 		redis:      redisClient,
 		httpClient: httpClient,
 		settings:   settingsSvc,
+		refdata:    refData,
 		version:    version,
 		logger:     logger,
 		sessions:   make(map[sessionKey]sessionEntry),
@@ -140,6 +143,11 @@ func (s *Service) agentString() string {
 // Lookup resolves callsign metadata for userID by querying configured XML callbook
 // providers in priority order (qrz_xml -> hamqth -> qrzru_xml) and falling back
 // to Callook.info when no configured provider matches.
+//
+// Lookup queries the exact normalized callsign first (supporting per-alias records
+// such as KF0ACN/KP4). If no exact alias exists for a modified callsign, it falls
+// back to the base callsign, keeping operator metadata while clearing home location
+// fields for location-changing or away-from-home modifiers.
 func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...LookupOptions) (Result, error) {
 	if s.httpClient == nil {
 		return Result{}, errors.New("callbook: http client is required")
@@ -150,12 +158,9 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 		opt = opts[0]
 	}
 
-	parsed := radio.ParseCallsign(rawCall)
-	call := parsed.Base
-	if call == "" {
-		call = parsed.Normalized
-	}
-	if call == "" {
+	parsed := callsign.ParseCallsign(rawCall)
+	fullCall := parsed.Normalized
+	if fullCall == "" {
 		return Result{}, ErrNotFound
 	}
 
@@ -198,17 +203,17 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 		}
 	}
 
-	cacheKey := call
+	cacheKey := fullCall
 	if opt.Force {
 		s.deleteCached(ctx, cacheKey)
-		s.logger.DebugContext(ctx, "callbook cache invalidated (forced lookup)", "callsign", call)
+		s.logger.DebugContext(ctx, "callbook cache invalidated (forced lookup)", "callsign", fullCall)
 	} else if ttlSec > 0 {
 		if cached, ok := s.getCached(ctx, cacheKey); ok {
-			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", call, "source", cached.Source)
+			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", fullCall, "source", cached.Source)
 			cached.Warnings = disabledWarningsBeforeSource(order, byProvider, cached.Source)
 			return cached, nil
 		}
-		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", call)
+		s.logger.DebugContext(ctx, "callbook cache miss", "callsign", fullCall)
 	}
 
 	storeCache := func(r Result, warnList []string) Result {
@@ -224,6 +229,48 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 		return r
 	}
 
+	// Step 1: exact-alias lookup using the full normalized callsign.
+	res, warnings, err := s.lookupExact(ctx, order, byProvider, fullCall)
+	if err == nil {
+		res.Grid = sanitizeGrid(res.Grid)
+		return storeCache(res, warnings), nil
+	}
+	if errors.Is(err, ErrProvidersUnavailable) {
+		return Result{Warnings: warnings}, err
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return Result{}, err
+	}
+
+	// Step 2: modifier-aware base callsign fallback when no exact alias exists.
+	if parsed.HasModifier() && parsed.Base != "" && parsed.Base != fullCall {
+		baseRes, baseWarnings, baseErr := s.lookupExact(ctx, order, byProvider, parsed.Base)
+		warnings = mergeWarnings(warnings, baseWarnings)
+		if baseErr == nil {
+			baseRes.Callsign = fullCall
+			baseRes.Grid = sanitizeGrid(baseRes.Grid)
+			if parsed.HasLocationModifier() || parsed.HasPortableModifier() || parsed.IsMaritimeOrAero() {
+				clearLocationFields(&baseRes)
+			}
+			return storeCache(baseRes, warnings), nil
+		}
+		if errors.Is(baseErr, ErrProvidersUnavailable) {
+			return Result{Warnings: warnings}, baseErr
+		}
+		if !errors.Is(baseErr, ErrNotFound) {
+			return Result{}, baseErr
+		}
+	}
+
+	return Result{Warnings: warnings}, ErrNotFound
+}
+
+func (s *Service) lookupExact(
+	ctx context.Context,
+	order []string,
+	byProvider map[string]model.ProviderAccount,
+	call string,
+) (Result, []string, error) {
 	var (
 		warnings           []string
 		notFoundCount      int
@@ -234,7 +281,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 		case "callook":
 			res, err := s.lookupCallook(ctx, call)
 			if err == nil {
-				return storeCache(res, warnings), nil
+				return res, warnings, nil
 			}
 			if errors.Is(err, errCallookSkipped) {
 				continue
@@ -244,7 +291,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 				continue
 			}
 			if ctx.Err() != nil {
-				return Result{}, ctx.Err()
+				return Result{}, warnings, ctx.Err()
 			}
 			transientFailCount++
 			var twErr *transientWarningError
@@ -264,14 +311,14 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 			}
 			res, err := s.lookupProvider(ctx, acct, call)
 			if err == nil {
-				return storeCache(res, warnings), nil
+				return res, warnings, nil
 			}
 			if errors.Is(err, ErrNotFound) {
 				notFoundCount++
 				continue
 			}
 			if ctx.Err() != nil {
-				return Result{}, ctx.Err()
+				return Result{}, warnings, ctx.Err()
 			}
 			var authErr *authError
 			if errors.As(err, &authErr) {
@@ -280,6 +327,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 				acct.Disabled = true
 				acct.DisabledReason = authErr.Message
 				acct.BlockedUntil = authErr.BlockedUntil
+				byProvider[provKey] = acct
 				warnings = appendUniqueWarning(warnings, formatDisabledWarning(acct))
 				s.logger.WarnContext(ctx, "callbook account disabled after auth rejection",
 					"provider", provKey,
@@ -303,9 +351,24 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 	}
 
 	if transientFailCount > 0 && notFoundCount == 0 {
-		return Result{Warnings: warnings}, ErrProvidersUnavailable
+		return Result{}, warnings, ErrProvidersUnavailable
 	}
-	return Result{Warnings: warnings}, ErrNotFound
+	return Result{}, warnings, ErrNotFound
+}
+
+func clearLocationFields(r *Result) {
+	r.Grid = ""
+	r.QTH = ""
+	r.State = ""
+	r.County = ""
+	r.Country = ""
+	r.DXCC = 0
+	r.CQZone = 0
+	r.ITUZone = 0
+	r.IOTA = ""
+	r.DOK = ""
+	r.Lat = nil
+	r.Lon = nil
 }
 
 // ClearSession removes any cached upstream session token for a callbook account.

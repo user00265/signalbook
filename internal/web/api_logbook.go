@@ -14,9 +14,10 @@ import (
 
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/qso"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -422,10 +423,10 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		callsign := "KF0ACN"
+		activeCall := "KF0ACN"
 		if req.ActiveCallsign != nil {
-			if c := radio.ParseCallsign(*req.ActiveCallsign).Normalized; c != "" {
-				callsign = c
+			if c := callsign.ParseCallsign(*req.ActiveCallsign).Normalized; c != "" {
+				activeCall = c
 			}
 		}
 		email := "kf0acn@example.org"
@@ -440,7 +441,7 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		if req.Preferences != nil {
 			prefs = *req.Preferences
 		}
-		profile := demoOperatorProfile("demo", callsign, email, tz)
+		profile := demoOperatorProfile("demo", activeCall, email, tz)
 		if req.OperatorName != nil {
 			profile.OperatorName = strings.TrimSpace(*req.OperatorName)
 		}
@@ -561,7 +562,7 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 
 	var newActiveCallsign string
 	if req.ActiveCallsign != nil {
-		callsign := radio.ParseCallsign(*req.ActiveCallsign).Normalized
+		callsign := callsign.ParseCallsign(*req.ActiveCallsign).Normalized
 		if callsign == "" {
 			writeError(w, http.StatusBadRequest, "active_callsign cannot be empty")
 			return
@@ -610,7 +611,7 @@ func (s *server) handleAddCallsign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	callsign := callsign.ParseCallsign(req.Callsign).Normalized
 	if callsign == "" {
 		writeError(w, http.StatusBadRequest, "callsign is required")
 		return
@@ -713,7 +714,7 @@ func (s *server) handleUpdateCallsign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	callsign := callsign.ParseCallsign(req.Callsign).Normalized
 	if callsign == "" {
 		writeError(w, http.StatusBadRequest, "callsign is required")
 		return
@@ -908,15 +909,16 @@ func (s *server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	callsign := radio.ParseCallsign(req.Callsign).Normalized
-	if callsign == "" || !radio.IsValidCallsign(callsign) {
+	parsedCall := callsign.ParseCallsign(req.Callsign)
+	if parsedCall.Normalized == "" || !callsign.IsValidCallsign(parsedCall.Normalized) {
 		writeError(w, http.StatusBadRequest, "enter a valid amateur radio callsign")
 		return
 	}
+	callsign := parsedCall.Normalized
 
 	grid := strings.ToUpper(strings.TrimSpace(req.Gridsquare))
 	if grid != "" {
-		if _, _, ok := radio.GridToLatLon(grid); !ok {
+		if _, _, ok := geo.GridToLatLon(grid); !ok {
 			writeError(w, http.StatusBadRequest, "gridsquare must be a valid 4- or 6-character Maidenhead locator")
 			return
 		}
@@ -1186,7 +1188,7 @@ func (s *server) handleCreateTopLevelLocation(w http.ResponseWriter, r *http.Req
 	}
 
 	name := strings.TrimSpace(req.Name)
-	stationCall := radio.ParseCallsign(req.StationCallsign).Normalized
+	stationCall := callsign.ParseCallsign(req.StationCallsign).Normalized
 	if name == "" || stationCall == "" {
 		writeError(w, http.StatusBadRequest, "name and station_callsign are required")
 		return
@@ -1403,7 +1405,7 @@ func (s *server) handleUpdateTopLevelLocation(w http.ResponseWriter, r *http.Req
 	if name := strings.TrimSpace(req.Name); name != "" {
 		loc.Name = name
 	}
-	if call := radio.ParseCallsign(req.StationCallsign).Normalized; call != "" {
+	if call := callsign.ParseCallsign(req.StationCallsign).Normalized; call != "" {
 		loc.StationCallsign = call
 	}
 	loc.Gridsquare = strings.TrimSpace(req.Gridsquare)
@@ -1711,7 +1713,7 @@ func (s *server) handleCreateLogbook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := strings.TrimSpace(req.Name)
-	callsign := radio.ParseCallsign(req.Callsign).Normalized
+	callsign := callsign.ParseCallsign(req.Callsign).Normalized
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
@@ -1886,7 +1888,7 @@ func (s *server) handleUpdateLogbook(w http.ResponseWriter, r *http.Request) {
 	if name := strings.TrimSpace(req.Name); name != "" {
 		lb.Name = name
 	}
-	if callsign := radio.ParseCallsign(req.Callsign).Normalized; callsign != "" {
+	if callsign := callsign.ParseCallsign(req.Callsign).Normalized; callsign != "" {
 		lb.Callsign = callsign
 	}
 	lb.IsClub = req.IsClub
@@ -2455,7 +2457,7 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stationCall := radio.ParseCallsign(req.StationCallsign).Normalized
+	stationCall := callsign.ParseCallsign(req.StationCallsign).Normalized
 	if stationCall == "" {
 		stationCall = lb.Callsign
 	}
@@ -2626,7 +2628,7 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	if name := strings.TrimSpace(req.Name); name != "" {
 		loc.Name = name
 	}
-	if call := radio.ParseCallsign(req.StationCallsign).Normalized; call != "" {
+	if call := callsign.ParseCallsign(req.StationCallsign).Normalized; call != "" {
 		loc.StationCallsign = call
 	}
 	loc.Gridsquare = strings.TrimSpace(req.Gridsquare)

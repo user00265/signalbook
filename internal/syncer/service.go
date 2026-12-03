@@ -19,7 +19,7 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/blobstore"
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -272,13 +272,13 @@ func qsoToADIFFields(q model.QSO) map[string]string {
 		fields["TIME_OFF"] = timeOff
 	}
 	if q.FreqHz > 0 {
-		fields["FREQ"] = radio.FormatHzToMHz(q.FreqHz)
+		fields["FREQ"] = adif.FormatHzToMHz(q.FreqHz)
 	}
 	if q.RXBand != "" {
 		fields["BAND_RX"] = strings.ToLower(strings.TrimSpace(q.RXBand))
 	}
 	if q.RXFreqHz > 0 {
-		fields["FREQ_RX"] = radio.FormatHzToMHz(q.RXFreqHz)
+		fields["FREQ_RX"] = adif.FormatHzToMHz(q.RXFreqHz)
 	}
 	if q.DXCC > 0 {
 		fields["DXCC"] = strconv.Itoa(q.DXCC)
@@ -296,7 +296,7 @@ func qsoToADIFFields(q model.QSO) map[string]string {
 }
 
 // formatQSOAsADIF formats a single QSO as an ADIF 3.1.8 record using adif.NewWriter
-// and exact integer-Hz to MHz conversion via radio.FormatHzToMHz.
+// and exact integer-Hz to MHz conversion via adif.FormatHzToMHz.
 func formatQSOAsADIF(q model.QSO) string {
 	var buf bytes.Buffer
 	w := adif.NewWriter(&buf)
@@ -341,16 +341,16 @@ func (s *Service) reconcileRemoteQSO(
 	spec reconcileSpec,
 	now time.Time,
 ) (confirmed bool, reconciled bool, err error) {
-	call := radio.ParseCallsign(rec.Fields["CALL"]).Normalized
+	call := callsign.ParseCallsign(rec.Fields["CALL"]).Normalized
 	if call == "" {
 		return false, false, nil
 	}
 
-	band := radio.NormalizeBand(rec.Fields["BAND"])
+	band := adif.NormalizeBand(rec.Fields["BAND"])
 	if band == "" {
 		if freqRaw := strings.TrimSpace(rec.Fields["FREQ"]); freqRaw != "" {
-			if hz, parseErr := radio.ParseMHzToHz(freqRaw); parseErr == nil {
-				if inferred, ok := radio.BandFromFreqHz(hz); ok {
+			if hz, parseErr := adif.ParseMHzToHz(freqRaw); parseErr == nil {
+				if inferred, ok := adif.BandFromFreqHz(hz); ok {
 					band = inferred
 				}
 			}
@@ -360,7 +360,7 @@ func (s *Service) reconcileRemoteQSO(
 		return false, false, nil
 	}
 
-	mainMode := radio.MainMode(rec.Fields["MODE"], rec.Fields["SUBMODE"])
+	mainMode := adif.MainMode(rec.Fields["MODE"], rec.Fields["SUBMODE"])
 	if mainMode == "" {
 		return false, false, nil
 	}
@@ -370,7 +370,7 @@ func (s *Service) reconcileRemoteQSO(
 		return false, false, nil
 	}
 
-	stationCall := radio.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
+	stationCall := callsign.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
 	windowStart := qsoTime.Add(-dedupeWindow)
 	windowEnd := qsoTime.Add(dedupeWindow)
 
@@ -400,11 +400,11 @@ func (s *Service) reconcileRemoteQSO(
 
 	updates := map[string]any{}
 	if spec.sentStatusCol != "" {
-		alreadySent := (spec.sentStatusCol == "qrz_upload_status" && existing.QRZUploadStatus == radio.QSLSentYes) ||
-			(spec.sentStatusCol == "eqsl_qsl_sent" && existing.EQSLQSLSent == radio.QSLSentYes) ||
-			(spec.sentStatusCol == "clublog_upload_status" && existing.ClubLogUploadStatus == radio.QSLSentYes)
+		alreadySent := (spec.sentStatusCol == "qrz_upload_status" && existing.QRZUploadStatus == adif.QSLSentYes) ||
+			(spec.sentStatusCol == "eqsl_qsl_sent" && existing.EQSLQSLSent == adif.QSLSentYes) ||
+			(spec.sentStatusCol == "clublog_upload_status" && existing.ClubLogUploadStatus == adif.QSLSentYes)
 		if !alreadySent {
-			updates[spec.sentStatusCol] = radio.QSLSentYes
+			updates[spec.sentStatusCol] = adif.QSLSentYes
 			if spec.sentDateCol != "" {
 				sentDate := now
 				updates[spec.sentDateCol] = &sentDate
@@ -415,7 +415,7 @@ func (s *Service) reconcileRemoteQSO(
 
 	if spec.isConfirmed && spec.rcvdStatusCol != "" {
 		rcvdDate := parseConfirmationDate(rec, now)
-		updates[spec.rcvdStatusCol] = radio.QSLRcvdYes
+		updates[spec.rcvdStatusCol] = adif.QSLRcvdYes
 		if spec.rcvdDateCol != "" {
 			updates[spec.rcvdDateCol] = &rcvdDate
 		}

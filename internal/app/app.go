@@ -25,6 +25,7 @@ import (
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/callbook"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/config"
 	"github.com/user00265/signalbook/internal/crypto"
 	"github.com/user00265/signalbook/internal/httpx"
@@ -35,7 +36,6 @@ import (
 	"github.com/user00265/signalbook/internal/mailer"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/session"
 	"github.com/user00265/signalbook/internal/settings"
@@ -302,9 +302,6 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		a.Queue = queue.NewDB(gormDB, instanceID, cfg.Worker.Concurrency, cfg.Worker.PollInterval, logger)
 	}
 
-	qsoSvc := qso.NewService(gormDB)
-	a.QSOs = qsoSvc
-
 	if cfg.OIDC.Enabled {
 		a.OIDC = auth.NewOIDCClient(auth.OIDCOptions{
 			IssuerURL:    cfg.OIDC.IssuerURL,
@@ -330,10 +327,13 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}, logger)
 	a.RefData = refDataSvc
 
+	qsoSvc := qso.NewService(gormDB, refDataSvc)
+	a.QSOs = qsoSvc
+
 	lotwSvc := lotw.NewService(gormDB, a.HTTPClient, refDataSvc, qsoSvc, Version, logger)
 	a.LoTW = lotwSvc
 
-	callbookSvc := callbook.NewService(gormDB, a.Redis, a.HTTPClient, settingsSvc, Version, logger)
+	callbookSvc := callbook.NewService(gormDB, a.Redis, a.HTTPClient, settingsSvc, refDataSvc, Version, logger)
 	a.Callbook = callbookSvc
 
 	syncerSvc := syncer.NewService(gormDB, a.HTTPClient, a.Blobs, syncer.Config{
@@ -343,7 +343,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}, logger)
 	a.Syncer = syncerSvc
 
-	analysisSvc := analysis.NewService(gormDB)
+	analysisSvc := analysis.NewService(gormDB, refDataSvc)
 	a.Analysis = analysisSvc
 
 	hostname, _ := os.Hostname()
@@ -963,10 +963,10 @@ func reEncryptModel[T any](tx *gorm.DB, beforeSave func(*T) error) (int, error) 
 // CreateUser creates a local user account together with a default active callsign,
 // default "General" logbook, officer membership, and default station location in
 // a single database transaction.
-func (a *App) CreateUser(ctx context.Context, username, email, password, callsign string, isAdmin bool) (model.User, error) {
+func (a *App) CreateUser(ctx context.Context, username, email, password, rawCall string, isAdmin bool) (model.User, error) {
 	username = strings.TrimSpace(username)
 	email = strings.TrimSpace(email)
-	normalizedCall := radio.ParseCallsign(callsign).Normalized
+	normalizedCall := callsign.ParseCallsign(rawCall).Normalized
 
 	if username == "" {
 		return model.User{}, errors.New("app: username is required")

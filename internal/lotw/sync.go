@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/adif"
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -84,7 +84,7 @@ func (s *Service) UploadQSOs(
 
 	var pendingQSOs []model.QSO
 	if err := s.db.WithContext(ctx).
-		Where("logbook_id = ? AND lotw_qsl_sent IN ?", logbookID, []string{"", radio.QSLSentNo, radio.QSLSentQueued}).
+		Where("logbook_id = ? AND lotw_qsl_sent IN ?", logbookID, []string{"", adif.QSLSentNo, adif.QSLSentQueued}).
 		Order("qso_start ASC, id ASC").
 		Find(&pendingQSOs).Error; err != nil {
 		return UploadReport{}, fmt.Errorf("lotw: query pending QSOs: %w", err)
@@ -255,7 +255,7 @@ func (s *Service) signAndUploadGroup(
 			if err := tx.Model(&model.QSO{}).
 				Where("id IN ?", signedIDs).
 				Updates(map[string]any{
-					"lotw_qsl_sent":      radio.QSLSentYes,
+					"lotw_qsl_sent":      adif.QSLSentYes,
 					"lotw_qsl_sent_date": &now,
 					"updated_at":         now,
 				}).Error; err != nil {
@@ -489,18 +489,18 @@ func (s *Service) applyConfirmation(
 	now time.Time,
 ) (confirmed bool, reconciled bool, err error) {
 	qslRcvd := strings.TrimSpace(rec.Fields["QSL_RCVD"])
-	isConfirmed := radio.IsQSLConfirmed(qslRcvd)
+	isConfirmed := adif.IsQSLConfirmed(qslRcvd)
 
-	call := radio.ParseCallsign(rec.Fields["CALL"]).Normalized
+	call := callsign.ParseCallsign(rec.Fields["CALL"]).Normalized
 	if call == "" {
 		return false, false, nil
 	}
 
-	band := radio.NormalizeBand(rec.Fields["BAND"])
+	band := adif.NormalizeBand(rec.Fields["BAND"])
 	if band == "" {
 		if freqRaw := strings.TrimSpace(rec.Fields["FREQ"]); freqRaw != "" {
-			if hz, parseErr := radio.ParseMHzToHz(freqRaw); parseErr == nil {
-				if inferred, ok := radio.BandFromFreqHz(hz); ok {
+			if hz, parseErr := adif.ParseMHzToHz(freqRaw); parseErr == nil {
+				if inferred, ok := adif.BandFromFreqHz(hz); ok {
 					band = inferred
 				}
 			}
@@ -515,10 +515,10 @@ func (s *Service) applyConfirmation(
 		mode = strings.TrimSpace(rec.Fields["APP_LOTW_MODE"])
 	}
 	submode := strings.TrimSpace(rec.Fields["SUBMODE"])
-	mainMode := radio.MainMode(mode, submode)
+	mainMode := adif.MainMode(mode, submode)
 	modeGroup := strings.ToUpper(strings.TrimSpace(rec.Fields["APP_LOTW_MODEGROUP"]))
 	if modeGroup == "" {
-		modeGroup = radio.LoTWModeGroup(mode, submode)
+		modeGroup = adif.LoTWModeGroup(mode, submode)
 	}
 	if mainMode == "" && modeGroup == "" {
 		return false, false, nil
@@ -529,7 +529,7 @@ func (s *Service) applyConfirmation(
 		return false, false, nil
 	}
 
-	stationCall := radio.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
+	stationCall := callsign.ParseCallsign(rec.Fields["STATION_CALLSIGN"]).Normalized
 	windowStart := qsoTime.Add(-dedupeWindow)
 	windowEnd := qsoTime.Add(dedupeWindow)
 
@@ -570,9 +570,9 @@ func (s *Service) applyConfirmation(
 			return false, false, fmt.Errorf("lotw: match confirmation QSO by mode group: %w", err)
 		}
 		for _, cand := range candidates {
-			candGroup := radio.LoTWModeGroup(cand.Mode, cand.Submode)
+			candGroup := adif.LoTWModeGroup(cand.Mode, cand.Submode)
 			if candGroup == "" {
-				candGroup = radio.LoTWModeGroup(cand.MainMode, "")
+				candGroup = adif.LoTWModeGroup(cand.MainMode, "")
 			}
 			if candGroup == modeGroup {
 				existing = cand
@@ -586,8 +586,8 @@ func (s *Service) applyConfirmation(
 	}
 
 	updates := map[string]any{}
-	if existing.LoTWQSLSent != radio.QSLSentYes {
-		updates["lotw_qsl_sent"] = radio.QSLSentYes
+	if existing.LoTWQSLSent != adif.QSLSentYes {
+		updates["lotw_qsl_sent"] = adif.QSLSentYes
 		if existing.LoTWQSLSentDate == nil {
 			sentDate := now
 			updates["lotw_qsl_sent_date"] = &sentDate
@@ -600,8 +600,8 @@ func (s *Service) applyConfirmation(
 		if rcvdDate.IsZero() {
 			rcvdDate = now
 		}
-		updates["lotw_qsl_rcvd"] = radio.QSLRcvdYes
-		if existing.LoTWQSLRcvdDate == nil || existing.LoTWQSLRcvd != radio.QSLRcvdYes {
+		updates["lotw_qsl_rcvd"] = adif.QSLRcvdYes
+		if existing.LoTWQSLRcvdDate == nil || existing.LoTWQSLRcvd != adif.QSLRcvdYes {
 			updates["lotw_qsl_rcvd_date"] = &rcvdDate
 		}
 		confirmed = true
@@ -690,10 +690,10 @@ func toGabbiQSO(q model.QSO) gabbi.QSO {
 		Time:     q.QSOStart.UTC(),
 	}
 	if q.FreqHz > 0 {
-		gq.Freq = radio.FormatHzToMHz(q.FreqHz)
+		gq.Freq = adif.FormatHzToMHz(q.FreqHz)
 	}
 	if q.RXFreqHz > 0 {
-		gq.FreqRX = radio.FormatHzToMHz(q.RXFreqHz)
+		gq.FreqRX = adif.FormatHzToMHz(q.RXFreqHz)
 	}
 	return gq
 }

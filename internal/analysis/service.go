@@ -10,7 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -19,12 +20,13 @@ var ErrForbidden = errors.New("analysis: access denied")
 
 // Service queries logbook QSOs and reference datasets to produce analysis views.
 type Service struct {
-	db *gorm.DB
+	db      *gorm.DB
+	refdata *refdata.Service
 }
 
-// NewService constructs an analysis Service backed by the given database handle.
-func NewService(db *gorm.DB) *Service {
-	return &Service{db: db}
+// NewService constructs an analysis Service backed by the given database handle and optional refData.
+func NewService(db *gorm.DB, refData *refdata.Service) *Service {
+	return &Service{db: db, refdata: refData}
 }
 
 // ResolveLogbookIDs resolves the set of logbook IDs accessible to userID.
@@ -71,12 +73,12 @@ func (s *Service) ResolveLogbookIDs(ctx context.Context, userID, logbookID strin
 
 // isConfirmed reports whether q has been confirmed via paper QSL or any online QSL service.
 func isConfirmed(q model.QSO) bool {
-	return radio.IsQSLConfirmed(q.QSLRcvd) ||
-		radio.IsQSLConfirmed(q.LoTWQSLRcvd) ||
-		radio.IsQSLConfirmed(q.EQSLQSLRcvd) ||
-		radio.IsQSLConfirmed(q.QRZQSLRcvd) ||
-		radio.IsQSLConfirmed(q.ClubLogQSLRcvd) ||
-		radio.IsQSLConfirmed(q.DCLQSLRcvd)
+	return adif.IsQSLConfirmed(q.QSLRcvd) ||
+		adif.IsQSLConfirmed(q.LoTWQSLRcvd) ||
+		adif.IsQSLConfirmed(q.EQSLQSLRcvd) ||
+		adif.IsQSLConfirmed(q.QRZQSLRcvd) ||
+		adif.IsQSLConfirmed(q.ClubLogQSLRcvd) ||
+		adif.IsQSLConfirmed(q.DCLQSLRcvd)
 }
 
 // normalizeGrid4 extracts and validates a 4-character Maidenhead grid square.
@@ -96,7 +98,7 @@ func normalizeGrid4(grid string) string {
 }
 
 var bandRankTable = func() map[string]int {
-	bands := radio.Bands()
+	bands := adif.Bands()
 	m := make(map[string]int, len(bands))
 	for i, b := range bands {
 		m[b.Name] = i
@@ -105,7 +107,7 @@ var bandRankTable = func() map[string]int {
 }()
 
 func bandRank(band string) int {
-	if idx, ok := bandRankTable[radio.NormalizeBand(band)]; ok {
+	if idx, ok := bandRankTable[adif.NormalizeBand(band)]; ok {
 		return idx
 	}
 	return len(bandRankTable) + 1

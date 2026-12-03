@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -82,7 +83,7 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocat
 	if locID := strings.TrimSpace(stationLocationID); locID != "" {
 		query = query.Where("station_location_id = ?", locID)
 	}
-	if normBand := radio.NormalizeBand(band); normBand != "" && normBand != "all" {
+	if normBand := adif.NormalizeBand(band); normBand != "" && normBand != "all" {
 		query = query.Where("band = ?", normBand)
 	}
 	// Half-open time range [start, end): start inclusive, end exclusive.
@@ -116,11 +117,11 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocat
 	grids := make(map[string]*gridAgg)
 
 	for _, q := range qsos {
-		confPaper := radio.IsQSLConfirmed(q.QSLRcvd)
-		confLoTW := radio.IsQSLConfirmed(q.LoTWQSLRcvd)
-		confEQSL := radio.IsQSLConfirmed(q.EQSLQSLRcvd)
-		confQRZ := radio.IsQSLConfirmed(q.QRZQSLRcvd)
-		confClubLog := radio.IsQSLConfirmed(q.ClubLogQSLRcvd)
+		confPaper := adif.IsQSLConfirmed(q.QSLRcvd)
+		confLoTW := adif.IsQSLConfirmed(q.LoTWQSLRcvd)
+		confEQSL := adif.IsQSLConfirmed(q.EQSLQSLRcvd)
+		confQRZ := adif.IsQSLConfirmed(q.QRZQSLRcvd)
+		confClubLog := adif.IsQSLConfirmed(q.ClubLogQSLRcvd)
 		confirmed := isConfirmed(q)
 
 		if g4 := normalizeGrid4(q.Grid); g4 != "" {
@@ -154,13 +155,13 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocat
 			}
 		}
 
-		lat, lon, hasCoords := resolveRemoteCoords(q, dxccMap)
+		lat, lon, hasCoords := s.resolveRemoteCoords(ctx, q, dxccMap)
 		if !hasCoords {
 			continue
 		}
 
 		var myLat, myLon float64
-		if ml, mo, ok := radio.GridToLatLon(q.MyGridsquare); ok {
+		if ml, mo, ok := geo.GridToLatLon(q.MyGridsquare); ok {
 			myLat, myLon = ml, mo
 		} else if station != nil {
 			myLat, myLon = station.Lat, station.Lon
@@ -168,7 +169,7 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocat
 
 		distKm := q.DistanceKm
 		if distKm == 0 && q.MyGridsquare != "" && q.Grid != "" {
-			if d, ok := radio.DistanceKm(q.MyGridsquare, q.Grid); ok {
+			if d, ok := geo.DistanceKm(q.MyGridsquare, q.Grid); ok {
 				distKm = d
 			}
 		}
@@ -200,7 +201,7 @@ func (s *Service) MapData(ctx context.Context, logbookIDs []string, stationLocat
 
 	resp.Grids = make([]MapGrid, 0, len(grids))
 	for g4, agg := range grids {
-		lat, lon, _ := radio.GridToLatLon(g4)
+		lat, lon, _ := geo.GridToLatLon(g4)
 		status := "worked"
 		if agg.confirmed {
 			status = "confirmed"
@@ -251,7 +252,7 @@ func (s *Service) resolveHomeStation(ctx context.Context, logbookIDs []string, s
 		Order("lsl.is_default DESC, station_locations.created_at ASC").
 		Find(&locs).Error; err == nil {
 		for _, loc := range locs {
-			if lat, lon, ok := radio.GridToLatLon(loc.Gridsquare); ok {
+			if lat, lon, ok := geo.GridToLatLon(loc.Gridsquare); ok {
 				return &MapStation{
 					Call: loc.StationCallsign,
 					Grid: strings.ToUpper(strings.TrimSpace(loc.Gridsquare)),
@@ -263,7 +264,7 @@ func (s *Service) resolveHomeStation(ctx context.Context, logbookIDs []string, s
 	}
 
 	for _, q := range qsos {
-		if lat, lon, ok := radio.GridToLatLon(q.MyGridsquare); ok {
+		if lat, lon, ok := geo.GridToLatLon(q.MyGridsquare); ok {
 			return &MapStation{
 				Call: q.StationCallsign,
 				Grid: strings.ToUpper(strings.TrimSpace(q.MyGridsquare)),
@@ -276,8 +277,8 @@ func (s *Service) resolveHomeStation(ctx context.Context, logbookIDs []string, s
 	return nil
 }
 
-func resolveRemoteCoords(q model.QSO, dxccMap map[int]model.DXCCEntity) (float64, float64, bool) {
-	if lat, lon, ok := radio.GridToLatLon(q.Grid); ok {
+func (s *Service) resolveRemoteCoords(ctx context.Context, q model.QSO, dxccMap map[int]model.DXCCEntity) (float64, float64, bool) {
+	if lat, lon, ok := geo.GridToLatLon(q.Grid); ok {
 		return lat, lon, true
 	}
 	if q.DXCC > 0 {
@@ -285,8 +286,10 @@ func resolveRemoteCoords(q model.QSO, dxccMap map[int]model.DXCCEntity) (float64
 			return ent.Lat, ent.Lon, true
 		}
 	}
-	if ent, ok := radio.LookupDXCC(q.Call); ok && (ent.Lat != 0 || ent.Lon != 0) {
-		return ent.Lat, ent.Lon, true
+	if s.refdata != nil {
+		if ent, ok := s.refdata.LookupDXCC(ctx, q.Call, q.QSOStart); ok && (ent.Lat != 0 || ent.Lon != 0) {
+			return ent.Lat, ent.Lon, true
+		}
 	}
 	return 0, 0, false
 }

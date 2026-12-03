@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/geo"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -130,7 +132,7 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 		Model(&model.QSO{}).
 		Where("logbook_id IN ?", logbookIDs)
 
-	if normBand := radio.NormalizeBand(filterBand); normBand != "" && normBand != "all" {
+	if normBand := adif.NormalizeBand(filterBand); normBand != "" && normBand != "all" {
 		query = query.Where("band = ?", normBand)
 	}
 	if fm := strings.ToUpper(strings.TrimSpace(filterMode)); fm != "" && fm != "ALL" {
@@ -163,11 +165,11 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 	gridsSeen := make(map[string]struct{})
 
 	for _, q := range qsos {
-		lotwConf := radio.IsQSLConfirmed(q.LoTWQSLRcvd)
-		qrzConf := radio.IsQSLConfirmed(q.QRZQSLRcvd)
-		eqslConf := radio.IsQSLConfirmed(q.EQSLQSLRcvd)
-		paperConf := radio.IsQSLConfirmed(q.QSLRcvd)
-		clublogConf := radio.IsQSLConfirmed(q.ClubLogQSLRcvd)
+		lotwConf := adif.IsQSLConfirmed(q.LoTWQSLRcvd)
+		qrzConf := adif.IsQSLConfirmed(q.QRZQSLRcvd)
+		eqslConf := adif.IsQSLConfirmed(q.EQSLQSLRcvd)
+		paperConf := adif.IsQSLConfirmed(q.QSLRcvd)
+		clublogConf := adif.IsQSLConfirmed(q.ClubLogQSLRcvd)
 		confirmed := isConfirmed(q)
 
 		resp.Summary.TotalQSOs++
@@ -175,7 +177,7 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 			resp.Summary.ConfirmedQSOs++
 		}
 
-		band := radio.NormalizeBand(q.Band)
+		band := adif.NormalizeBand(q.Band)
 		if band == "" {
 			band = "unknown"
 		}
@@ -265,7 +267,7 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 			yearlyConfirmedMap[yr]++
 		}
 
-		continent := resolveContinent(q, dxccMap)
+		continent := s.resolveContinent(ctx, q, dxccMap)
 		if continent != "" {
 			continentMap[continent]++
 		}
@@ -281,10 +283,10 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 				}
 				cc := strings.ToLower(strings.TrimSpace(q.CountryCode))
 				if cc == "" && q.DXCC > 0 {
-					cc = radio.DXCCCountryCode(q.DXCC)
+					cc = refdata.DXCCCountryCode(q.DXCC)
 				}
-				if cc == "" {
-					if ent, ok := radio.LookupDXCC(q.Call); ok {
+				if cc == "" && s.refdata != nil {
+					if ent, ok := s.refdata.LookupDXCC(ctx, q.Call, q.QSOStart); ok {
 						cc = strings.ToLower(ent.CountryCode)
 					}
 				}
@@ -300,7 +302,7 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 
 		distKm := q.DistanceKm
 		if distKm == 0 && q.MyGridsquare != "" && q.Grid != "" {
-			if d, ok := radio.DistanceKm(q.MyGridsquare, q.Grid); ok {
+			if d, ok := geo.DistanceKm(q.MyGridsquare, q.Grid); ok {
 				distKm = d
 			}
 		}
@@ -313,10 +315,10 @@ func (s *Service) StatsData(ctx context.Context, logbookIDs []string, filterBand
 				}
 				cc := strings.ToLower(strings.TrimSpace(q.CountryCode))
 				if cc == "" && q.DXCC > 0 {
-					cc = radio.DXCCCountryCode(q.DXCC)
+					cc = refdata.DXCCCountryCode(q.DXCC)
 				}
-				if cc == "" {
-					if ent, ok := radio.LookupDXCC(q.Call); ok {
+				if cc == "" && s.refdata != nil {
+					if ent, ok := s.refdata.LookupDXCC(ctx, q.Call, q.QSOStart); ok {
 						cc = strings.ToLower(ent.CountryCode)
 					}
 				}
@@ -458,7 +460,7 @@ func statsModeBucket(mode, submode, mainMode string) string {
 	return "OTHER"
 }
 
-func resolveContinent(q model.QSO, dxccMap map[int]model.DXCCEntity) string {
+func (s *Service) resolveContinent(ctx context.Context, q model.QSO, dxccMap map[int]model.DXCCEntity) string {
 	if q.DXCC > 0 {
 		if ent, ok := dxccMap[q.DXCC]; ok {
 			if c := strings.ToUpper(strings.TrimSpace(ent.Continent)); c != "" {
@@ -466,9 +468,11 @@ func resolveContinent(q model.QSO, dxccMap map[int]model.DXCCEntity) string {
 			}
 		}
 	}
-	if ent, ok := radio.LookupDXCC(q.Call); ok {
-		if c := strings.ToUpper(strings.TrimSpace(ent.Continent)); c != "" {
-			return c
+	if s.refdata != nil {
+		if ent, ok := s.refdata.LookupDXCC(ctx, q.Call, q.QSOStart); ok {
+			if c := strings.ToUpper(strings.TrimSpace(ent.Continent)); c != "" {
+				return c
+			}
 		}
 	}
 	return ""

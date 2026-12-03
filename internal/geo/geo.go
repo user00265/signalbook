@@ -1,4 +1,4 @@
-package radio
+package geo
 
 import (
 	"encoding/json"
@@ -40,15 +40,15 @@ type geoGeometry struct {
 // MultiPolygon geometries into GeoFeature slices with precomputed bounding boxes.
 func ParseGeoJSON(raw []byte) ([]GeoFeature, error) {
 	if len(raw) == 0 {
-		return nil, errors.New("radio: empty GeoJSON payload")
+		return nil, errors.New("geo: empty GeoJSON payload")
 	}
 
 	var fc geoFeatureCollection
 	if err := json.Unmarshal(raw, &fc); err != nil {
-		return nil, fmt.Errorf("radio: decode GeoJSON feature collection: %w", err)
+		return nil, fmt.Errorf("geo: decode GeoJSON feature collection: %w", err)
 	}
 	if fc.Type != "FeatureCollection" {
-		return nil, fmt.Errorf("radio: unsupported GeoJSON type %q", fc.Type)
+		return nil, fmt.Errorf("geo: unsupported GeoJSON type %q", fc.Type)
 	}
 
 	features := make([]GeoFeature, 0, len(fc.Features))
@@ -62,7 +62,7 @@ func ParseGeoJSON(raw []byte) ([]GeoFeature, error) {
 		case "Polygon":
 			var rings [][][]float64
 			if err := json.Unmarshal(f.Geometry.Coordinates, &rings); err != nil {
-				return nil, fmt.Errorf("radio: decode Polygon coordinates: %w", err)
+				return nil, fmt.Errorf("geo: decode Polygon coordinates: %w", err)
 			}
 			if poly, ok := buildGeoPolygon(rings); ok {
 				polys = append(polys, poly)
@@ -70,7 +70,7 @@ func ParseGeoJSON(raw []byte) ([]GeoFeature, error) {
 		case "MultiPolygon":
 			var multi [][][][]float64
 			if err := json.Unmarshal(f.Geometry.Coordinates, &multi); err != nil {
-				return nil, fmt.Errorf("radio: decode MultiPolygon coordinates: %w", err)
+				return nil, fmt.Errorf("geo: decode MultiPolygon coordinates: %w", err)
 			}
 			polys = make([]GeoPolygon, 0, len(multi))
 			for _, rings := range multi {

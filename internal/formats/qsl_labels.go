@@ -11,7 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -66,7 +66,7 @@ func ExportQSLLabelsCSV(
 		t := q.QSOStart.UTC()
 		freq := ""
 		if q.FreqHz > 0 {
-			freq = radio.FormatHzToMHz(q.FreqHz)
+			freq = adif.FormatHzToMHz(q.FreqHz)
 		}
 		row := []string{
 			q.Call,
@@ -196,7 +196,7 @@ func qslLabelFilter(
 	}
 
 	query := db.WithContext(ctx).Model(&model.QSO{}).
-		Where("logbook_id IN ? AND qsl_sent IN (?, ?)", cleanIDs, radio.QSLSentQueued, radio.QSLSentRequested)
+		Where("logbook_id IN ? AND qsl_sent IN (?, ?)", cleanIDs, adif.QSLSentQueued, adif.QSLSentRequested)
 	if start != nil {
 		// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
 		query = query.Where("qso_start >= ?", start.UTC())
@@ -214,7 +214,7 @@ func qslLabelFilter(
 		return nil, nil
 	}
 	return func(tx *gorm.DB) *gorm.DB {
-		return tx.Where("qsl_sent IN (?, ?)", radio.QSLSentQueued, radio.QSLSentRequested)
+		return tx.Where("qsl_sent IN (?, ?)", adif.QSLSentQueued, adif.QSLSentRequested)
 	}, nil
 }
 
@@ -226,7 +226,7 @@ func renderPDFLabel(buf *bytes.Buffer, q model.QSO, x, y, w, h float64) {
 	fmt.Fprintf(buf, "q 0.82 G 0.5 w %.2f %.2f %.2f %.2f re S Q\n", x+2, y+2, w-4, h-4)
 
 	qslTag := "PSE QSL"
-	if q.QSLRcvd == radio.QSLRcvdYes {
+	if q.QSLRcvd == adif.QSLRcvdYes {
 		qslTag = "TNX QSL"
 	}
 
@@ -239,7 +239,7 @@ func renderPDFLabel(buf *bytes.Buffer, q model.QSO, x, y, w, h float64) {
 	dateLine := t.Format("2006-01-02  15:04 UTC")
 	freqPart := q.Band
 	if q.FreqHz > 0 {
-		freqPart = fmt.Sprintf("%s  %s MHz", q.Band, radio.FormatHzToMHz(q.FreqHz))
+		freqPart = fmt.Sprintf("%s  %s MHz", q.Band, adif.FormatHzToMHz(q.FreqHz))
 	}
 	modePart := q.Mode
 	if q.Submode != "" && q.Submode != q.Mode {

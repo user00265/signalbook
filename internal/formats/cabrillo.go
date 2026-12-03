@@ -12,7 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -165,11 +165,11 @@ func formatCabrilloQSO(q model.QSO, fallbackCall string) string {
 
 	rstSent := sanitizeCabrilloToken(q.RSTSent)
 	if rstSent == "" {
-		rstSent = radio.DefaultRST(q.Mode, q.Submode, q.PropMode)
+		rstSent = adif.DefaultRST(q.Mode, q.Submode, q.PropMode)
 	}
 	rstRcvd := sanitizeCabrilloToken(q.RSTRcvd)
 	if rstRcvd == "" {
-		rstRcvd = radio.DefaultRST(q.Mode, q.Submode, q.PropMode)
+		rstRcvd = adif.DefaultRST(q.Mode, q.Submode, q.PropMode)
 	}
 
 	extra := parseExtraADIF(q.ExtraADIF)
@@ -195,11 +195,11 @@ func cabrilloFreqKHz(freqHz int64, band string) int64 {
 	if freqHz > 0 {
 		return freqHz / hzPerKHz
 	}
-	norm := radio.NormalizeBand(band)
+	norm := adif.NormalizeBand(band)
 	if norm == "" {
 		return 0
 	}
-	for _, b := range radio.Bands() {
+	for _, b := range adif.Bands() {
 		if b.Name == norm {
 			return b.LowerHz / hzPerKHz
 		}
@@ -208,7 +208,7 @@ func cabrilloFreqKHz(freqHz int64, band string) int64 {
 }
 
 func cabrilloMode(mode, submode string) string {
-	switch radio.MainMode(mode, submode) {
+	switch adif.MainMode(mode, submode) {
 	case "CW":
 		return "CW"
 	case "SSB", "AM", "DIGITALVOICE":

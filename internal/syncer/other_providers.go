@@ -18,7 +18,6 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/buildkeys"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -60,7 +59,7 @@ func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncRepor
 		if err := s.db.WithContext(ctx).
 			Where(
 				"logbook_id = ? AND station_location_id = ? AND hrdlog_upload_status IN ?",
-				logbookID, cred.StationLocationID, []string{"", radio.QSLSentNo, radio.QSLSentQueued},
+				logbookID, cred.StationLocationID, []string{"", adif.QSLSentNo, adif.QSLSentQueued},
 			).
 			Order("qso_start ASC, id ASC").
 			Find(&qsos).Error; err != nil {
@@ -115,7 +114,7 @@ func (s *Service) uploadHRDLog(ctx context.Context, logbookID string) (SyncRepor
 				Model(&model.QSO{}).
 				Where("id = ? AND logbook_id = ?", q.ID, logbookID).
 				Updates(map[string]any{
-					"hrdlog_upload_status": radio.QSLSentYes,
+					"hrdlog_upload_status": adif.QSLSentYes,
 					"hrdlog_upload_date":   &now,
 					"updated_at":           now,
 				}).Error; err != nil {
@@ -621,10 +620,10 @@ func qsoToDxQSOInput(q model.QSO) dxqsoQSOInput {
 		in.QSODateOff, in.TimeOff = adif.FormatDateTime(*q.QSOEnd)
 	}
 	if q.FreqHz > 0 {
-		in.Freq = radio.FormatHzToMHz(q.FreqHz)
+		in.Freq = adif.FormatHzToMHz(q.FreqHz)
 	}
 	if q.RXFreqHz > 0 {
-		in.FreqRX = radio.FormatHzToMHz(q.RXFreqHz)
+		in.FreqRX = adif.FormatHzToMHz(q.RXFreqHz)
 	}
 	if q.TXPwr > 0 {
 		in.TXPwr = strconv.FormatFloat(q.TXPwr, 'f', -1, 64)
@@ -1009,7 +1008,7 @@ func qsoToPOTACATContact(q model.QSO) potacatContactInput {
 		c.QSODateOff, c.TimeOff = adif.FormatDateTime(*q.QSOEnd)
 	}
 	if q.FreqHz > 0 {
-		c.Freq = radio.FormatHzToMHz(q.FreqHz)
+		c.Freq = adif.FormatHzToMHz(q.FreqHz)
 	}
 	return c
 }
@@ -1309,7 +1308,7 @@ func (s *Service) uploadDCL(ctx context.Context, logbookID string) (SyncReport, 
 			if err := s.db.WithContext(ctx).
 				Where(
 					"logbook_id = ? AND station_location_id = ? AND dcl_qsl_sent IN ?",
-					logbookID, cred.StationLocationID, []string{"", radio.QSLSentNo, radio.QSLSentQueued},
+					logbookID, cred.StationLocationID, []string{"", adif.QSLSentNo, adif.QSLSentQueued},
 				).
 				Order("qso_start ASC, id ASC").
 				Find(&qsos).Error; err != nil {
@@ -1345,7 +1344,7 @@ func (s *Service) uploadDCL(ctx context.Context, logbookID string) (SyncReport, 
 
 	var qsos []model.QSO
 	if err := s.db.WithContext(ctx).
-		Where("logbook_id = ? AND dcl_qsl_sent IN ?", logbookID, []string{"", radio.QSLSentNo, radio.QSLSentQueued}).
+		Where("logbook_id = ? AND dcl_qsl_sent IN ?", logbookID, []string{"", adif.QSLSentNo, adif.QSLSentQueued}).
 		Order("qso_start ASC, id ASC").
 		Find(&qsos).Error; err != nil {
 		return report, fmt.Errorf("syncer: query pending DCL QSOs: %w", err)
@@ -1401,7 +1400,7 @@ func (s *Service) postDCLBatch(
 		Model(&model.QSO{}).
 		Where("id IN ? AND logbook_id = ?", ids, logbookID).
 		Updates(map[string]any{
-			"dcl_qsl_sent":      radio.QSLSentYes,
+			"dcl_qsl_sent":      adif.QSLSentYes,
 			"dcl_qsl_sent_date": &now,
 			"updated_at":        now,
 		}).Error; err != nil {

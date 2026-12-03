@@ -13,7 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -51,6 +51,227 @@ type GridLookupResult struct {
 	Source      string  `json:"source"`
 }
 
+// GeoQuery specifies the known station attributes used to resolve geographic,
+// zone, and DXCC metadata from synced local reference datasets.
+type GeoQuery struct {
+	Call    string
+	Date    time.Time
+	Grid    string
+	POTARef string
+	SOTARef string
+	WWFFRef string
+}
+
+// ResolvedGeo holds station geographic, zone, and DXCC metadata resolved
+// purely from synced local reference datasets without external HTTP calls.
+type ResolvedGeo struct {
+	Grid        string
+	Lat         float64
+	Lon         float64
+	HasPos      bool
+	CQZone      int
+	ITUZone     int
+	State       string
+	DXCC        int
+	Country     string
+	CountryCode string
+	Continent   string
+	MultiZone   bool
+}
+
+// HasZoneGeoJSON reports whether the requested zone GeoJSON dataset ("cq" or "itu")
+// is synced in feed_caches and contains at least one polygon feature.
+func (s *Service) HasZoneGeoJSON(ctx context.Context, zoneType string) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	feedKey, _, ok := zoneFeedSpec(zoneType)
+	if !ok {
+		return false
+	}
+	features, err := s.loadGeoFeatures(ctx, feedKey)
+	return err == nil && len(features) > 0
+}
+
+// LookupZoneFromGrid resolves the exact CQ or ITU zone integer for a Maidenhead
+// grid locator using cached GeoJSON polygons from feed_caches (zero external HTTP).
+// Rejects invalid grids and QRZ's AA00/AA00aa placeholder.
+func (s *Service) LookupZoneFromGrid(ctx context.Context, grid, zoneType string) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	_, lat, lon, ok := parseUsableGrid(grid)
+	if !ok {
+		return 0, false
+	}
+	feedKey, propKey, ok := zoneFeedSpec(zoneType)
+	if !ok {
+		return 0, false
+	}
+	return s.lookupZoneAtCoords(ctx, lat, lon, feedKey, propKey)
+}
+
+// ResolveStationGeo resolves station geographic, zone, and DXCC metadata from
+// synced local reference datasets with strict priority:
+//  1. Activity references (POTA, SOTA, WWFF) -> Grid, Lat, Lon, State, DXCC.
+//  2. Valid Maidenhead grid (or coordinates from activity ref) -> CQ/ITU zones
+//     and Admin-1 state/country from cached GeoJSON polygons.
+//  3. Date-aware ClubLog cty.xml DXCC lookup -> DXCC, Country, CountryCode,
+//     Continent, Lat/Lon, and zones (only when not already resolved from grid
+//     and never stamping entity defaults for multi-zone entities).
+func (s *Service) ResolveStationGeo(ctx context.Context, q GeoQuery) ResolvedGeo {
+	var res ResolvedGeo
+	if s == nil {
+		return res
+	}
+
+	if g, lat, lon, ok := parseUsableGrid(q.Grid); ok {
+		res.Grid = g
+		res.Lat = lat
+		res.Lon = lon
+		res.HasPos = true
+	}
+
+	// 1. Activity references (POTA, SOTA, WWFF).
+	for _, item := range []struct {
+		kind string
+		ref  string
+	}{
+		{kind: "pota", ref: q.POTARef},
+		{kind: "sota", ref: q.SOTARef},
+		{kind: "wwff", ref: q.WWFFRef},
+	} {
+		if strings.TrimSpace(item.ref) == "" {
+			continue
+		}
+		if ar, ok := s.LookupActivityRef(ctx, item.kind, item.ref); ok {
+			if res.Grid == "" {
+				if g, lat, lon, gok := parseUsableGrid(ar.Grid); gok {
+					res.Grid = g
+					res.Lat = lat
+					res.Lon = lon
+					res.HasPos = true
+				}
+			}
+			if !res.HasPos && ar.HasPos {
+				res.Lat = ar.Lat
+				res.Lon = ar.Lon
+				res.HasPos = true
+			}
+			if res.State == "" && ar.State != "" {
+				res.State = ar.State
+			}
+			if res.DXCC == 0 && ar.DXCC > 0 {
+				res.DXCC = ar.DXCC
+			}
+			break
+		}
+	}
+
+	// 2. Cached GeoJSON polygons (CQ zones, ITU zones, Admin-1 boundaries).
+	if res.HasPos {
+		if z, ok := s.lookupZoneAtCoords(ctx, res.Lat, res.Lon, cqZonesFeedKey, "cq_zone_number"); ok {
+			res.CQZone = z
+		}
+		if z, ok := s.lookupZoneAtCoords(ctx, res.Lat, res.Lon, ituZonesFeedKey, "itu_zone_number"); ok {
+			res.ITUZone = z
+		}
+		if adminFeatures, err := s.loadGeoFeatures(ctx, admin1FeedKey); err == nil {
+			if props, hit := geo.FindGeoFeature(adminFeatures, res.Lat, res.Lon); hit {
+				state, cc := extractAdmin1Props(props)
+				if res.State == "" && state != "" {
+					res.State = state
+				}
+				if res.CountryCode == "" && cc != "" {
+					res.CountryCode = strings.ToLower(cc)
+				}
+			}
+		}
+	}
+
+	// 3. Date-aware synced ClubLog cty.xml lookup.
+	if strings.TrimSpace(q.Call) != "" {
+		if dx, ok := s.LookupDXCC(ctx, q.Call, q.Date); ok {
+			if res.DXCC == 0 && dx.ADIF > 0 {
+				res.DXCC = dx.ADIF
+			}
+			if res.Country == "" {
+				res.Country = dx.Name
+			}
+			if res.CountryCode == "" && dx.CountryCode != "" {
+				res.CountryCode = dx.CountryCode
+			}
+			if res.Continent == "" {
+				res.Continent = dx.Continent
+			}
+			res.MultiZone = dx.MultiZone
+			if !res.HasPos && (dx.Lat != 0 || dx.Lon != 0) {
+				res.Lat = dx.Lat
+				res.Lon = dx.Lon
+				res.HasPos = true
+			}
+			if res.CQZone == 0 && dx.CQZone > 0 {
+				res.CQZone = dx.CQZone
+			}
+			if res.ITUZone == 0 && dx.ITUZone > 0 {
+				res.ITUZone = dx.ITUZone
+			}
+		}
+	}
+
+	if res.DXCC > 0 && res.CountryCode == "" {
+		res.CountryCode = DXCCCountryCode(res.DXCC)
+	}
+	return res
+}
+
+func (s *Service) lookupZoneAtCoords(ctx context.Context, lat, lon float64, feedKey, propKey string) (int, bool) {
+	features, err := s.loadGeoFeatures(ctx, feedKey)
+	if err != nil {
+		return 0, false
+	}
+	props, hit := geo.FindGeoFeature(features, lat, lon)
+	if !hit {
+		return 0, false
+	}
+	zone := propInt(props, propKey)
+	if zone <= 0 {
+		return 0, false
+	}
+	return zone, true
+}
+
+func zoneFeedSpec(zoneType string) (feedKey, propKey string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(zoneType)) {
+	case "cq", "cq_zone", "cq_zones":
+		return cqZonesFeedKey, "cq_zone_number", true
+	case "itu", "itu_zone", "itu_zones":
+		return ituZonesFeedKey, "itu_zone_number", true
+	default:
+		return "", "", false
+	}
+}
+
+func parseUsableGrid(raw string) (grid string, lat, lon float64, ok bool) {
+	g := strings.ToUpper(strings.TrimSpace(raw))
+	if len(g) < 4 {
+		return "", 0, 0, false
+	}
+	// Reject QRZ's AA00 / AA00aa placeholder grid.
+	if strings.HasPrefix(g, "AA00") {
+		return "", 0, 0, false
+	}
+	if len(g) >= 6 {
+		if lat, lon, valid := geo.GridToLatLon(g[:6]); valid {
+			return g[:6], lat, lon, true
+		}
+	}
+	if lat, lon, valid := geo.GridToLatLon(g[:4]); valid {
+		return g[:4], lat, lon, true
+	}
+	return "", 0, 0, false
+}
+
 // SyncCQZones fetches the Wavelog CQ zone GeoJSON dataset and caches it in feed_caches.
 func (s *Service) SyncCQZones(ctx context.Context) (string, error) {
 	return s.syncGeoFeed(ctx, cqZonesFeedKey, cqZonesURL, "CQ zone")
@@ -73,7 +294,7 @@ func (s *Service) syncGeoFeed(ctx context.Context, feedKey, feedURL, label strin
 		return "", fmt.Errorf("refdata: fetch %s GeoJSON: %w", label, err)
 	}
 
-	features, err := radio.ParseGeoJSON(raw)
+	features, err := geo.ParseGeoJSON(raw)
 	if err != nil {
 		s.markFeedStale(ctx, feedKey, err)
 		return "", fmt.Errorf("refdata: parse %s GeoJSON: %w", label, err)
@@ -109,7 +330,7 @@ func (s *Service) syncGeoFeed(ctx context.Context, feedKey, feedURL, label strin
 // (state, county, country code) for a 4- or 6-character Maidenhead grid locator.
 func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupResult, error) {
 	grid := strings.ToUpper(strings.TrimSpace(rawGrid))
-	lat, lon, ok := radio.GridToLatLon(grid)
+	lat, lon, ok := geo.GridToLatLon(grid)
 	if !ok {
 		return GridLookupResult{}, ErrInvalidGrid
 	}
@@ -126,7 +347,7 @@ func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupRes
 	}
 
 	if cqFeatures, err := s.loadGeoFeatures(ctx, cqZonesFeedKey); err == nil {
-		if props, hit := radio.FindGeoFeature(cqFeatures, lat, lon); hit {
+		if props, hit := geo.FindGeoFeature(cqFeatures, lat, lon); hit {
 			res.CQZone = propInt(props, "cq_zone_number")
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) && s.logger != nil {
@@ -134,7 +355,7 @@ func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupRes
 	}
 
 	if ituFeatures, err := s.loadGeoFeatures(ctx, ituZonesFeedKey); err == nil {
-		if props, hit := radio.FindGeoFeature(ituFeatures, lat, lon); hit {
+		if props, hit := geo.FindGeoFeature(ituFeatures, lat, lon); hit {
 			res.ITUZone = propInt(props, "itu_zone_number")
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) && s.logger != nil {
@@ -156,7 +377,7 @@ func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupRes
 
 	if res.State == "" {
 		if adminFeatures, err := s.loadGeoFeatures(ctx, admin1FeedKey); err == nil {
-			if props, hit := radio.FindGeoFeature(adminFeatures, lat, lon); hit {
+			if props, hit := geo.FindGeoFeature(adminFeatures, lat, lon); hit {
 				state, country := extractAdmin1Props(props)
 				if state != "" {
 					res.State = state
@@ -178,7 +399,7 @@ func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupRes
 	}
 
 	if res.CountryCode != "" {
-		res.DXCC = radio.DXCCFromCountryCode(res.CountryCode, res.State, lat, lon)
+		res.DXCC = DXCCFromCountryCode(res.CountryCode, res.State, lat, lon)
 	}
 
 	if ctx.Err() == nil {
@@ -188,7 +409,7 @@ func (s *Service) LookupGrid(ctx context.Context, rawGrid string) (GridLookupRes
 	return res, nil
 }
 
-func (s *Service) loadGeoFeatures(ctx context.Context, feedKey string) ([]radio.GeoFeature, error) {
+func (s *Service) loadGeoFeatures(ctx context.Context, feedKey string) ([]geo.GeoFeature, error) {
 	if s.db == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -216,7 +437,7 @@ func (s *Service) loadGeoFeatures(ctx context.Context, feedKey string) ([]radio.
 		return nil, err
 	}
 
-	features, err := radio.ParseGeoJSON([]byte(cache.Payload))
+	features, err := geo.ParseGeoJSON([]byte(cache.Payload))
 	if err != nil {
 		return nil, fmt.Errorf("parse cached %s GeoJSON: %w", feedKey, err)
 	}

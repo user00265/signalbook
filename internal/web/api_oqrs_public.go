@@ -14,9 +14,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/mailer"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -856,7 +856,7 @@ func normalizeOQRSBand(raw string) string {
 	if strings.EqualFold(trimmed, "SAT") {
 		return "SAT"
 	}
-	return radio.NormalizeBand(trimmed)
+	return adif.NormalizeBand(trimmed)
 }
 
 func oqrsDisplayBand(band, propMode string) string {
@@ -887,7 +887,7 @@ func isOQRSRouteAllowed(lb model.Logbook, route string) bool {
 }
 
 func oqrsBandOrderMap() map[string]int {
-	bands := radio.Bands()
+	bands := adif.Bands()
 	order := make(map[string]int, len(bands)+1)
 	for i, b := range bands {
 		order[b.Name] = i

@@ -20,9 +20,9 @@ import (
 
 	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/blobstore"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/httpx"
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -196,7 +196,7 @@ func (s *Service) insertQRZQSO(
 	}
 
 	updates := map[string]any{
-		"qrz_upload_status": radio.QSLSentYes,
+		"qrz_upload_status": adif.QSLSentYes,
 		"qrz_upload_date":   &now,
 		"updated_at":        now,
 	}
@@ -234,7 +234,7 @@ func (s *Service) uploadQRZ(ctx context.Context, logbookID string) (SyncReport, 
 		if err := s.db.WithContext(ctx).
 			Where(
 				"logbook_id = ? AND station_location_id = ? AND qrz_upload_status IN ?",
-				logbookID, cred.StationLocationID, []string{"", radio.QSLSentNo, radio.QSLSentQueued},
+				logbookID, cred.StationLocationID, []string{"", adif.QSLSentNo, adif.QSLSentQueued},
 			).
 			Order("qso_start ASC, id ASC").
 			Find(&qsos).Error; err != nil {
@@ -578,7 +578,7 @@ func buildClubLogQSOInput(q model.QSO) clubLogQSOInput {
 		in.DatetimeOff = q.QSOEnd.UTC().Format(time.RFC3339)
 	}
 	if q.FreqHz > 0 {
-		if mhz, err := strconv.ParseFloat(radio.FormatHzToMHz(q.FreqHz), 64); err == nil {
+		if mhz, err := strconv.ParseFloat(adif.FormatHzToMHz(q.FreqHz), 64); err == nil {
 			in.Freq = &mhz
 		}
 	}
@@ -731,7 +731,7 @@ func (s *Service) uploadClubLogSingleQSO(
 	}
 
 	updates := map[string]any{
-		"clublog_upload_status": radio.QSLSentYes,
+		"clublog_upload_status": adif.QSLSentYes,
 		"clublog_upload_date":   &now,
 		"updated_at":            now,
 	}
@@ -749,7 +749,7 @@ func (s *Service) uploadClubLogSingleQSO(
 
 func (s *Service) markClubLogQSOUploaded(ctx context.Context, logbookID, qsoID, clubLogQSOID string, now time.Time) error {
 	updates := map[string]any{
-		"clublog_upload_status": radio.QSLSentYes,
+		"clublog_upload_status": adif.QSLSentYes,
 		"clublog_upload_date":   &now,
 		"updated_at":            now,
 	}
@@ -1066,16 +1066,16 @@ func (s *Service) uploadClubLogFile(
 }
 
 func matchClubLogUploadRecord(group []model.QSO, matched []bool, pos int, rec clubLogUploadRecord) int {
-	recCall := radio.ParseCallsign(rec.DXCall).Normalized
+	recCall := callsign.ParseCallsign(rec.DXCall).Normalized
 	if recCall == "" {
-		recCall = radio.ParseCallsign(rec.Call).Normalized
+		recCall = callsign.ParseCallsign(rec.Call).Normalized
 	}
 
 	if rec.Index != nil && *rec.Index >= 0 && *rec.Index < len(group) && !matched[*rec.Index] {
 		return *rec.Index
 	}
 	if pos >= 0 && pos < len(group) && !matched[pos] {
-		if recCall == "" || radio.ParseCallsign(group[pos].Call).Normalized == recCall {
+		if recCall == "" || callsign.ParseCallsign(group[pos].Call).Normalized == recCall {
 			return pos
 		}
 	}
@@ -1089,10 +1089,10 @@ func matchClubLogUploadRecord(group []model.QSO, matched []bool, pos int, rec cl
 		if matched[idx] {
 			continue
 		}
-		if radio.ParseCallsign(q.Call).Normalized != recCall {
+		if callsign.ParseCallsign(q.Call).Normalized != recCall {
 			continue
 		}
-		if recBand != "" && radio.NormalizeBand(q.Band) != recBand {
+		if recBand != "" && adif.NormalizeBand(q.Band) != recBand {
 			continue
 		}
 		if hasTime {
@@ -1124,7 +1124,7 @@ func (s *Service) uploadClubLog(ctx context.Context, logbookID string) (SyncRepo
 
 	var qsos []model.QSO
 	if err := s.db.WithContext(ctx).
-		Where("logbook_id = ? AND clublog_upload_status IN ?", logbookID, []string{"", radio.QSLSentNo, radio.QSLSentQueued}).
+		Where("logbook_id = ? AND clublog_upload_status IN ?", logbookID, []string{"", adif.QSLSentNo, adif.QSLSentQueued}).
 		Order("qso_start ASC, id ASC").
 		Find(&qsos).Error; err != nil {
 		return report, fmt.Errorf("syncer: query pending ClubLog QSOs: %w", err)
@@ -1526,9 +1526,9 @@ func (s *Service) downloadClubLogLoTWState(
 			if qsoID != "" {
 				res := s.db.WithContext(ctx).
 					Model(&model.QSO{}).
-					Where("logbook_id = ? AND clublog_qso_id = ? AND lotw_qsl_rcvd <> ?", logbookID, qsoID, radio.QSLRcvdYes).
+					Where("logbook_id = ? AND clublog_qso_id = ? AND lotw_qsl_rcvd <> ?", logbookID, qsoID, adif.QSLRcvdYes).
 					Updates(map[string]any{
-						"lotw_qsl_rcvd":      radio.QSLRcvdYes,
+						"lotw_qsl_rcvd":      adif.QSLRcvdYes,
 						"lotw_qsl_rcvd_date": &now,
 						"updated_at":         now,
 					})
@@ -1607,15 +1607,15 @@ func normalizeClubLogBand(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if b := radio.NormalizeBand(s); b != "" {
+	if b := adif.NormalizeBand(s); b != "" {
 		return b
 	}
 	switch s {
 	case "70", "23", "13":
-		return radio.NormalizeBand(s + "cm")
+		return adif.NormalizeBand(s + "cm")
 	default:
 		if _, err := strconv.Atoi(s); err == nil {
-			return radio.NormalizeBand(s + "m")
+			return adif.NormalizeBand(s + "m")
 		}
 	}
 	return ""
@@ -1729,7 +1729,7 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 
 	var qsos []model.QSO
 	if err := s.db.WithContext(ctx).
-		Where("logbook_id = ? AND eqsl_qsl_sent IN ?", logbookID, []string{"", radio.QSLSentNo, radio.QSLSentQueued}).
+		Where("logbook_id = ? AND eqsl_qsl_sent IN ?", logbookID, []string{"", adif.QSLSentNo, adif.QSLSentQueued}).
 		Order("qso_start ASC, id ASC").
 		Find(&qsos).Error; err != nil {
 		return report, fmt.Errorf("syncer: query pending eQSL QSOs: %w", err)
@@ -1856,7 +1856,7 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 			Model(&model.QSO{}).
 			Where("id IN ? AND logbook_id = ?", ids, logbookID).
 			Updates(map[string]any{
-				"eqsl_qsl_sent":      radio.QSLSentYes,
+				"eqsl_qsl_sent":      adif.QSLSentYes,
 				"eqsl_qsl_sent_date": &now,
 				"updated_at":         now,
 			}).Error; err != nil {
@@ -2027,7 +2027,7 @@ func (s *Service) downloadEQSL(ctx context.Context, logbookID string) (SyncRepor
 				break
 			}
 
-			if qslStatus := strings.TrimSpace(rec.Fields["EQSL_QSL_RCVD"]); qslStatus != "" && !radio.IsQSLConfirmed(qslStatus) {
+			if qslStatus := strings.TrimSpace(rec.Fields["EQSL_QSL_RCVD"]); qslStatus != "" && !adif.IsQSLConfirmed(qslStatus) {
 				report.Skipped++
 				continue
 			}

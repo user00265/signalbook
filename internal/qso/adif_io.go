@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/user00265/signalbook/internal/adif"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -103,8 +102,8 @@ func applyMarkUploaded(q *model.QSO, services []string) {
 	}
 	markIfUnset := func(field *string) {
 		v := strings.TrimSpace(*field)
-		if v == "" || strings.EqualFold(v, radio.QSLSentNo) {
-			*field = radio.QSLSentYes
+		if v == "" || strings.EqualFold(v, adif.QSLSentNo) {
+			*field = adif.QSLSentYes
 		}
 	}
 	for _, raw := range services {
@@ -300,7 +299,7 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.Band = val
 		case "FREQ":
 			if val != "" {
-				hz, err := radio.ParseMHzToHz(val)
+				hz, err := adif.ParseMHzToHz(val)
 				if err != nil {
 					return model.QSO{}, fmt.Errorf("invalid FREQ %q: %w", val, err)
 				}
@@ -310,7 +309,7 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.RXBand = val
 		case "FREQ_RX":
 			if val != "" {
-				hz, err := radio.ParseMHzToHz(val)
+				hz, err := adif.ParseMHzToHz(val)
 				if err != nil {
 					return model.QSO{}, fmt.Errorf("invalid FREQ_RX %q: %w", val, err)
 				}
@@ -482,9 +481,9 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			extra[key] = val
 			switch strings.ToUpper(val) {
 			case "C":
-				q.QRZQSLRcvd = radio.QSLRcvdYes
+				q.QRZQSLRcvd = adif.QSLRcvdYes
 			case "N":
-				q.QRZQSLRcvd = radio.QSLRcvdNo
+				q.QRZQSLRcvd = adif.QSLRcvdNo
 			}
 		case "APP_QRZLOG_QSLDATE":
 			extra[key] = val
@@ -540,19 +539,19 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 
 	// Clear received dates for unconfirmed services; some exporters emit
 	// stale/inherited dates alongside N or R status codes.
-	if !radio.IsQSLConfirmed(q.QSLRcvd) {
+	if !adif.IsQSLConfirmed(q.QSLRcvd) {
 		q.QSLRcvdDate = nil
 	}
-	if !radio.IsQSLConfirmed(q.LoTWQSLRcvd) {
+	if !adif.IsQSLConfirmed(q.LoTWQSLRcvd) {
 		q.LoTWQSLRcvdDate = nil
 	}
-	if !radio.IsQSLConfirmed(q.EQSLQSLRcvd) {
+	if !adif.IsQSLConfirmed(q.EQSLQSLRcvd) {
 		q.EQSLQSLRcvdDate = nil
 	}
-	if !radio.IsQSLConfirmed(q.QRZQSLRcvd) {
+	if !adif.IsQSLConfirmed(q.QRZQSLRcvd) {
 		q.QRZQSLRcvdDate = nil
 	}
-	if !radio.IsQSLConfirmed(q.DCLQSLRcvd) {
+	if !adif.IsQSLConfirmed(q.DCLQSLRcvd) {
 		q.DCLQSLRcvdDate = nil
 	}
 
@@ -604,11 +603,11 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 
 	setStr("BAND", q.Band)
 	if q.FreqHz > 0 {
-		fields["FREQ"] = radio.FormatHzToMHz(q.FreqHz)
+		fields["FREQ"] = adif.FormatHzToMHz(q.FreqHz)
 	}
 	setStr("BAND_RX", q.RXBand)
 	if q.RXFreqHz > 0 {
-		fields["FREQ_RX"] = radio.FormatHzToMHz(q.RXFreqHz)
+		fields["FREQ_RX"] = adif.FormatHzToMHz(q.RXFreqHz)
 	}
 
 	setStr("MODE", q.Mode)
@@ -674,7 +673,7 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 
 	setStr("QRZCOM_QSO_UPLOAD_STATUS", q.QRZUploadStatus)
 	setDate("QRZCOM_QSO_UPLOAD_DATE", q.QRZUploadDate)
-	if radio.IsQSLConfirmed(q.QRZQSLRcvd) {
+	if adif.IsQSLConfirmed(q.QRZQSLRcvd) {
 		fields["APP_QRZLOG_STATUS"] = "C"
 		setDate("APP_QRZLOG_QSLDATE", q.QRZQSLRcvdDate)
 	}

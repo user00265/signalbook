@@ -7,12 +7,239 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/buildkeys"
+	"github.com/user00265/signalbook/internal/callsign"
 	"github.com/user00265/signalbook/internal/store/model"
 )
+
+// DXCCResult holds DXCC entity metadata resolved from synced ClubLog cty.xml tables.
+type DXCCResult struct {
+	ADIF        int
+	Name        string
+	CountryCode string
+	Continent   string
+	CQZone      int
+	ITUZone     int
+	Lat         float64
+	Lon         float64
+	MultiZone   bool
+}
+
+// multiZoneDXCCEntities lists DXCC entities spanning multiple CQ or ITU zones.
+// Entity-level default zones must not be stamped onto stations in these entities.
+var multiZoneDXCCEntities = map[int]bool{
+	1:   true, // Canada
+	13:  true, // Antarctica
+	15:  true, // Asiatic Russia
+	54:  true, // European Russia
+	100: true, // Argentina
+	108: true, // Brazil
+	112: true, // Chile
+	130: true, // Kazakhstan
+	150: true, // Australia
+	237: true, // Greenland
+	291: true, // United States
+	318: true, // China
+	327: true, // Indonesia
+}
+
+// LookupDXCC resolves a callsign to its DXCC entity using the synced ClubLog cty.xml
+// tables (dxcc_exceptions with date ranges, then longest-prefix match in dxcc_prefixes
+// joined with dxcc_entities). Returns false when DXCC reference data is not synced or
+// no match exists; never falls back to static hardcoded tables.
+func (s *Service) LookupDXCC(ctx context.Context, rawCall string, qsoDate time.Time) (DXCCResult, bool) {
+	parsed := callsign.ParseCallsign(rawCall)
+	if parsed.Base == "" {
+		return DXCCResult{}, false
+	}
+	if parsed.Portable == "MM" {
+		return DXCCResult{ADIF: 0, Name: "Maritime Mobile"}, true
+	}
+	if parsed.Portable == "AM" {
+		return DXCCResult{ADIF: 0, Name: "Aeronautical Mobile"}, true
+	}
+	if s == nil || s.db == nil {
+		return DXCCResult{}, false
+	}
+
+	lookupTime := qsoDate.UTC()
+	if qsoDate.IsZero() {
+		lookupTime = time.Now().UTC()
+	}
+
+	// 1. Check dxcc_exceptions (exact callsign override with date range).
+	excCandidates := []string{parsed.Normalized}
+	if parsed.Base != parsed.Normalized && !parsed.HasLocationModifier() {
+		excCandidates = append(excCandidates, parsed.Base)
+	}
+	var exceptions []model.DXCCException
+	if err := s.db.WithContext(ctx).
+		Where("call IN ? AND (start_date IS NULL OR start_date <= ?) AND (end_date IS NULL OR end_date >= ?)", excCandidates, lookupTime, lookupTime).
+		Find(&exceptions).Error; err == nil && len(exceptions) > 0 {
+		best := pickBestException(exceptions, parsed.Normalized)
+		if res, ok := s.assembleDXCCResult(ctx, best.ADIF, best.Entity, best.Continent, best.CQZone, best.Lat, best.Lon, true); ok {
+			return res, true
+		}
+	}
+
+	// 2. Longest-prefix match in dxcc_prefixes.
+	targets := dxccPrefixTargets(parsed)
+	candidateSet := make(map[string]struct{}, 16)
+	candidates := make([]string, 0, 16)
+	for _, target := range targets {
+		for n := len(target); n >= 1; n-- {
+			p := target[:n]
+			if _, seen := candidateSet[p]; !seen {
+				candidateSet[p] = struct{}{}
+				candidates = append(candidates, p)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return DXCCResult{}, false
+	}
+
+	var prefixes []model.DXCCPrefix
+	if err := s.db.WithContext(ctx).
+		Where("call IN ? AND (start_date IS NULL OR start_date <= ?) AND (end_date IS NULL OR end_date >= ?)", candidates, lookupTime, lookupTime).
+		Find(&prefixes).Error; err != nil || len(prefixes) == 0 {
+		return DXCCResult{}, false
+	}
+
+	bestPrefix := pickBestPrefix(prefixes, targets)
+	return s.assembleDXCCResult(ctx, bestPrefix.ADIF, bestPrefix.Entity, bestPrefix.Continent, bestPrefix.CQZone, bestPrefix.Lat, bestPrefix.Lon, false)
+}
+
+func dxccPrefixTargets(parsed callsign.ParsedCallsign) []string {
+	if parsed.PrefixOverride != "" {
+		return []string{parsed.PrefixOverride}
+	}
+	if len(parsed.Modifier) == 1 && parsed.Modifier[0] >= '0' && parsed.Modifier[0] <= '9' {
+		if replaced := replaceCallAreaDigit(parsed.Base, parsed.Modifier[0]); replaced != "" && replaced != parsed.Base {
+			return []string{replaced, parsed.Base}
+		}
+	}
+	return []string{parsed.Base}
+}
+
+func replaceCallAreaDigit(base string, digit byte) string {
+	for i := 0; i < len(base); i++ {
+		if base[i] >= '0' && base[i] <= '9' {
+			// Skip leading digit of prefixes like 2E0ABC or 3DA0AB.
+			if i == 0 {
+				continue
+			}
+			return base[:i] + string(digit) + base[i+1:]
+		}
+	}
+	return ""
+}
+
+func pickBestException(rows []model.DXCCException, exactCall string) model.DXCCException {
+	best := rows[0]
+	for _, r := range rows[1:] {
+		bestExact := best.Call == exactCall
+		curExact := r.Call == exactCall
+		if curExact && !bestExact {
+			best = r
+			continue
+		}
+		if curExact == bestExact && r.StartDate != nil && (best.StartDate == nil || r.StartDate.After(*best.StartDate)) {
+			best = r
+		}
+	}
+	return best
+}
+
+func pickBestPrefix(rows []model.DXCCPrefix, targets []string) model.DXCCPrefix {
+	byCall := make(map[string]model.DXCCPrefix, len(rows))
+	for _, r := range rows {
+		prev, exists := byCall[r.Call]
+		if !exists {
+			byCall[r.Call] = r
+			continue
+		}
+		if r.StartDate != nil && (prev.StartDate == nil || r.StartDate.After(*prev.StartDate)) {
+			byCall[r.Call] = r
+		}
+	}
+	for _, target := range targets {
+		for n := len(target); n >= 1; n-- {
+			if match, ok := byCall[target[:n]]; ok {
+				return match
+			}
+		}
+	}
+	return rows[0]
+}
+
+func (s *Service) assembleDXCCResult(
+	ctx context.Context,
+	adif int,
+	matchName string,
+	matchContinent string,
+	matchCQZone int,
+	matchLat float64,
+	matchLon float64,
+	fromException bool,
+) (DXCCResult, bool) {
+	if adif <= 0 {
+		return DXCCResult{}, false
+	}
+
+	var ent model.DXCCEntity
+	if err := s.db.WithContext(ctx).Where("adif = ?", adif).First(&ent).Error; err != nil {
+		return DXCCResult{}, false
+	}
+
+	name := strings.TrimSpace(ent.Name)
+	if name == "" {
+		name = strings.TrimSpace(matchName)
+	}
+	continent := strings.TrimSpace(matchContinent)
+	if continent == "" {
+		continent = strings.TrimSpace(ent.Continent)
+	}
+	lat, lon := matchLat, matchLon
+	if lat == 0 && lon == 0 {
+		lat, lon = ent.Lat, ent.Lon
+	}
+
+	multiZone := multiZoneDXCCEntities[ent.ADIF]
+	var cqZone, ituZone int
+	if !multiZone {
+		cqZone = matchCQZone
+		if cqZone <= 0 {
+			cqZone = ent.CQZone
+		}
+		ituZone = ent.ITUZone
+	} else {
+		// For multi-zone entities, only keep an explicit exception zone or a
+		// prefix zone that differs from the entity-level default. Never stamp
+		// entity-level defaults (such as US East Coast CQ 5 / ITU 8).
+		if fromException && matchCQZone > 0 {
+			cqZone = matchCQZone
+		} else if !fromException && matchCQZone > 0 && matchCQZone != ent.CQZone {
+			cqZone = matchCQZone
+		}
+	}
+
+	return DXCCResult{
+		ADIF:        ent.ADIF,
+		Name:        name,
+		CountryCode: DXCCCountryCode(ent.ADIF),
+		Continent:   continent,
+		CQZone:      cqZone,
+		ITUZone:     ituZone,
+		Lat:         lat,
+		Lon:         lon,
+		MultiZone:   multiZone,
+	}, true
+}
 
 const (
 	clubLogCTYBaseURL  = "https://cdn.clublog.org/cty.php?api="

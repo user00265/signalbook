@@ -12,8 +12,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/buildkeys"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -136,7 +136,7 @@ func (s *Service) pushRealtimeQRZ(
 	now time.Time,
 ) (bool, bool, error) {
 	apiKey := strings.TrimSpace(cred.Secret)
-	if apiKey == "" || q.QRZUploadStatus == radio.QSLSentYes {
+	if apiKey == "" || q.QRZUploadStatus == adif.QSLSentYes {
 		return false, false, nil
 	}
 	uploaded, authFail, _, err := s.insertQRZQSO(ctx, logbookID, apiKey, q, now)
@@ -149,7 +149,7 @@ func (s *Service) pushRealtimeClubLog(
 	q model.QSO,
 	now time.Time,
 ) (bool, bool, error) {
-	if q.ClubLogUploadStatus == radio.QSLSentYes {
+	if q.ClubLogUploadStatus == adif.QSLSentYes {
 		return false, false, nil
 	}
 	_, acct, err := s.loadProviderAccount(ctx, logbookID, ProviderClubLog)
@@ -176,7 +176,7 @@ func (s *Service) pushRealtimeHRDLog(
 	now time.Time,
 ) (bool, bool, error) {
 	uploadCode := strings.TrimSpace(cred.Secret)
-	if uploadCode == "" || q.HRDLogUploadStatus == radio.QSLSentYes {
+	if uploadCode == "" || q.HRDLogUploadStatus == adif.QSLSentYes {
 		return false, false, nil
 	}
 	callsign := strings.ToUpper(strings.TrimSpace(cred.Username))
@@ -211,7 +211,7 @@ func (s *Service) pushRealtimeHRDLog(
 		Model(&model.QSO{}).
 		Where("id = ? AND logbook_id = ?", q.ID, logbookID).
 		Updates(map[string]any{
-			"hrdlog_upload_status": radio.QSLSentYes,
+			"hrdlog_upload_status": adif.QSLSentYes,
 			"hrdlog_upload_date":   &now,
 			"updated_at":           now,
 		}).Error; err != nil {

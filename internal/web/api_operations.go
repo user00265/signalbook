@@ -14,11 +14,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/auth"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/formats"
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -639,7 +639,7 @@ func (s *server) handleDemoExportCabrillo(
 }
 
 func demoCabrilloMode(mode, submode string) string {
-	switch radio.MainMode(mode, submode) {
+	switch adif.MainMode(mode, submode) {
 	case "CW":
 		return "CW"
 	case "SSB", "AM", "DIGITALVOICE":

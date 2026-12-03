@@ -21,7 +21,6 @@ import (
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/worker"
 )
@@ -1339,7 +1338,7 @@ func (s *server) handleDemoLogbookExportADIF(w http.ResponseWriter, r *http.Requ
 			"EQSL_QSL_RCVD":    item.QSL.EQSL.Rcvd,
 		}
 		if item.FreqHz > 0 {
-			fields["FREQ"] = radio.FormatHzToMHz(item.FreqHz)
+			fields["FREQ"] = adif.FormatHzToMHz(item.FreqHz)
 		}
 		if item.DXCC > 0 {
 			fields["DXCC"] = strconv.Itoa(item.DXCC)

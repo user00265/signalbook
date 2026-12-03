@@ -12,7 +12,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -61,7 +62,7 @@ func ExportKML(
 
 	exported := 0
 	_, err := forEachQSO(ctx, db, logbookIDs, start, end, nil, func(q model.QSO) error {
-		dstLat, dstLon, ok := radio.GridToLatLon(q.Grid)
+		dstLat, dstLon, ok := geo.GridToLatLon(q.Grid)
 		if !ok {
 			return nil
 		}
@@ -70,7 +71,7 @@ func ExportKML(
 			return err
 		}
 
-		if srcLat, srcLon, ok := radio.GridToLatLon(q.MyGridsquare); ok {
+		if srcLat, srcLon, ok := geo.GridToLatLon(q.MyGridsquare); ok {
 			if err := writeKMLPathPlacemark(bw, q, srcLat, srcLon, dstLat, dstLon); err != nil {
 				return err
 			}
@@ -154,7 +155,7 @@ func formatKMLDescription(q model.QSO) string {
 	parts = append(parts, q.QSOStart.UTC().Format("2006-01-02 15:04 UTC"))
 	bandMode := strings.TrimSpace(q.Band + " " + q.Mode)
 	if q.FreqHz > 0 {
-		bandMode += " (" + radio.FormatHzToMHz(q.FreqHz) + " MHz)"
+		bandMode += " (" + adif.FormatHzToMHz(q.FreqHz) + " MHz)"
 	}
 	parts = append(parts, bandMode)
 	if q.RSTSent != "" || q.RSTRcvd != "" {

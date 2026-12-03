@@ -14,8 +14,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -407,7 +407,7 @@ func (s *Service) ListModes(ctx context.Context) ([]model.AppMode, error) {
 	}
 
 	now := time.Now().UTC()
-	adifModes := radio.Modes()
+	adifModes := adif.Modes()
 	out := make([]model.AppMode, 0, len(adifModes))
 	for _, m := range adifModes {
 		enabled := true

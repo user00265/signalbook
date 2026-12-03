@@ -15,15 +15,45 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/analysis"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/formats"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/qso"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
-const maxSimpleFLEBytes = 16 << 20 // 16 MiB
+const (
+	maxSimpleFLEBytes       = 16 << 20 // 16 MiB
+	maxZoneCheckerBodyBytes = 4 << 20  // 4 MiB
+	minZoneCheckerGridLen   = 6
+	maxCQZone               = 40
+	maxITUZone              = 90
+)
+
+type zoneCheckerMismatch struct {
+	ID           string    `json:"id"`
+	LogbookID    string    `json:"logbook_id"`
+	LogbookName  string    `json:"logbook_name"`
+	StationName  string    `json:"station_name"`
+	QSOStart     time.Time `json:"qso_start"`
+	Call         string    `json:"call"`
+	Band         string    `json:"band"`
+	Mode         string    `json:"mode"`
+	Grid         string    `json:"grid"`
+	CurrentZone  int       `json:"current_zone"`
+	ExpectedZone int       `json:"expected_zone"`
+}
+
+type zoneCheckerApplyRequest struct {
+	ZoneType string `json:"zone_type"`
+	Updates  []struct {
+		ID        string `json:"id"`
+		LogbookID string `json:"logbook_id"`
+		Zone      int    `json:"zone"`
+	} `json:"updates"`
+}
 
 type simpleFLEImportRequest struct {
 	Text              string `json:"text"`
@@ -278,6 +308,314 @@ func (s *server) handleSatellites(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleZoneChecker(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	zoneType := strings.ToLower(strings.TrimSpace(q.Get("zone_type")))
+	if zoneType == "" {
+		zoneType = "cq"
+	}
+	if zoneType != "cq" && zoneType != "itu" {
+		writeError(w, http.StatusBadRequest, "zone_type must be cq or itu")
+		return
+	}
+
+	if s.deps.DB == nil || s.deps.RefData == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ready":      true,
+			"zone_type":  zoneType,
+			"checked":    0,
+			"mismatches": make([]zoneCheckerMismatch, 0),
+		})
+		return
+	}
+
+	ctx := r.Context()
+	logbookID := strings.TrimSpace(q.Get("logbook_id"))
+	stationLocationID := strings.TrimSpace(q.Get("station_location_id"))
+
+	var logbookIDs []string
+	if logbookID != "" {
+		if _, _, ok := s.requireLogbookRole(w, r, logbookID, authz.ActionViewLogbook); !ok {
+			return
+		}
+		logbookIDs = []string{logbookID}
+	} else {
+		userID, ok := userIDFromContext(ctx)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		var members []model.LogbookMember
+		if err := s.deps.DB.WithContext(ctx).
+			Select("logbook_id, role").
+			Where("user_id = ?", userID).
+			Find(&members).Error; err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to load accessible logbooks for zone checker", "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load accessible logbooks")
+			return
+		}
+		for _, m := range members {
+			if authz.Can(m.Role, authz.ActionViewLogbook) {
+				logbookIDs = append(logbookIDs, m.LogbookID)
+			}
+		}
+	}
+
+	if !s.deps.RefData.HasZoneGeoJSON(ctx, zoneType) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ready":      false,
+			"zone_type":  zoneType,
+			"checked":    0,
+			"mismatches": make([]zoneCheckerMismatch, 0),
+			"message":    "CQ/ITU zone GeoJSON data is not synced yet. Wait for the scheduled sync or run it from Admin → System tasks.",
+		})
+		return
+	}
+
+	if len(logbookIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ready":      true,
+			"zone_type":  zoneType,
+			"checked":    0,
+			"mismatches": make([]zoneCheckerMismatch, 0),
+		})
+		return
+	}
+
+	type qsoRow struct {
+		ID                string    `gorm:"column:id"`
+		LogbookID         string    `gorm:"column:logbook_id"`
+		StationLocationID string    `gorm:"column:station_location_id"`
+		QSOStart          time.Time `gorm:"column:qso_start"`
+		Call              string    `gorm:"column:call"`
+		Band              string    `gorm:"column:band"`
+		Mode              string    `gorm:"column:mode"`
+		Grid              string    `gorm:"column:grid"`
+		CQZone            int       `gorm:"column:cq_zone"`
+		ITUZone           int       `gorm:"column:itu_zone"`
+	}
+
+	tx := s.deps.DB.WithContext(ctx).
+		Model(&model.QSO{}).
+		Select("id, logbook_id, station_location_id, qso_start, call, band, mode, grid, cq_zone, itu_zone").
+		Where("logbook_id IN ? AND grid <> ''", logbookIDs)
+	if stationLocationID != "" {
+		tx = tx.Where("station_location_id = ?", stationLocationID)
+	}
+
+	var rows []qsoRow
+	if err := tx.Order("qso_start DESC").Scan(&rows).Error; err != nil {
+		s.deps.Logger.ErrorContext(ctx, "failed to query QSOs for zone checker", "zone_type", zoneType, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to scan QSOs")
+		return
+	}
+
+	gridCache := make(map[string]int)
+	mismatches := make([]zoneCheckerMismatch, 0)
+	stationIDSet := make(map[string]struct{})
+	mismatchLBSet := make(map[string]struct{})
+	checkedCount := 0
+
+	for _, row := range rows {
+		grid := strings.TrimSpace(row.Grid)
+		if len(grid) < minZoneCheckerGridLen {
+			continue
+		}
+		upperGrid := strings.ToUpper(grid)
+		if strings.HasPrefix(upperGrid, "AA00AA") {
+			continue
+		}
+
+		checkedCount++
+		expectedZone, cached := gridCache[upperGrid]
+		if !cached {
+			if z, ok := s.deps.RefData.LookupZoneFromGrid(ctx, upperGrid, zoneType); ok {
+				expectedZone = z
+			}
+			gridCache[upperGrid] = expectedZone
+		}
+		if expectedZone <= 0 {
+			continue
+		}
+
+		currentZone := row.CQZone
+		if zoneType == "itu" {
+			currentZone = row.ITUZone
+		}
+		if currentZone == expectedZone {
+			continue
+		}
+
+		mismatchLBSet[row.LogbookID] = struct{}{}
+		if row.StationLocationID != "" {
+			stationIDSet[row.StationLocationID] = struct{}{}
+		}
+		mismatches = append(mismatches, zoneCheckerMismatch{
+			ID:           row.ID,
+			LogbookID:    row.LogbookID,
+			QSOStart:     row.QSOStart.UTC(),
+			Call:         row.Call,
+			Band:         row.Band,
+			Mode:         row.Mode,
+			Grid:         grid,
+			CurrentZone:  currentZone,
+			ExpectedZone: expectedZone,
+		})
+	}
+
+	if len(mismatches) > 0 {
+		lbIDs := make([]string, 0, len(mismatchLBSet))
+		for id := range mismatchLBSet {
+			lbIDs = append(lbIDs, id)
+		}
+		var lbRows []struct {
+			ID   string `gorm:"column:id"`
+			Name string `gorm:"column:name"`
+		}
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.Logbook{}).
+			Select("id, name").
+			Where("id IN ?", lbIDs).
+			Scan(&lbRows).Error; err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to load logbook names for zone checker", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load logbook metadata")
+			return
+		}
+		lbNames := make(map[string]string, len(lbRows))
+		for _, lb := range lbRows {
+			lbNames[lb.ID] = lb.Name
+		}
+
+		stationNames := make(map[string]string, len(stationIDSet))
+		if len(stationIDSet) > 0 {
+			stIDs := make([]string, 0, len(stationIDSet))
+			for id := range stationIDSet {
+				stIDs = append(stIDs, id)
+			}
+			var stRows []struct {
+				ID   string `gorm:"column:id"`
+				Name string `gorm:"column:name"`
+			}
+			if err := s.deps.DB.WithContext(ctx).
+				Model(&model.StationLocation{}).
+				Select("id, name").
+				Where("id IN ?", stIDs).
+				Scan(&stRows).Error; err != nil {
+				s.deps.Logger.ErrorContext(ctx, "failed to load station names for zone checker", "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to load station location metadata")
+				return
+			}
+			for _, st := range stRows {
+				stationNames[st.ID] = st.Name
+			}
+		}
+
+		// Map station_location_id per QSO ID from scanned rows to populate station_name.
+		stationByQSO := make(map[string]string, len(rows))
+		for _, row := range rows {
+			stationByQSO[row.ID] = row.StationLocationID
+		}
+		for i := range mismatches {
+			mismatches[i].LogbookName = lbNames[mismatches[i].LogbookID]
+			mismatches[i].StationName = stationNames[stationByQSO[mismatches[i].ID]]
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ready":      true,
+		"zone_type":  zoneType,
+		"checked":    checkedCount,
+		"mismatches": mismatches,
+	})
+}
+
+func (s *server) handleZoneCheckerApply(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxZoneCheckerBodyBytes)
+	var req zoneCheckerApplyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	zoneType := strings.ToLower(strings.TrimSpace(req.ZoneType))
+	if zoneType != "cq" && zoneType != "itu" {
+		writeError(w, http.StatusBadRequest, "zone_type must be cq or itu")
+		return
+	}
+	if len(req.Updates) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one zone update is required")
+		return
+	}
+
+	maxZone := maxCQZone
+	zoneCol := "cq_zone"
+	if zoneType == "itu" {
+		maxZone = maxITUZone
+		zoneCol = "itu_zone"
+	}
+
+	distinctLBIDs := make([]string, 0)
+	seenLB := make(map[string]struct{})
+	for i := range req.Updates {
+		req.Updates[i].ID = strings.TrimSpace(req.Updates[i].ID)
+		req.Updates[i].LogbookID = strings.TrimSpace(req.Updates[i].LogbookID)
+		if req.Updates[i].ID == "" || req.Updates[i].LogbookID == "" {
+			writeError(w, http.StatusBadRequest, "each update requires id and logbook_id")
+			return
+		}
+		if req.Updates[i].Zone < 1 || req.Updates[i].Zone > maxZone {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("zone must be between 1 and %d for %s", maxZone, strings.ToUpper(zoneType)))
+			return
+		}
+		if _, seen := seenLB[req.Updates[i].LogbookID]; !seen {
+			seenLB[req.Updates[i].LogbookID] = struct{}{}
+			distinctLBIDs = append(distinctLBIDs, req.Updates[i].LogbookID)
+		}
+	}
+
+	if s.deps.DB == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"updated":   len(req.Updates),
+			"zone_type": zoneType,
+		})
+		return
+	}
+
+	for _, lbID := range distinctLBIDs {
+		if _, _, ok := s.requireLogbookRole(w, r, lbID, authz.ActionEditAnyQSO); !ok {
+			return
+		}
+	}
+
+	ctx := r.Context()
+	now := time.Now().UTC()
+	updated := 0
+	if err := s.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, item := range req.Updates {
+			res := tx.Model(&model.QSO{}).
+				Where("id = ? AND logbook_id = ?", item.ID, item.LogbookID).
+				Updates(map[string]any{
+					zoneCol:      item.Zone,
+					"updated_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			updated += int(res.RowsAffected)
+		}
+		return nil
+	}); err != nil {
+		s.deps.Logger.ErrorContext(ctx, "failed to apply zone checker updates", "zone_type", zoneType, "count", len(req.Updates), "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to apply zone updates")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated":   updated,
+		"zone_type": zoneType,
+	})
 }
 
 func (s *server) handleImportSimpleFLE(w http.ResponseWriter, r *http.Request) {
@@ -554,7 +892,7 @@ func (s *server) handleDemoExportCSV(w http.ResponseWriter, r *http.Request, log
 
 		freq := ""
 		if item.FreqHz > 0 {
-			freq = radio.FormatHzToMHz(item.FreqHz)
+			freq = adif.FormatHzToMHz(item.FreqHz)
 		}
 
 		if variant == "sota" {
@@ -564,7 +902,7 @@ func (s *server) handleDemoExportCSV(w http.ResponseWriter, r *http.Request, log
 			}
 			_ = cw.Write([]string{
 				"V2", item.StationCallsign, "", t.Format("02/01/06"), t.Format("1504"),
-				sotaFreq, radio.MainMode(item.Mode, item.Submode), item.Call, item.SOTARef, item.Comment,
+				sotaFreq, adif.MainMode(item.Mode, item.Submode), item.Call, item.SOTARef, item.Comment,
 			})
 			continue
 		}
@@ -596,7 +934,7 @@ func (s *server) handleDemoExportKML(w http.ResponseWriter, r *http.Request, log
 	var buf bytes.Buffer
 	buf.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n  <name>Signal Book QSOs (Demo)</name>\n")
 	for _, item := range records {
-		lat, lon, ok := radio.GridToLatLon(item.Grid)
+		lat, lon, ok := geo.GridToLatLon(item.Grid)
 		if !ok {
 			continue
 		}
@@ -636,7 +974,7 @@ func (s *server) handleDemoExportQSLLabels(w http.ResponseWriter, r *http.Reques
 			t = t.UTC()
 			freq := ""
 			if item.FreqHz > 0 {
-				freq = radio.FormatHzToMHz(item.FreqHz)
+				freq = adif.FormatHzToMHz(item.FreqHz)
 			}
 			_ = cw.Write([]string{
 				item.Call, item.StationCallsign, t.Format("2006-01-02"), t.Format("15:04"),

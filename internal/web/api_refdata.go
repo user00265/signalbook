@@ -12,9 +12,10 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/authz"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/queue"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/worker"
@@ -266,7 +267,7 @@ func (s *server) computeDashboardMetrics(
 	}
 	for i := range recentQSOs {
 		if recentQSOs[i].CountryCode == "" && recentQSOs[i].DXCC > 0 {
-			recentQSOs[i].CountryCode = radio.DXCCCountryCode(recentQSOs[i].DXCC)
+			recentQSOs[i].CountryCode = refdata.DXCCCountryCode(recentQSOs[i].DXCC)
 		}
 	}
 	s.attachQSOActivity(ctx, recentQSOs)
@@ -797,7 +798,7 @@ func (s *server) handleRefdataLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseCall := radio.ParseCallsign(q).Base
+	baseCall := callsign.ParseCallsign(q).Base
 
 	if s.deps.DB == nil {
 		demoSCP := []string{
@@ -1068,7 +1069,7 @@ func (s *server) handleRefdataDXCC(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleRefdataGridLookup(w http.ResponseWriter, r *http.Request) {
 	rawGrid := strings.TrimSpace(r.URL.Query().Get("grid"))
 	grid := strings.ToUpper(rawGrid)
-	lat, lon, ok := radio.GridToLatLon(grid)
+	lat, lon, ok := geo.GridToLatLon(grid)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "grid must be a valid 4- or 6-character Maidenhead locator")
 		return

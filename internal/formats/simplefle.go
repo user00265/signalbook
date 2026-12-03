@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/qso"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -221,7 +223,7 @@ func parseDirective(state *simpleFLEState, line string, lineNum int) (bool, erro
 
 	switch key {
 	case "mycall":
-		state.myCall = radio.ParseCallsign(rest).Normalized
+		state.myCall = callsign.ParseCallsign(rest).Normalized
 		return true, nil
 	case "mygrid":
 		state.myGrid = strings.ToUpper(strings.TrimSpace(rest))
@@ -236,7 +238,7 @@ func parseDirective(state *simpleFLEState, line string, lineNum int) (bool, erro
 		state.myPOTA = strings.ToUpper(strings.TrimSpace(rest))
 		return true, nil
 	case "operator":
-		state.operator = radio.ParseCallsign(rest).Normalized
+		state.operator = callsign.ParseCallsign(rest).Normalized
 		return true, nil
 	case "qslmsg":
 		state.qslMsg = rest
@@ -328,14 +330,14 @@ func tryParseBandModeLine(state *simpleFLEState, tokens []string) bool {
 	)
 
 	for _, tok := range tokens {
-		if radio.IsValidBand(tok) {
-			band = radio.NormalizeBand(tok)
+		if adif.IsValidBand(tok) {
+			band = adif.NormalizeBand(tok)
 			sawBand = true
 			continue
 		}
 		if strings.ContainsRune(tok, '.') {
-			if hz, err := radio.ParseMHzToHz(tok); err == nil {
-				if b, ok := radio.BandFromFreqHz(hz); ok {
+			if hz, err := adif.ParseMHzToHz(tok); err == nil {
+				if b, ok := adif.BandFromFreqHz(hz); ok {
 					freqHz = hz
 					band = b
 					sawFreq = true
@@ -344,7 +346,7 @@ func tryParseBandModeLine(state *simpleFLEState, tokens []string) bool {
 				}
 			}
 		}
-		if radio.IsValidMode(tok) {
+		if adif.IsValidMode(tok) {
 			mode, submode = splitModeSubmode(tok)
 			sawMode = true
 			continue
@@ -372,7 +374,7 @@ func tryParseBandModeLine(state *simpleFLEState, tokens []string) bool {
 
 func splitModeSubmode(tok string) (mode, submode string) {
 	upper := strings.ToUpper(strings.TrimSpace(tok))
-	main := radio.MainMode(upper, "")
+	main := adif.MainMode(upper, "")
 	if main != "" && main != upper {
 		return main, upper
 	}
@@ -404,7 +406,7 @@ func parseQSOLine(state *simpleFLEState, tokens []string, comment, qslMsg string
 		return SimpleFLERecord{}, fmt.Errorf("%w: line %d: missing callsign", ErrInvalidSimpleFLE, lineNum)
 	}
 
-	call := radio.ParseCallsign(tokens[idx]).Normalized
+	call := callsign.ParseCallsign(tokens[idx]).Normalized
 	if !looksLikeCallsign(call) {
 		return SimpleFLERecord{}, fmt.Errorf("%w: line %d: invalid callsign %q", ErrInvalidSimpleFLE, lineNum, tokens[idx])
 	}
@@ -441,30 +443,30 @@ func parseQSOLine(state *simpleFLEState, tokens []string, comment, qslMsg string
 
 		if strings.HasPrefix(tok, "#") {
 			candidate := strings.ToUpper(strings.TrimPrefix(tok, "#"))
-			if _, _, ok := radio.GridToLatLon(candidate); ok {
+			if _, _, ok := geo.GridToLatLon(candidate); ok {
 				rec.Grid = candidate
 				continue
 			}
 		}
 
-		if rec.RSTSent == "" && radio.ValidateRST(rec.Mode, rec.Submode, tok) == nil {
+		if rec.RSTSent == "" && adif.ValidateRST(rec.Mode, rec.Submode, tok) == nil {
 			rec.RSTSent = upper
 			continue
 		}
-		if rec.RSTRcvd == "" && radio.ValidateRST(rec.Mode, rec.Submode, tok) == nil {
+		if rec.RSTRcvd == "" && adif.ValidateRST(rec.Mode, rec.Submode, tok) == nil {
 			rec.RSTRcvd = upper
 			continue
 		}
 
 		if rec.Grid == "" {
-			if _, _, ok := radio.GridToLatLon(upper); ok {
+			if _, _, ok := geo.GridToLatLon(upper); ok {
 				rec.Grid = upper
 				continue
 			}
 		}
 	}
 
-	defRST := radio.DefaultRST(rec.Mode, rec.Submode, "")
+	defRST := adif.DefaultRST(rec.Mode, rec.Submode, "")
 	if rec.RSTSent == "" {
 		rec.RSTSent = defRST
 	}

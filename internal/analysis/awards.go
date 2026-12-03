@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -193,13 +195,13 @@ func (s *Service) AwardsData(ctx context.Context, logbookIDs []string, program s
 
 	for _, q := range qsos {
 		confirmed := isConfirmed(q)
-		band := radio.NormalizeBand(q.Band)
+		band := adif.NormalizeBand(q.Band)
 		cc := strings.ToLower(strings.TrimSpace(q.CountryCode))
 		if cc == "" && q.DXCC > 0 {
-			cc = radio.DXCCCountryCode(q.DXCC)
+			cc = refdata.DXCCCountryCode(q.DXCC)
 		}
-		if cc == "" {
-			if ent, ok := radio.LookupDXCC(q.Call); ok {
+		if cc == "" && s.refdata != nil {
+			if ent, ok := s.refdata.LookupDXCC(ctx, q.Call, q.QSOStart); ok {
 				cc = strings.ToLower(ent.CountryCode)
 			}
 		}
@@ -390,7 +392,7 @@ func normalizeRDACode(county string) (string, bool) {
 
 // extractWPXPrefix derives the CQ WPX prefix from an amateur callsign.
 func extractWPXPrefix(call string) string {
-	parsed := radio.ParseCallsign(call)
+	parsed := callsign.ParseCallsign(call)
 	target := parsed.PrefixOverride
 	if target == "" {
 		target = parsed.Base

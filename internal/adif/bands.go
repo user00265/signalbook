@@ -1,7 +1,4 @@
-// Package radio provides amateur radio domain policy: ADIF bands and modes,
-// exact frequency conversions, signal report rules, callsign and DXCC lookup,
-// and Maidenhead grid calculations.
-package radio
+package adif
 
 import (
 	"errors"
@@ -13,7 +10,7 @@ import (
 const hzPerMHz int64 = 1_000_000
 
 // ErrInvalidFrequency reports a malformed or out-of-range frequency string.
-var ErrInvalidFrequency = errors.New("radio: invalid frequency")
+var ErrInvalidFrequency = errors.New("adif: invalid frequency")
 
 // Band defines an ADIF 3.1.8 amateur band with inclusive frequency bounds in Hz.
 type Band struct {

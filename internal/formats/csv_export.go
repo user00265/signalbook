@@ -12,7 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -112,7 +112,7 @@ func formatStandardCSVRow(q model.QSO) []string {
 	t := q.QSOStart.UTC()
 	freq := ""
 	if q.FreqHz > 0 {
-		freq = radio.FormatHzToMHz(q.FreqHz)
+		freq = adif.FormatHzToMHz(q.FreqHz)
 	}
 	dxcc := ""
 	if q.DXCC > 0 {
@@ -154,7 +154,7 @@ func formatSOTACSVRow(q model.QSO) []string {
 	t := q.QSOStart.UTC()
 	freq := q.Band
 	if q.FreqHz > 0 {
-		freq = radio.FormatHzToMHz(q.FreqHz) + "MHz"
+		freq = adif.FormatHzToMHz(q.FreqHz) + "MHz"
 	}
 
 	return []string{
@@ -172,7 +172,7 @@ func formatSOTACSVRow(q model.QSO) []string {
 }
 
 func sotaMode(mode, submode string) string {
-	switch radio.MainMode(mode, submode) {
+	switch adif.MainMode(mode, submode) {
 	case "CW":
 		return "CW"
 	case "SSB":

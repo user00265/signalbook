@@ -12,8 +12,11 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
+	"github.com/user00265/signalbook/internal/callsign"
+	"github.com/user00265/signalbook/internal/geo"
 	"github.com/user00265/signalbook/internal/id"
-	"github.com/user00265/signalbook/internal/radio"
+	"github.com/user00265/signalbook/internal/refdata"
 	"github.com/user00265/signalbook/internal/store/model"
 )
 
@@ -67,12 +70,13 @@ type ListResult struct {
 
 // Service owns QSO CRUD, enrichment, deduplication, and ADIF I/O.
 type Service struct {
-	db *gorm.DB
+	db      *gorm.DB
+	refdata *refdata.Service
 }
 
-// NewService constructs a QSO Service backed by db.
-func NewService(db *gorm.DB) *Service {
-	return &Service{db: db}
+// NewService constructs a QSO Service backed by db and optional refData.
+func NewService(db *gorm.DB, refData *refdata.Service) *Service {
+	return &Service{db: db, refdata: refData}
 }
 
 // UpsertOptions configures optional behavior for Service.Upsert.
@@ -102,7 +106,7 @@ func (s *Service) Upsert(ctx context.Context, input *model.QSO, opts UpsertOptio
 	if err := s.resolveEquipmentSnapshots(ctx, &q); err != nil {
 		return model.QSO{}, "", err
 	}
-	enrichQSO(&q)
+	s.enrichQSO(ctx, &q)
 
 	existing, found, err := s.findDuplicate(ctx, q)
 	if err != nil {
@@ -158,7 +162,7 @@ func (s *Service) Get(ctx context.Context, logbookID, qsoID string) (model.QSO, 
 		return model.QSO{}, fmt.Errorf("qso: get: %w", err)
 	}
 	if q.CountryCode == "" && q.DXCC > 0 {
-		q.CountryCode = radio.DXCCCountryCode(q.DXCC)
+		q.CountryCode = refdata.DXCCCountryCode(q.DXCC)
 	}
 	return q, nil
 }
@@ -183,7 +187,7 @@ func (s *Service) Update(ctx context.Context, logbookID, qsoID string, patch *mo
 		return model.QSO{}, err
 	}
 
-	if d, ok := radio.DistanceKm(existing.MyGridsquare, existing.Grid); ok {
+	if d, ok := geo.DistanceKm(existing.MyGridsquare, existing.Grid); ok {
 		existing.DistanceKm = d
 	} else {
 		existing.DistanceKm = 0
@@ -373,7 +377,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 			pattern, pattern, pattern, pattern, pattern,
 		)
 	}
-	if band := radio.NormalizeBand(filter.Band); band != "" {
+	if band := adif.NormalizeBand(filter.Band); band != "" {
 		query = query.Where("band = ?", band)
 	}
 	if mode := strings.ToUpper(strings.TrimSpace(filter.Mode)); mode != "" {
@@ -405,7 +409,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) (ListResult, erro
 	}
 	for i := range res.Items {
 		if res.Items[i].CountryCode == "" && res.Items[i].DXCC > 0 {
-			res.Items[i].CountryCode = radio.DXCCCountryCode(res.Items[i].DXCC)
+			res.Items[i].CountryCode = refdata.DXCCCountryCode(res.Items[i].DXCC)
 		}
 	}
 	return res, nil
@@ -465,7 +469,7 @@ func (s *Service) BulkUpdate(ctx context.Context, logbookID string, qsoIDs []str
 		}
 		updates["station_location_id"] = loc.ID
 		if patch.ReapplyStationSnapshot {
-			updates["station_callsign"] = radio.ParseCallsign(loc.StationCallsign).Normalized
+			updates["station_callsign"] = callsign.ParseCallsign(loc.StationCallsign).Normalized
 			updates["my_gridsquare"] = strings.ToUpper(strings.TrimSpace(loc.Gridsquare))
 			updates["my_dxcc"] = loc.DXCC
 			updates["my_state"] = strings.ToUpper(strings.TrimSpace(loc.State))
@@ -510,22 +514,22 @@ func (s *Service) BulkUpdate(ctx context.Context, logbookID string, qsoIDs []str
 	switch strings.ToLower(strings.TrimSpace(patch.QSLAction)) {
 	case "":
 	case "paper_sent":
-		updates["qsl_sent"] = radio.QSLSentYes
+		updates["qsl_sent"] = adif.QSLSentYes
 		updates["qsl_sent_date"] = &now
 	case "paper_rcvd":
-		updates["qsl_rcvd"] = radio.QSLRcvdYes
+		updates["qsl_rcvd"] = adif.QSLRcvdYes
 		updates["qsl_rcvd_date"] = &now
 	case "lotw_queued":
-		updates["lotw_qsl_sent"] = radio.QSLSentQueued
+		updates["lotw_qsl_sent"] = adif.QSLSentQueued
 	case "lotw_sent":
-		updates["lotw_qsl_sent"] = radio.QSLSentYes
+		updates["lotw_qsl_sent"] = adif.QSLSentYes
 		updates["lotw_qsl_sent_date"] = &now
 	case "qrz_queued":
-		updates["qrz_upload_status"] = radio.QSLSentQueued
+		updates["qrz_upload_status"] = adif.QSLSentQueued
 	case "eqsl_queued":
-		updates["eqsl_qsl_sent"] = radio.QSLSentQueued
+		updates["eqsl_qsl_sent"] = adif.QSLSentQueued
 	case "clublog_queued":
-		updates["clublog_upload_status"] = radio.QSLSentQueued
+		updates["clublog_upload_status"] = adif.QSLSentQueued
 	default:
 		return 0, fmt.Errorf("%w: unsupported qsl_action %q", ErrInvalidInput, patch.QSLAction)
 	}
@@ -554,7 +558,7 @@ func (s *Service) ReapplyStationLocation(ctx context.Context, logbookID, locatio
 	}
 
 	updates := map[string]any{
-		"station_callsign": radio.ParseCallsign(loc.StationCallsign).Normalized,
+		"station_callsign": callsign.ParseCallsign(loc.StationCallsign).Normalized,
 		"my_gridsquare":    strings.TrimSpace(loc.Gridsquare),
 		"my_dxcc":          loc.DXCC,
 		"my_state":         strings.TrimSpace(loc.State),
@@ -654,11 +658,11 @@ func normalizeAndValidate(q *model.QSO) error {
 		return fmt.Errorf("%w: station_location_id is required", ErrInvalidInput)
 	}
 
-	q.Call = radio.ParseCallsign(q.Call).Normalized
+	q.Call = callsign.ParseCallsign(q.Call).Normalized
 	if q.Call == "" {
 		return fmt.Errorf("%w: call is required", ErrInvalidInput)
 	}
-	if !radio.IsValidCallsign(q.Call) {
+	if !callsign.IsValidCallsign(q.Call) {
 		return fmt.Errorf("%w: invalid callsign %q", ErrInvalidInput, q.Call)
 	}
 
@@ -667,24 +671,24 @@ func normalizeAndValidate(q *model.QSO) error {
 	if q.Mode == "" {
 		return fmt.Errorf("%w: mode is required", ErrInvalidInput)
 	}
-	q.MainMode = radio.MainMode(q.Mode, q.Submode)
+	q.MainMode = adif.MainMode(q.Mode, q.Submode)
 
-	q.Band = radio.NormalizeBand(q.Band)
+	q.Band = adif.NormalizeBand(q.Band)
 	if q.Band == "" && q.FreqHz > 0 {
-		if b, ok := radio.BandFromFreqHz(q.FreqHz); ok {
+		if b, ok := adif.BandFromFreqHz(q.FreqHz); ok {
 			q.Band = b
 		}
 	}
 	if q.Band == "" {
 		return fmt.Errorf("%w: band or valid freq_hz is required", ErrInvalidInput)
 	}
-	if !radio.IsValidBand(q.Band) {
+	if !adif.IsValidBand(q.Band) {
 		return fmt.Errorf("%w: invalid band %q", ErrInvalidInput, q.Band)
 	}
 
-	q.RXBand = radio.NormalizeBand(q.RXBand)
+	q.RXBand = adif.NormalizeBand(q.RXBand)
 	if q.RXBand == "" && q.RXFreqHz > 0 {
-		if b, ok := radio.BandFromFreqHz(q.RXFreqHz); ok {
+		if b, ok := adif.BandFromFreqHz(q.RXFreqHz); ok {
 			q.RXBand = b
 		}
 	}
@@ -704,10 +708,10 @@ func normalizeAndValidate(q *model.QSO) error {
 	q.Grid = strings.TrimSpace(q.Grid)
 	q.MyGridsquare = strings.TrimSpace(q.MyGridsquare)
 	if q.StationCallsign != "" {
-		q.StationCallsign = radio.ParseCallsign(q.StationCallsign).Normalized
+		q.StationCallsign = callsign.ParseCallsign(q.StationCallsign).Normalized
 	}
 	if q.Operator != "" {
-		q.Operator = radio.ParseCallsign(q.Operator).Normalized
+		q.Operator = callsign.ParseCallsign(q.Operator).Normalized
 	}
 	q.MyRig = strings.TrimSpace(q.MyRig)
 	q.MyAntenna = strings.TrimSpace(q.MyAntenna)
@@ -733,17 +737,17 @@ func normalizeAndValidate(q *model.QSO) error {
 
 	q.RSTSent = strings.TrimSpace(q.RSTSent)
 	if q.RSTSent == "" {
-		q.RSTSent = radio.DefaultRST(q.Mode, q.Submode, q.PropMode)
+		q.RSTSent = adif.DefaultRST(q.Mode, q.Submode, q.PropMode)
 	}
-	if err := radio.ValidateRST(q.Mode, q.Submode, q.RSTSent); err != nil {
+	if err := adif.ValidateRST(q.Mode, q.Submode, q.RSTSent); err != nil {
 		return fmt.Errorf("%w: rst_sent %q: %w", ErrInvalidInput, q.RSTSent, err)
 	}
 
 	q.RSTRcvd = strings.TrimSpace(q.RSTRcvd)
 	if q.RSTRcvd == "" {
-		q.RSTRcvd = radio.DefaultRST(q.Mode, q.Submode, q.PropMode)
+		q.RSTRcvd = adif.DefaultRST(q.Mode, q.Submode, q.PropMode)
 	}
-	if err := radio.ValidateRST(q.Mode, q.Submode, q.RSTRcvd); err != nil {
+	if err := adif.ValidateRST(q.Mode, q.Submode, q.RSTRcvd); err != nil {
 		return fmt.Errorf("%w: rst_rcvd %q: %w", ErrInvalidInput, q.RSTRcvd, err)
 	}
 
@@ -770,12 +774,12 @@ func normalizeQSLStatuses(q *model.QSO) error {
 	for _, f := range sentFields {
 		v := strings.ToUpper(strings.TrimSpace(*f.val))
 		if v == "" {
-			*f.val = radio.QSLSentNo
+			*f.val = adif.QSLSentNo
 			continue
 		}
-		valid := radio.ValidQSLSent(v)
+		valid := adif.ValidQSLSent(v)
 		if f.upload {
-			valid = radio.ValidQSLUploadStatus(v)
+			valid = adif.ValidQSLUploadStatus(v)
 		}
 		if !valid {
 			return fmt.Errorf("%w: invalid %s status %q", ErrInvalidInput, f.name, v)
@@ -797,17 +801,17 @@ func normalizeQSLStatuses(q *model.QSO) error {
 	for _, f := range rcvdFields {
 		v := strings.ToUpper(strings.TrimSpace(*f.val))
 		if v == "" {
-			*f.val = radio.QSLRcvdNo
+			*f.val = adif.QSLRcvdNo
 			continue
 		}
-		if !radio.ValidQSLRcvd(v) {
+		if !adif.ValidQSLRcvd(v) {
 			return fmt.Errorf("%w: invalid %s status %q", ErrInvalidInput, f.name, v)
 		}
 		*f.val = v
 	}
 
 	q.QSLSentVia = strings.ToUpper(strings.TrimSpace(q.QSLSentVia))
-	if q.QSLSentVia != "" && !radio.ValidQSLSentVia(q.QSLSentVia) {
+	if q.QSLSentVia != "" && !adif.ValidQSLSentVia(q.QSLSentVia) {
 		return fmt.Errorf("%w: invalid qsl_sent_via %q", ErrInvalidInput, q.QSLSentVia)
 	}
 	return nil
@@ -861,7 +865,7 @@ func (s *Service) lookupAntennaName(ctx context.Context, antennaID string) (stri
 
 func snapshotStationLocation(q *model.QSO, loc model.StationLocation, applyEquipDefaults bool) {
 	if q.StationCallsign == "" {
-		q.StationCallsign = radio.ParseCallsign(loc.StationCallsign).Normalized
+		q.StationCallsign = callsign.ParseCallsign(loc.StationCallsign).Normalized
 	}
 	if q.MyGridsquare == "" {
 		q.MyGridsquare = strings.TrimSpace(loc.Gridsquare)
@@ -904,32 +908,44 @@ func snapshotStationLocation(q *model.QSO, loc model.StationLocation, applyEquip
 	}
 }
 
-func enrichQSO(q *model.QSO) {
-	if q.DXCC == 0 || q.Country == "" || q.CountryCode == "" || q.CQZone == 0 || q.ITUZone == 0 {
-		if ent, ok := radio.LookupDXCC(q.Call); ok {
-			if q.DXCC == 0 && ent.ADIF > 0 {
-				q.DXCC = ent.ADIF
-			}
-			if q.Country == "" {
-				q.Country = ent.Name
-			}
-			if q.CountryCode == "" {
-				q.CountryCode = ent.CountryCode
-			}
-			if q.CQZone == 0 && ent.CQZone > 0 {
-				q.CQZone = ent.CQZone
-			}
-			if q.ITUZone == 0 && ent.ITUZone > 0 {
-				q.ITUZone = ent.ITUZone
-			}
+func (s *Service) enrichQSO(ctx context.Context, q *model.QSO) {
+	if s.refdata != nil && (q.DXCC == 0 || q.Country == "" || q.CountryCode == "" || q.CQZone == 0 || q.ITUZone == 0 || q.Grid == "" || q.State == "") {
+		resolved := s.refdata.ResolveStationGeo(ctx, refdata.GeoQuery{
+			Call:    q.Call,
+			Date:    q.QSOStart,
+			Grid:    q.Grid,
+			POTARef: q.POTARef,
+			SOTARef: q.SOTARef,
+			WWFFRef: q.WWFFRef,
+		})
+		if q.Grid == "" && resolved.Grid != "" {
+			q.Grid = resolved.Grid
+		}
+		if q.State == "" && resolved.State != "" {
+			q.State = resolved.State
+		}
+		if q.DXCC == 0 && resolved.DXCC > 0 {
+			q.DXCC = resolved.DXCC
+		}
+		if q.Country == "" && resolved.Country != "" {
+			q.Country = resolved.Country
+		}
+		if q.CountryCode == "" && resolved.CountryCode != "" {
+			q.CountryCode = resolved.CountryCode
+		}
+		if q.CQZone == 0 && resolved.CQZone > 0 {
+			q.CQZone = resolved.CQZone
+		}
+		if q.ITUZone == 0 && resolved.ITUZone > 0 {
+			q.ITUZone = resolved.ITUZone
 		}
 	}
 	if q.CountryCode == "" && q.DXCC > 0 {
-		q.CountryCode = radio.DXCCCountryCode(q.DXCC)
+		q.CountryCode = refdata.DXCCCountryCode(q.DXCC)
 	}
 
 	if q.DistanceKm == 0 && q.MyGridsquare != "" && q.Grid != "" {
-		if d, ok := radio.DistanceKm(q.MyGridsquare, q.Grid); ok {
+		if d, ok := geo.DistanceKm(q.MyGridsquare, q.Grid); ok {
 			q.DistanceKm = d
 		}
 	}
@@ -981,22 +997,22 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 	mergeQSL := func(target *string, val string) {
 		cur := strings.ToUpper(strings.TrimSpace(*target))
 		inc := strings.ToUpper(strings.TrimSpace(val))
-		if inc == "" || inc == radio.QSLRcvdNo {
+		if inc == "" || inc == adif.QSLRcvdNo {
 			return
 		}
 		switch cur {
-		case "", radio.QSLRcvdNo:
-			if inc == radio.QSLRcvdRequested || inc == radio.QSLRcvdYes || inc == radio.QSLRcvdVerified || inc == radio.QSLUploadModified {
+		case "", adif.QSLRcvdNo:
+			if inc == adif.QSLRcvdRequested || inc == adif.QSLRcvdYes || inc == adif.QSLRcvdVerified || inc == adif.QSLUploadModified {
 				*target = inc
 				changed = true
 			}
-		case radio.QSLRcvdRequested:
-			if inc == radio.QSLRcvdYes || inc == radio.QSLRcvdVerified {
+		case adif.QSLRcvdRequested:
+			if inc == adif.QSLRcvdYes || inc == adif.QSLRcvdVerified {
 				*target = inc
 				changed = true
 			}
-		case radio.QSLRcvdYes:
-			if inc == radio.QSLRcvdVerified {
+		case adif.QSLRcvdYes:
+			if inc == adif.QSLRcvdVerified {
 				*target = inc
 				changed = true
 			}
@@ -1098,7 +1114,7 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 	}
 
 	if dst.DistanceKm == 0 && dst.MyGridsquare != "" && dst.Grid != "" {
-		if d, ok := radio.DistanceKm(dst.MyGridsquare, dst.Grid); ok {
+		if d, ok := geo.DistanceKm(dst.MyGridsquare, dst.Grid); ok {
 			dst.DistanceKm = d
 			changed = true
 		}

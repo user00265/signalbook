@@ -12,10 +12,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 
+	"github.com/user00265/signalbook/internal/adif"
 	"github.com/user00265/signalbook/internal/authz"
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/queue"
-	"github.com/user00265/signalbook/internal/radio"
 	"github.com/user00265/signalbook/internal/store/model"
 	"github.com/user00265/signalbook/internal/syncer"
 	"github.com/user00265/signalbook/internal/worker"
@@ -168,14 +168,14 @@ func reconcileOQRSRequests(ctx context.Context, db *gorm.DB, logbookID string) e
 		}
 		switch {
 		case r.Status == model.OQRSStatusPending:
-			if q.QSLSent == radio.QSLSentYes &&
+			if q.QSLSent == adif.QSLSentYes &&
 				q.QSLSentDate != nil &&
 				!q.QSLSentDate.UTC().Truncate(24*time.Hour).Before(r.CreatedAt.UTC().Truncate(24*time.Hour)) {
 				doneIDs = append(doneIDs, r.ID)
 			}
 		case r.Status == model.OQRSStatusOpen && r.QSLRoute == model.OQRSRouteElectronic:
-			if (r.AutoCompleteProvider == "lotw" && q.LoTWQSLSent == radio.QSLSentYes) ||
-				(r.AutoCompleteProvider == syncer.ProviderEQSL && q.EQSLQSLSent == radio.QSLSentYes) {
+			if (r.AutoCompleteProvider == "lotw" && q.LoTWQSLSent == adif.QSLSentYes) ||
+				(r.AutoCompleteProvider == syncer.ProviderEQSL && q.EQSLQSLSent == adif.QSLSentYes) {
 				doneIDs = append(doneIDs, r.ID)
 			}
 		}
@@ -212,9 +212,9 @@ func revertQSLIfUnclaimed(tx *gorm.DB, logbookID, qsoID, excludeReqID string) er
 	}
 
 	return tx.Model(&model.QSO{}).
-		Where("id = ? AND logbook_id = ? AND qsl_sent = ?", qsoID, logbookID, radio.QSLSentRequested).
+		Where("id = ? AND logbook_id = ? AND qsl_sent = ?", qsoID, logbookID, adif.QSLSentRequested).
 		Updates(map[string]any{
-			"qsl_sent":     radio.QSLSentNo,
+			"qsl_sent":     adif.QSLSentNo,
 			"qsl_sent_via": "",
 			"updated_at":   time.Now().UTC(),
 		}).Error
@@ -613,17 +613,17 @@ func (s *server) handleMatchOQRSRequest(w http.ResponseWriter, r *http.Request) 
 			newStatus = model.OQRSStatusOpen
 		}
 		if body.Queue && (updatedReq.QSLRoute == model.OQRSRouteBureau || updatedReq.QSLRoute == model.OQRSRouteDirect) {
-			if matchedQSO.QSLSent != radio.QSLSentYes {
+			if matchedQSO.QSLSent != adif.QSLSentYes {
 				if err := tx.Model(&model.QSO{}).
 					Where("id = ? AND logbook_id = ?", matchedQSO.ID, logbookID).
 					Updates(map[string]any{
-						"qsl_sent":     radio.QSLSentRequested,
+						"qsl_sent":     adif.QSLSentRequested,
 						"qsl_sent_via": updatedReq.QSLRoute,
 						"updated_at":   now,
 					}).Error; err != nil {
 					return err
 				}
-				matchedQSO.QSLSent = radio.QSLSentRequested
+				matchedQSO.QSLSent = adif.QSLSentRequested
 				matchedQSO.QSLSentVia = updatedReq.QSLRoute
 				newStatus = model.OQRSStatusPending
 			}
@@ -989,13 +989,13 @@ func (s *server) handleBulkOQRSRequests(w http.ResponseWriter, r *http.Request) 
 					}
 					return err
 				}
-				if qsoRow.QSLSent == radio.QSLSentYes {
+				if qsoRow.QSLSent == adif.QSLSentYes {
 					continue
 				}
 				if err := tx.Model(&model.QSO{}).
 					Where("id = ? AND logbook_id = ?", qsoRow.ID, logbookID).
 					Updates(map[string]any{
-						"qsl_sent":     radio.QSLSentRequested,
+						"qsl_sent":     adif.QSLSentRequested,
 						"qsl_sent_via": row.QSLRoute,
 						"updated_at":   now,
 					}).Error; err != nil {
@@ -1089,10 +1089,10 @@ func demoOQRSRequestList(
 				QSOStart:    now.AddDate(0, 0, -3),
 				Band:        "20m",
 				Mode:        "FT8",
-				QSLSent:     radio.QSLSentRequested,
+				QSLSent:     adif.QSLSentRequested,
 				QSLSentVia:  model.OQRSRouteBureau,
-				LoTWQSLSent: radio.QSLSentYes,
-				EQSLQSLSent: radio.QSLSentNo,
+				LoTWQSLSent: adif.QSLSentYes,
+				EQSLQSLSent: adif.QSLSentNo,
 			},
 		},
 		{
@@ -1119,9 +1119,9 @@ func demoOQRSRequestList(
 				QSOStart:    now.AddDate(0, 0, -5),
 				Band:        "40m",
 				Mode:        "CW",
-				QSLSent:     radio.QSLSentNo,
-				LoTWQSLSent: radio.QSLSentNo,
-				EQSLQSLSent: radio.QSLSentNo,
+				QSLSent:     adif.QSLSentNo,
+				LoTWQSLSent: adif.QSLSentNo,
+				EQSLQSLSent: adif.QSLSentNo,
 			},
 		},
 		{
@@ -1190,9 +1190,9 @@ func demoOQRSCandidates() []oqrsQSOSummary {
 			QSOStart:    now.AddDate(0, 0, -3),
 			Band:        "20m",
 			Mode:        "FT8",
-			QSLSent:     radio.QSLSentNo,
-			LoTWQSLSent: radio.QSLSentYes,
-			EQSLQSLSent: radio.QSLSentNo,
+			QSLSent:     adif.QSLSentNo,
+			LoTWQSLSent: adif.QSLSentYes,
+			EQSLQSLSent: adif.QSLSentNo,
 		},
 		{
 			ID:          "01950000-0000-7000-8000-00000000q002",
@@ -1200,9 +1200,9 @@ func demoOQRSCandidates() []oqrsQSOSummary {
 			QSOStart:    now.AddDate(0, 0, -5),
 			Band:        "40m",
 			Mode:        "CW",
-			QSLSent:     radio.QSLSentNo,
-			LoTWQSLSent: radio.QSLSentNo,
-			EQSLQSLSent: radio.QSLSentNo,
+			QSLSent:     adif.QSLSentNo,
+			LoTWQSLSent: adif.QSLSentNo,
+			EQSLQSLSent: adif.QSLSentNo,
 		},
 	}
 }
