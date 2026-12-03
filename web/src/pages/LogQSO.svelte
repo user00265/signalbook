@@ -16,6 +16,7 @@
   import TabBar from '../lib/components/TabBar.svelte';
 
   const PRESETS_STORAGE_KEY = 'signalbook_qso_presets';
+  const PINNED_STORAGE_KEY = 'signalbook_qso_pinned_fields';
   const QSL_MSG_MAX_LEN = 240;
 
   const DEFAULT_PRESETS = [
@@ -61,7 +62,24 @@
     { value: 'N', label: 'N — No' },
     { value: 'Y', label: 'Y — Yes' },
     { value: 'R', label: 'R — Requested' },
-    { value: 'Q', label: 'Q — Queued' }
+    { value: 'Q', label: 'Q — Queued' },
+    { value: 'I', label: 'I — Ignore' }
+  ];
+
+  const QSL_VIA_METHOD_OPTIONS = [
+    { value: '', label: 'None' },
+    { value: 'D', label: 'D — Direct' },
+    { value: 'B', label: 'B — Bureau' },
+    { value: 'E', label: 'E — Electronic' },
+    { value: 'M', label: 'M — Manager' }
+  ];
+
+  const ANT_PATH_OPTIONS = [
+    { value: '', label: 'Not specified' },
+    { value: 'G', label: 'G — Grayline' },
+    { value: 'O', label: 'O — Other' },
+    { value: 'S', label: 'S — Short path' },
+    { value: 'L', label: 'L — Long path' }
   ];
 
   const SERVICE_QSL_QUEUE_OPTIONS = [
@@ -86,23 +104,68 @@
     return [...DEFAULT_PRESETS];
   }
 
-  const BANDS = [
-    { name: '160m', defaultMHz: '1.840', minHz: 1800000, maxHz: 2000000 },
-    { name: '80m', defaultMHz: '3.573', minHz: 3500000, maxHz: 4000000 },
-    { name: '60m', defaultMHz: '5.357', minHz: 5060000, maxHz: 5450000 },
-    { name: '40m', defaultMHz: '7.074', minHz: 7000000, maxHz: 7300000 },
-    { name: '30m', defaultMHz: '10.136', minHz: 10100000, maxHz: 10150000 },
-    { name: '20m', defaultMHz: '14.074', minHz: 14000000, maxHz: 14350000 },
-    { name: '17m', defaultMHz: '18.100', minHz: 18068000, maxHz: 18168000 },
-    { name: '15m', defaultMHz: '21.074', minHz: 21000000, maxHz: 21450000 },
-    { name: '12m', defaultMHz: '24.915', minHz: 24890000, maxHz: 24990000 },
-    { name: '10m', defaultMHz: '28.074', minHz: 28000000, maxHz: 29700000 },
-    { name: '6m', defaultMHz: '50.313', minHz: 50000000, maxHz: 54000000 },
-    { name: '2m', defaultMHz: '146.520', minHz: 144000000, maxHz: 148000000 },
-    { name: '70cm', defaultMHz: '435.250', minHz: 420000000, maxHz: 450000000 },
-    { name: '23cm', defaultMHz: '1296.100', minHz: 1240000000, maxHz: 1300000000 },
-    { name: '13cm', defaultMHz: '2400.150', minHz: 2300000000, maxHz: 2450000000 }
+  const BAND_GROUPS = [
+    {
+      label: 'LF / MF',
+      bands: [
+        { name: '2190m', defaultMHz: '0.136', minHz: 135700, maxHz: 137800 },
+        { name: '630m', defaultMHz: '0.4742', minHz: 472000, maxHz: 479000 },
+        { name: '560m', defaultMHz: '0.501', minHz: 501000, maxHz: 504000 }
+      ]
+    },
+    {
+      label: 'HF',
+      bands: [
+        { name: '160m', defaultMHz: '1.840', minHz: 1800000, maxHz: 2000000 },
+        { name: '80m', defaultMHz: '3.573', minHz: 3500000, maxHz: 4000000 },
+        { name: '60m', defaultMHz: '5.357', minHz: 5060000, maxHz: 5450000 },
+        { name: '40m', defaultMHz: '7.074', minHz: 7000000, maxHz: 7300000 },
+        { name: '30m', defaultMHz: '10.136', minHz: 10100000, maxHz: 10150000 },
+        { name: '20m', defaultMHz: '14.074', minHz: 14000000, maxHz: 14350000 },
+        { name: '17m', defaultMHz: '18.100', minHz: 18068000, maxHz: 18168000 },
+        { name: '15m', defaultMHz: '21.074', minHz: 21000000, maxHz: 21450000 },
+        { name: '12m', defaultMHz: '24.915', minHz: 24890000, maxHz: 24990000 },
+        { name: '10m', defaultMHz: '28.074', minHz: 28000000, maxHz: 29700000 }
+      ]
+    },
+    {
+      label: 'VHF',
+      bands: [
+        { name: '8m', defaultMHz: '40.680', minHz: 40000000, maxHz: 45000000 },
+        { name: '6m', defaultMHz: '50.313', minHz: 50000000, maxHz: 54000000 },
+        { name: '5m', defaultMHz: '54.000', minHz: 54000001, maxHz: 69900000 },
+        { name: '4m', defaultMHz: '70.154', minHz: 70000000, maxHz: 71000000 },
+        { name: '2m', defaultMHz: '146.520', minHz: 144000000, maxHz: 148000000 },
+        { name: '1.25m', defaultMHz: '223.500', minHz: 222000000, maxHz: 225000000 }
+      ]
+    },
+    {
+      label: 'UHF',
+      bands: [
+        { name: '70cm', defaultMHz: '435.250', minHz: 420000000, maxHz: 450000000 },
+        { name: '33cm', defaultMHz: '902.100', minHz: 902000000, maxHz: 928000000 },
+        { name: '23cm', defaultMHz: '1296.100', minHz: 1240000000, maxHz: 1300000000 },
+        { name: '13cm', defaultMHz: '2400.150', minHz: 2300000000, maxHz: 2450000000 }
+      ]
+    },
+    {
+      label: 'SHF / Microwave',
+      bands: [
+        { name: '9cm', defaultMHz: '3400.100', minHz: 3300000000, maxHz: 3500000000 },
+        { name: '6cm', defaultMHz: '5760.100', minHz: 5650000000, maxHz: 5925000000 },
+        { name: '3cm', defaultMHz: '10368.100', minHz: 10000000000, maxHz: 10500000000 },
+        { name: '1.25cm', defaultMHz: '24048.100', minHz: 24000000000, maxHz: 24250000000 },
+        { name: '6mm', defaultMHz: '47088.100', minHz: 47000000000, maxHz: 47200000000 },
+        { name: '4mm', defaultMHz: '75500.000', minHz: 75500000000, maxHz: 81000000000 },
+        { name: '2.5mm', defaultMHz: '122250.000', minHz: 119980000000, maxHz: 123000000000 },
+        { name: '2mm', defaultMHz: '134000.000', minHz: 134000000000, maxHz: 149000000000 },
+        { name: '1mm', defaultMHz: '241000.000', minHz: 241000000000, maxHz: 250000000000 },
+        { name: 'submm', defaultMHz: '300000.000', minHz: 300000000000, maxHz: 7500000000000 }
+      ]
+    }
   ];
+
+  const BANDS = BAND_GROUPS.flatMap((group) => group.bands);
 
   const MODES = [
     { mode: 'SSB', submodes: ['USB', 'LSB'] },
@@ -139,11 +202,38 @@
   const SAT_MODES = ['FM', 'Linear', 'V/U', 'U/V', 'NB', 'CW/SSB'];
 
   const PINNABLE_FIELDS = [
+    { key: 'station', label: 'Station' },
     { key: 'pota', label: 'POTA' },
     { key: 'sota', label: 'SOTA' },
     { key: 'iota', label: 'IOTA' },
-    { key: 'wwff', label: 'WWFF' }
+    { key: 'wwff', label: 'WWFF' },
+    { key: 'dok', label: 'DOK' },
+    { key: 'sig', label: 'SIG' }
   ];
+
+  function loadStoredPinnedFields() {
+    const defaults = {
+      station: false,
+      pota: false,
+      sota: false,
+      iota: false,
+      wwff: false,
+      dok: false,
+      sig: false
+    };
+    if (typeof window === 'undefined') return defaults;
+    try {
+      const raw = window.localStorage.getItem(PINNED_STORAGE_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return { ...defaults, ...parsed };
+      }
+    } catch {
+      // Ignore malformed localStorage entries.
+    }
+    return defaults;
+  }
 
   // Demo callbook reference table so callsign entry gives immediate realistic feedback.
   const DEMO_CALLBOOK = {
@@ -347,10 +437,14 @@
   let propMode = $state('');
   let satName = $state('');
   let satMode = $state('FM');
+  let qsoEndTime = $state('');
   let rstSent = $state(defaultRst('FT8', '', ''));
   let rstRcvd = $state(defaultRst('FT8', '', ''));
+  let rstSentDirty = $state(false);
+  let rstRcvdDirty = $state(false);
 
   let stationLocationId = $state('');
+  let operatorOverride = $state('');
   let radios = $state([]);
   let antennas = $state([]);
   let radioSelection = $state('');
@@ -373,11 +467,20 @@
   let sotaRef = $state('');
   let potaRef = $state('');
   let wwffRef = $state('');
+  let dok = $state('');
+  let sig = $state('');
+  let sigInfo = $state('');
+  let antPath = $state('');
+  let partnerEmail = $state('');
+  let antAz = $state('');
+  let antEl = $state('');
   let comment = $state('');
   let notes = $state('');
 
   // QSL tab state
   let qslSent = $state('N');
+  let qslSentVia = $state('');
+  let qslVia = $state('');
   let qslMsgSent = $state('');
   let lotwQslSent = $state('N');
   let eqslQslSent = $state('N');
@@ -388,16 +491,8 @@
   let newPresetName = $state('');
   let presetsPopoverEl = $state(null);
 
-  // Right-hand bottom card tab ('recent' | 'callbook')
-  let contextTab = $state('recent');
-
-  // User-pinnable activation fields right on the QSO tab
-  let pinnedFields = $state({
-    pota: false,
-    sota: false,
-    iota: false,
-    wwff: false
-  });
+  // User-pinnable fields right on the QSO tab (persisted to localStorage)
+  let pinnedFields = $state(loadStoredPinnedFields());
 
   let fieldErrors = $state({});
   let submitting = $state(false);
@@ -517,7 +612,9 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   });
 
-  let effectiveOperator = $derived(operatorCallsign || effectiveStationCallsign);
+  let effectiveOperator = $derived(
+    operatorOverride.trim().toUpperCase() || operatorCallsign || effectiveStationCallsign
+  );
 
   let isClubOperating = $derived(
     effectiveStationCallsign &&
@@ -612,7 +709,7 @@
     {
       id: 'awards',
       label: 'Awards',
-      count: [stateCode, county, iota, sotaRef, potaRef, wwffRef].filter((v) => v.trim()).length || undefined
+      count: [stateCode, county, iota, sotaRef, potaRef, wwffRef, dok, sig].filter((v) => v.trim()).length || undefined
     },
     {
       id: 'satellite',
@@ -633,20 +730,6 @@
       id: 'notes',
       label: 'Notes',
       dotVariant: comment.trim() || notes.trim() ? 'worked' : undefined
-    }
-  ]);
-
-  let contextTabs = $derived([
-    {
-      id: 'recent',
-      label: 'Recent QSOs',
-      count: displayRecentRows.length,
-      dotVariant: exactWorkedRows.length > 0 ? 'worked' : undefined
-    },
-    {
-      id: 'callbook',
-      label: 'Callbook',
-      dotVariant: callbookError ? 'alert' : liveCallbook ? 'confirmed' : undefined
     }
   ]);
 
@@ -1034,6 +1117,9 @@
     if (info.cq_zone && !String(cqZone).trim()) cqZone = String(info.cq_zone);
     if (info.itu_zone && !String(ituZone).trim()) ituZone = String(info.itu_zone);
     if (info.iota && !iota.trim()) iota = info.iota;
+    if (info.dok && !dok.trim()) dok = info.dok;
+    if (info.email && !partnerEmail.trim()) partnerEmail = info.email;
+    if (info.qsl_info && !qslVia.trim()) qslVia = info.qsl_info;
   }
 
   async function handleGridBlur() {
@@ -1154,10 +1240,16 @@
     }
   }
 
-  function syncDefaultRst(nextMode, nextSubmode, nextProp) {
+  function syncDefaultRst(nextMode, nextSubmode, nextProp, force = false) {
     const rst = defaultRst(nextMode, nextSubmode, nextProp);
-    rstSent = rst;
-    rstRcvd = rst;
+    if (force || !rstSentDirty) {
+      rstSent = rst;
+      if (force) rstSentDirty = false;
+    }
+    if (force || !rstRcvdDirty) {
+      rstRcvd = rst;
+      if (force) rstRcvdDirty = false;
+    }
   }
 
   function handleModeChange(event) {
@@ -1187,6 +1279,11 @@
 
   function togglePinnedField(key) {
     pinnedFields = { ...pinnedFields, [key]: !pinnedFields[key] };
+    try {
+      window.localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedFields));
+    } catch {
+      // Ignore storage quota errors.
+    }
   }
 
   function validateForm() {
@@ -1245,6 +1342,15 @@
     return `${qsoDate}T${timeNormalized}Z`;
   }
 
+  function buildUtcEndIso() {
+    const trimmed = qsoEndTime.trim();
+    if (!trimmed) return null;
+    if (!/^\d{2}:\d{2}(:\d{2})?$/.test(trimmed)) return null;
+    const endNormalized = trimmed.length === 5 ? `${trimmed}:00` : trimmed;
+    const baseDate = liveUtc ? new Date().toISOString().slice(0, 10) : qsoDate;
+    return `${baseDate}T${endNormalized}Z`;
+  }
+
   async function focusCallsignInput() {
     if (activeTab !== 'qso') {
       activeTab = 'qso';
@@ -1283,6 +1389,14 @@
       radioSelection && radioSelection !== '__custom__' ? radioSelection : null;
     const resolvedAntennaId =
       antennaSelection && antennaSelection !== '__custom__' ? antennaSelection : null;
+    const extraAdif = {};
+    if (sig.trim()) extraAdif.SIG = sig.trim().toUpperCase();
+    if (sigInfo.trim()) extraAdif.SIG_INFO = sigInfo.trim();
+    if (antPath) extraAdif.ANT_PATH = antPath;
+    if (partnerEmail.trim()) extraAdif.EMAIL = partnerEmail.trim();
+    if (antAz.trim()) extraAdif.ANT_AZ = antAz.trim();
+    if (antEl.trim()) extraAdif.ANT_EL = antEl.trim();
+
     const payload = {
       station_location_id: stationLocationId || selectedLocation?.id || '',
       explicit_equipment: true,
@@ -1293,6 +1407,7 @@
       tx_pwr: effectiveTxPwr,
       call: call.trim().toUpperCase(),
       qso_start: buildUtcIso(),
+      qso_end: buildUtcEndIso(),
       band,
       freq_hz: parsedHz,
       rx_band: rxBand,
@@ -1315,16 +1430,20 @@
       sota_ref: sotaRef.trim().toUpperCase(),
       pota_ref: potaRef.trim().toUpperCase(),
       wwff_ref: wwffRef.trim().toUpperCase(),
+      dok: dok.trim().toUpperCase(),
       prop_mode: propMode,
       sat_name: propMode === 'SAT' ? satName.trim().toUpperCase() : '',
       sat_mode: propMode === 'SAT' ? satMode : '',
       operator: effectiveOperator,
       qsl_sent: qslSent,
+      qsl_sent_via: qslSentVia,
+      qsl_via: qslVia.trim(),
       qsl_msg_sent: qslMsgSent.trim().slice(0, QSL_MSG_MAX_LEN),
       lotw_qsl_sent: lotwQslSent,
       eqsl_qsl_sent: eqslQslSent,
       comment: comment.trim(),
-      notes: notes.trim()
+      notes: notes.trim(),
+      extra_adif: Object.keys(extraAdif).length > 0 ? extraAdif : undefined
     };
 
     submitting = true;
@@ -1356,6 +1475,15 @@
       sotaRef = '';
       potaRef = '';
       wwffRef = '';
+      dok = '';
+      sig = '';
+      sigInfo = '';
+      antPath = '';
+      partnerEmail = '';
+      antAz = '';
+      antEl = '';
+      qsoEndTime = '';
+      qslVia = '';
       qslMsgSent = '';
       comment = '';
       notes = '';
@@ -1363,7 +1491,7 @@
       callbookError = '';
       callbookWarnings = [];
       workedMatches = [];
-      syncDefaultRst(mode, submode, propMode);
+      syncDefaultRst(mode, submode, propMode, true);
       fieldErrors = {};
       await Promise.allSettled([
         loadRecentQsos(activeLogbook.id),
@@ -1394,6 +1522,15 @@
     sotaRef = '';
     potaRef = '';
     wwffRef = '';
+    dok = '';
+    sig = '';
+    sigInfo = '';
+    antPath = '';
+    partnerEmail = '';
+    antAz = '';
+    antEl = '';
+    qsoEndTime = '';
+    qslVia = '';
     qslMsgSent = '';
     comment = '';
     notes = '';
@@ -1401,7 +1538,7 @@
     callbookError = '';
     callbookWarnings = [];
     workedMatches = [];
-    syncDefaultRst(mode, submode, propMode);
+    syncDefaultRst(mode, submode, propMode, true);
     fieldErrors = {};
     submitError = '';
     submitSuccess = '';
@@ -1419,7 +1556,9 @@
     propMode = '';
     satName = '';
     satMode = 'FM';
-    syncDefaultRst('FT8', '', '');
+    syncDefaultRst('FT8', '', '', true);
+    qsoEndTime = '';
+    operatorOverride = '';
     operatorName = '';
     qth = '';
     grid = '';
@@ -1433,7 +1572,16 @@
     sotaRef = '';
     potaRef = '';
     wwffRef = '';
+    dok = '';
+    sig = '';
+    sigInfo = '';
+    antPath = '';
+    partnerEmail = '';
+    antAz = '';
+    antEl = '';
     qslSent = 'N';
+    qslSentVia = '';
+    qslVia = '';
     qslMsgSent = '';
     lotwQslSent = 'N';
     eqslQslSent = 'N';
@@ -1644,10 +1792,7 @@
                 <button
                   type="button"
                   class="btn shrink-0"
-                  onclick={() => {
-                    contextTab = 'callbook';
-                    lookupCallbook(call, { populate: true });
-                  }}
+                  onclick={() => lookupCallbook(call, { populate: true })}
                   disabled={cleanTypedCall.length < 3 || callbookLoading}
                 >
                   {callbookLoading ? 'Looking up...' : 'Lookup'}
@@ -1724,8 +1869,8 @@
               {/if}
             </div>
 
-            <!-- UTC Date & Time -->
-            <div class="grid grid-cols-2 gap-2.5">
+            <!-- UTC Date, Start Time, and optional End Time -->
+            <div class="grid {liveUtc ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'} gap-2.5">
               <div class="field">
                 <label for="qso-date">UTC date</label>
                 <input
@@ -1741,7 +1886,7 @@
 
               <div class="field">
                 <div class="flex items-center justify-between gap-2">
-                  <label for="qso-time">UTC time</label>
+                  <label for="qso-time">{liveUtc ? 'UTC time' : 'Time on'}</label>
                   {#if !liveUtc}
                     <button
                       type="button"
@@ -1763,6 +1908,20 @@
                   aria-invalid={fieldErrors.qsoTime ? 'true' : undefined}
                 />
               </div>
+
+              {#if !liveUtc}
+                <div class="field">
+                  <label for="qso-time-off">Time off</label>
+                  <input
+                    id="qso-time-off"
+                    name="qso_end_time"
+                    type="text"
+                    class="input mono"
+                    placeholder="Optional"
+                    bind:value={qsoEndTime}
+                  />
+                </div>
+              {/if}
             </div>
             {#if fieldErrors.qsoTime}
               <span class="field-error -mt-2">{fieldErrors.qsoTime}</span>
@@ -1798,8 +1957,12 @@
                   aria-invalid={fieldErrors.band ? 'true' : undefined}
                   required
                 >
-                  {#each BANDS as item}
-                    <option value={item.name}>{item.name}</option>
+                  {#each BAND_GROUPS as group}
+                    <optgroup label={group.label}>
+                      {#each group.bands as item}
+                        <option value={item.name}>{item.name}</option>
+                      {/each}
+                    </optgroup>
                   {/each}
                 </select>
               </div>
@@ -1845,8 +2008,8 @@
               <span id="qso-freq-err" class="field-error -mt-2">{fieldErrors.freqMHz}</span>
             {/if}
 
-            <!-- RST Sent, RST Rcvd, Name, Gridsquare -->
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <!-- RST Sent & RST Rcvd -->
+            <div class="grid grid-cols-2 gap-2.5">
               <div class="field">
                 <label for="qso-rst-sent">RST sent</label>
                 <input
@@ -1854,7 +2017,11 @@
                   name="rst_sent"
                   type="text"
                   class="input mono"
-                  bind:value={rstSent}
+                  value={rstSent}
+                  oninput={(event) => {
+                    rstSent = event.currentTarget.value;
+                    rstSentDirty = true;
+                  }}
                 />
               </div>
 
@@ -1865,10 +2032,17 @@
                   name="rst_rcvd"
                   type="text"
                   class="input mono"
-                  bind:value={rstRcvd}
+                  value={rstRcvd}
+                  oninput={(event) => {
+                    rstRcvd = event.currentTarget.value;
+                    rstRcvdDirty = true;
+                  }}
                 />
               </div>
+            </div>
 
+            <!-- Name & QTH -->
+            <div class="grid grid-cols-2 gap-2.5">
               <div class="field">
                 <label for="qso-name">Name</label>
                 <input
@@ -1882,6 +2056,21 @@
               </div>
 
               <div class="field">
+                <label for="qso-qth-main">QTH</label>
+                <input
+                  id="qso-qth-main"
+                  name="qth_main"
+                  type="text"
+                  class="input"
+                  placeholder="City or town"
+                  bind:value={qth}
+                />
+              </div>
+            </div>
+
+            <!-- Gridsquare & Comment -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="field">
                 <label for="qso-grid">Gridsquare</label>
                 <input
                   id="qso-grid"
@@ -1892,6 +2081,18 @@
                   aria-describedby="locator_info"
                   bind:value={grid}
                   onblur={handleGridBlur}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-comment-main">Comment</label>
+                <input
+                  id="qso-comment-main"
+                  name="comment_main"
+                  type="text"
+                  class="input"
+                  placeholder="Optional QSO remarks"
+                  bind:value={comment}
                 />
               </div>
             </div>
@@ -1935,6 +2136,28 @@
 
               {#if anyPinned}
                 <div class="grid grid-cols-2 gap-2.5">
+                  {#if pinnedFields.station}
+                    <div class="field col-span-2">
+                      <label for="qso-pin-station">Station location</label>
+                      <select
+                        id="qso-pin-station"
+                        class="select"
+                        bind:value={stationLocationId}
+                        disabled={!stationLocations || stationLocations.length === 0}
+                      >
+                        {#if !stationLocations || stationLocations.length === 0}
+                          <option value="">Default station location</option>
+                        {:else}
+                          {#each stationLocations as loc}
+                            {@const locGrid = loc.gridsquare || loc.my_gridsquare}
+                            <option value={String(loc.id)}>
+                              {loc.name} ({loc.station_callsign}{locGrid ? `, ${locGrid}` : ''})
+                            </option>
+                          {/each}
+                        {/if}
+                      </select>
+                    </div>
+                  {/if}
                   {#if pinnedFields.pota}
                     <div class="field">
                       <label for="qso-pin-pota">POTA reference</label>
@@ -1979,6 +2202,30 @@
                       />
                     </div>
                   {/if}
+                  {#if pinnedFields.dok}
+                    <div class="field">
+                      <label for="qso-pin-dok">DOK</label>
+                      <input
+                        id="qso-pin-dok"
+                        type="text"
+                        class="input mono uppercase"
+                        placeholder="B12"
+                        bind:value={dok}
+                      />
+                    </div>
+                  {/if}
+                  {#if pinnedFields.sig}
+                    <div class="field">
+                      <label for="qso-pin-sig">SIG</label>
+                      <input
+                        id="qso-pin-sig"
+                        type="text"
+                        class="input mono uppercase"
+                        placeholder="GMA / BOTA"
+                        bind:value={sig}
+                      />
+                    </div>
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -2012,14 +2259,21 @@
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div class="field">
-                <label for="qso-radio">Radio</label>
+                <label for="qso-radio">Saved radio preset</label>
                 <select
                   id="qso-radio"
                   name="radio_id"
                   class="select"
                   value={radioSelection}
                   onchange={(event) => {
-                    radioSelection = event.currentTarget.value;
+                    const next = event.currentTarget.value;
+                    radioSelection = next;
+                    if (next && next !== '__custom__') {
+                      const found = radios.find((r) => String(r.id) === next);
+                      customMyRig = found?.name || '';
+                    } else if (!next) {
+                      customMyRig = '';
+                    }
                     equipmentTouched = true;
                   }}
                 >
@@ -2038,19 +2292,44 @@
                       {/each}
                     </optgroup>
                   {/if}
-                  <option value="__custom__">Custom...</option>
+                  <option value="__custom__">Custom / borrowed...</option>
                 </select>
               </div>
 
               <div class="field">
-                <label for="qso-antenna">Antenna</label>
+                <label for="qso-custom-rig">Radio (MY_RIG)</label>
+                <input
+                  id="qso-custom-rig"
+                  name="my_rig"
+                  type="text"
+                  class="input"
+                  maxlength="128"
+                  placeholder="Any rig (e.g. borrowed FT-991A)"
+                  value={radioSelection === '__custom__' ? customMyRig : selectedRadio?.name || customMyRig}
+                  oninput={(event) => {
+                    customMyRig = event.currentTarget.value;
+                    radioSelection = customMyRig.trim() ? '__custom__' : '';
+                    equipmentTouched = true;
+                  }}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-antenna">Saved antenna preset</label>
                 <select
                   id="qso-antenna"
                   name="antenna_id"
                   class="select"
                   value={antennaSelection}
                   onchange={(event) => {
-                    antennaSelection = event.currentTarget.value;
+                    const next = event.currentTarget.value;
+                    antennaSelection = next;
+                    if (next && next !== '__custom__') {
+                      const found = antennas.find((a) => String(a.id) === next);
+                      customMyAntenna = found?.name || '';
+                    } else if (!next) {
+                      customMyAntenna = '';
+                    }
                     equipmentTouched = true;
                   }}
                 >
@@ -2069,65 +2348,88 @@
                       {/each}
                     </optgroup>
                   {/if}
-                  <option value="__custom__">Custom...</option>
+                  <option value="__custom__">Custom / borrowed...</option>
                 </select>
               </div>
-            </div>
 
-            {#if radioSelection === '__custom__'}
               <div class="field">
-                <label for="qso-custom-rig">Custom radio (MY_RIG)</label>
-                <input
-                  id="qso-custom-rig"
-                  name="my_rig"
-                  type="text"
-                  class="input"
-                  maxlength="128"
-                  placeholder="Icom IC-7300"
-                  value={customMyRig}
-                  oninput={(event) => {
-                    customMyRig = event.currentTarget.value;
-                    equipmentTouched = true;
-                  }}
-                />
-              </div>
-            {/if}
-
-            {#if antennaSelection === '__custom__'}
-              <div class="field">
-                <label for="qso-custom-antenna">Custom antenna (MY_ANTENNA)</label>
+                <label for="qso-custom-antenna">Antenna (MY_ANTENNA)</label>
                 <input
                   id="qso-custom-antenna"
                   name="my_antenna"
                   type="text"
                   class="input"
                   maxlength="128"
-                  placeholder="40-10m EFHW"
-                  value={customMyAntenna}
+                  placeholder="Any antenna (e.g. club 3-el Yagi)"
+                  value={antennaSelection === '__custom__' ? customMyAntenna : selectedAntenna?.name || customMyAntenna}
                   oninput={(event) => {
                     customMyAntenna = event.currentTarget.value;
+                    antennaSelection = customMyAntenna.trim() ? '__custom__' : '';
                     equipmentTouched = true;
                   }}
                 />
               </div>
-            {/if}
+            </div>
 
-            <div class="field sm:max-w-[180px]">
-              <label for="qso-tx-pwr">Power (W)</label>
-              <input
-                id="qso-tx-pwr"
-                name="tx_pwr"
-                type="number"
-                step="any"
-                min="0"
-                class="input mono"
-                placeholder="100"
-                value={txPwr}
-                oninput={(event) => {
-                  txPwr = event.currentTarget.value;
-                  equipmentTouched = true;
-                }}
-              />
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-tx-pwr">Power (W)</label>
+                <input
+                  id="qso-tx-pwr"
+                  name="tx_pwr"
+                  type="number"
+                  step="any"
+                  min="0"
+                  class="input mono"
+                  placeholder="100"
+                  value={txPwr}
+                  oninput={(event) => {
+                    txPwr = event.currentTarget.value;
+                    equipmentTouched = true;
+                  }}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-operator-override">Operator callsign</label>
+                <input
+                  id="qso-operator-override"
+                  name="operator"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder={operatorCallsign || effectiveStationCallsign}
+                  bind:value={operatorOverride}
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-border-muted">
+              <div class="field">
+                <label for="qso-station-rx-band">RX band (split / cross-band)</label>
+                <select id="qso-station-rx-band" class="select mono" bind:value={rxBand}>
+                  <option value="">Same as TX</option>
+                  {#each BAND_GROUPS as group}
+                    <optgroup label={group.label}>
+                      {#each group.bands as item}
+                        <option value={item.name}>{item.name}</option>
+                      {/each}
+                    </optgroup>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-station-rx-freq">RX frequency (MHz)</label>
+                <input
+                  id="qso-station-rx-freq"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="Optional"
+                  value={rxFreqMHz}
+                  oninput={handleRxFreqInput}
+                />
+              </div>
             </div>
 
             <div class="rounded-md border border-border-muted bg-subtle p-3">
@@ -2329,6 +2631,63 @@
                   bind:value={wwffRef}
                 />
               </div>
+
+              <div class="field">
+                <label for="qso-dok">DOK</label>
+                <input
+                  id="qso-dok"
+                  name="dok"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="B12"
+                  bind:value={dok}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-ant-path">Antenna path</label>
+                <select id="qso-ant-path" name="ant_path" class="select" bind:value={antPath}>
+                  {#each ANT_PATH_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-sig">SIG (special interest)</label>
+                <input
+                  id="qso-sig"
+                  name="sig"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="GMA / BOTA"
+                  bind:value={sig}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-sig-info">SIG info</label>
+                <input
+                  id="qso-sig-info"
+                  name="sig_info"
+                  type="text"
+                  class="input"
+                  placeholder="Reference or details"
+                  bind:value={sigInfo}
+                />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="qso-email">Partner email</label>
+              <input
+                id="qso-email"
+                name="email"
+                type="email"
+                class="input"
+                placeholder="operator@example.com"
+                bind:value={partnerEmail}
+              />
             </div>
           </div>
         {:else if activeTab === 'satellite'}
@@ -2386,8 +2745,12 @@
                 <label for="qso-rx-band">RX band</label>
                 <select id="qso-rx-band" name="rx_band" class="select mono" bind:value={rxBand}>
                   <option value="">Same as TX</option>
-                  {#each BANDS as item}
-                    <option value={item.name}>{item.name}</option>
+                  {#each BAND_GROUPS as group}
+                    <optgroup label={group.label}>
+                      {#each group.bands as item}
+                        <option value={item.name}>{item.name}</option>
+                      {/each}
+                    </optgroup>
                   {/each}
                 </select>
               </div>
@@ -2409,17 +2772,70 @@
                   <span class="field-error">{fieldErrors.rxFreqMHz}</span>
                 {/if}
               </div>
+
+              <div class="field">
+                <label for="qso-ant-az">Antenna azimuth (°)</label>
+                <input
+                  id="qso-ant-az"
+                  name="ant_az"
+                  type="number"
+                  min="0"
+                  max="360"
+                  step="any"
+                  class="input mono"
+                  placeholder="0–360"
+                  bind:value={antAz}
+                />
+              </div>
+
+              <div class="field">
+                <label for="qso-ant-el">Antenna elevation (°)</label>
+                <input
+                  id="qso-ant-el"
+                  name="ant_el"
+                  type="number"
+                  min="-90"
+                  max="90"
+                  step="any"
+                  class="input mono"
+                  placeholder="0–90"
+                  bind:value={antEl}
+                />
+              </div>
             </div>
           </div>
         {:else if activeTab === 'qsl'}
           <div id="panel-qsl" role="tabpanel" aria-labelledby="tab-qsl" class="flex flex-col gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="field">
+                <label for="qso-qsl-sent">Paper QSL sent</label>
+                <select id="qso-qsl-sent" name="qsl_sent" class="select" bind:value={qslSent}>
+                  {#each PAPER_QSL_SENT_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="qso-qsl-sent-via">Paper QSL sent via</label>
+                <select id="qso-qsl-sent-via" name="qsl_sent_via" class="select" bind:value={qslSentVia}>
+                  {#each QSL_VIA_METHOD_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+
             <div class="field">
-              <label for="qso-qsl-sent">Paper QSL sent</label>
-              <select id="qso-qsl-sent" name="qsl_sent" class="select" bind:value={qslSent}>
-                {#each PAPER_QSL_SENT_OPTIONS as opt}
-                  <option value={opt.value}>{opt.label}</option>
-                {/each}
-              </select>
+              <label for="qso-qsl-via">QSL via / manager</label>
+              <input
+                id="qso-qsl-via"
+                name="qsl_via"
+                type="text"
+                class="input"
+                placeholder="LoTW, Direct, Bureau, or QSL manager callsign"
+                bind:value={qslVia}
+              />
             </div>
 
             <div class="field">
@@ -2571,24 +2987,17 @@
         </div>
       </section>
 
-      <!-- Tabbed right-hand bottom card: Recent QSOs | Callbook -->
-      <section class="card overflow-hidden" aria-label="Recent contacts and callbook">
-        <div class="px-4 pt-2 bg-subtle border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
-          <TabBar
-            tabs={contextTabs}
-            active={contextTab}
-            compact={true}
-            ariaLabel="Context views"
-            onSelect={(id) => (contextTab = id)}
-          />
-
-          <div class="pb-1.5 inline-flex items-center gap-2">
-            {#if contextTab === 'recent' && exactWorkedRows.length > 0}
-              <StatusBadge
-                variant="worked"
-                label={`${exactWorkedRows.length} worked before (${cleanTypedCall})`}
-              />
-            {:else if contextTab === 'callbook' && liveCallbook}
+      <!-- Callbook Lookup Card (always visible alongside previous contacts) -->
+      <section class="card overflow-hidden" aria-labelledby="workbench-callbook-heading">
+        <div class="px-4 py-2.5 bg-subtle border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
+          <div class="inline-flex items-center gap-2">
+            <h2 id="workbench-callbook-heading" class="text-sm font-semibold text-ink">Callbook</h2>
+            {#if liveCallbook?.source}
+              <span class="text-xs text-muted">({liveCallbook.source})</span>
+            {/if}
+          </div>
+          <div class="inline-flex items-center gap-2">
+            {#if liveCallbook}
               <button
                 type="button"
                 class="btn btn-sm"
@@ -2596,214 +3005,235 @@
               >
                 Fill empty fields
               </button>
+            {:else if cleanTypedCall.length >= 3}
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => lookupCallbook(call, { populate: true })}
+                disabled={callbookLoading}
+              >
+                {callbookLoading ? 'Looking up...' : 'Lookup'}
+              </button>
             {/if}
           </div>
         </div>
 
-        {#if contextTab === 'recent'}
-          <div id="panel-recent" role="tabpanel" aria-labelledby="tab-recent">
-            {#if recentLoading && recentQsos.length === 0}
-              <div class="p-4">
-                <StateBox
-                  state="loading"
-                  title="Loading recent contacts"
-                  message="Fetching the latest logged QSOs for this logbook."
-                />
-              </div>
-            {:else if recentError}
-              <div class="p-4">
-                <StateBox
-                  state="error"
-                  title="Could not load recent contacts"
-                  message={recentError}
-                  onRetry={() => loadRecentQsos(activeLogbook?.id || '')}
-                />
-              </div>
-            {:else if displayRecentRows.length === 0}
-              <div class="p-4">
-                <StateBox
-                  state="empty"
-                  title="No contacts logged yet"
-                  message="Save your first QSO on the left and it will appear here right away."
-                />
-              </div>
-            {:else}
-              <div class="overflow-x-auto">
-                <table class="data-table text-xs">
-                  <thead>
-                    <tr>
-                      <th scope="col">UTC</th>
-                      <th scope="col">Callsign</th>
-                      <th scope="col">Band / Mode</th>
-                      <th scope="col" class="hidden sm:table-cell">RST S/R</th>
-                      <th scope="col" class="hidden md:table-cell">Grid</th>
-                      <th scope="col" class="hidden lg:table-cell">Entity</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each displayRecentRows as entry (entry.qso.id)}
-                      {@const item = entry.qso}
-                      <tr class={entry.matched ? 'bg-worked-bg/60' : ''}>
-                        <td class="mono whitespace-nowrap text-muted">
-                          {formatUtcCompact(item.qso_start)}
-                        </td>
-                        <td>
-                          <div class="inline-flex items-center gap-1.5">
-                            <span class="callsign text-ink">{item.call}</span>
-                            {#if entry.matched}
-                              <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/35 text-[11px] font-semibold">
-                                Worked
-                              </span>
-                            {/if}
-                          </div>
-                        </td>
-                        <td class="mono whitespace-nowrap">
-                          <span class="font-medium text-ink">{item.band}</span>
-                          <span class="text-muted ml-1">{item.submode || item.mode}</span>
-                        </td>
-                        <td class="mono hidden sm:table-cell whitespace-nowrap">
-                          {item.rst_sent || '--'} / {item.rst_rcvd || '--'}
-                        </td>
-                        <td class="mono hidden md:table-cell whitespace-nowrap text-muted">
-                          {item.grid || '--'}
-                        </td>
-                        <td class="hidden lg:table-cell">
-                          <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                            <FlagIcon code={item.country_code} name={item.country} />
-                            <span class="truncate max-w-[140px]">{item.country || '--'}</span>
-                          </span>
-                        </td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
+        <div class="p-4 flex flex-col gap-3">
+          {#if callbookError}
+            <div class="alert alert-warning py-2 px-3 text-xs" role="status">
+              <p>{callbookError}</p>
+            </div>
+            {#if callbookWarnings.length > 0}
+              <div class="p-2.5 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink flex flex-col gap-1" role="alert">
+                {#each callbookWarnings as warn}
+                  <p class="m-0">{warn}</p>
+                {/each}
               </div>
             {/if}
+          {:else if callbookLoading && !liveCallbook}
+            <p class="text-sm text-muted">Looking up {cleanTypedCall}...</p>
+          {:else if liveCallbook}
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex items-center gap-2">
+                <FlagIcon code={liveCallbook.country_code} name={liveCallbook.country} />
+                <span class="callsign text-base text-ink">{liveCallbook.callsign}</span>
+                <span class="text-sm text-muted">{liveCallbook.country || '--'}</span>
+              </div>
+              <div class="inline-flex items-center gap-1.5">
+                <ActivityIndicator
+                  service="LoTW"
+                  lastSeen={activityForCall.lotw_last_upload}
+                  showDate={true}
+                />
+                <ActivityIndicator
+                  service="eQSL"
+                  lastSeen={activityForCall.eqsl_last_upload}
+                  ag={Boolean(activityForCall.eqsl_ag)}
+                  showDate={true}
+                />
+              </div>
+            </div>
+
+            {#if liveCallbook.warnings?.length > 0}
+              <div class="p-2.5 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink flex flex-col gap-1" role="alert">
+                {#each liveCallbook.warnings as warn}
+                  <p class="m-0">{warn}</p>
+                {/each}
+              </div>
+            {/if}
+
+            <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
+              <div>
+                <dt class="text-xs text-muted">Name</dt>
+                <dd class="m-0 font-medium text-ink">{liveCallbook.name || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">QTH</dt>
+                <dd class="m-0 font-medium text-ink">
+                  {[liveCallbook.qth, liveCallbook.state].filter(Boolean).join(', ') || '--'}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Grid</dt>
+                <dd class="m-0 mono font-medium text-ink">{liveCallbook.grid || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
+                <dd class="m-0 mono font-medium text-ink">
+                  {liveCallbook.dxcc || '--'} / {liveCallbook.cq_zone || '--'} / {liveCallbook.itu_zone || '--'}
+                </dd>
+              </div>
+              {#if liveCallbook.iota}
+                <div>
+                  <dt class="text-xs text-muted">IOTA</dt>
+                  <dd class="m-0 mono font-medium text-ink">{liveCallbook.iota}</dd>
+                </div>
+              {/if}
+              {#if liveCallbook.dok}
+                <div>
+                  <dt class="text-xs text-muted">DOK</dt>
+                  <dd class="m-0 mono font-medium text-ink">{liveCallbook.dok}</dd>
+                </div>
+              {/if}
+              {#if liveCallbook.qsl_info}
+                <div class="col-span-2">
+                  <dt class="text-xs text-muted">QSL info</dt>
+                  <dd class="m-0 text-ink">{liveCallbook.qsl_info}</dd>
+                </div>
+              {/if}
+            </dl>
+          {:else if cleanTypedCall.length >= 3 && callbookPreview}
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex items-center gap-2">
+                <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
+                <span class="callsign text-base text-ink">{cleanTypedCall}</span>
+                <span class="text-sm text-muted">{callbookPreview.country || '--'}</span>
+              </div>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => lookupCallbook(call, { populate: true })}
+                disabled={callbookLoading}
+              >
+                Run live lookup
+              </button>
+            </div>
+            <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
+              <div>
+                <dt class="text-xs text-muted">Name</dt>
+                <dd class="m-0 font-medium text-ink">{callbookPreview.name || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Grid</dt>
+                <dd class="m-0 mono font-medium text-ink">{callbookPreview.grid || '--'}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
+                <dd class="m-0 mono font-medium text-ink">
+                  {callbookPreview.dxcc || '--'} / {callbookPreview.cq_zone || '--'} / {callbookPreview.itu_zone || '--'}
+                </dd>
+              </div>
+            </dl>
+          {:else}
+            <p class="text-xs text-muted m-0">
+              Enter a callsign and click Lookup (or enable Auto) to view operator details here.
+            </p>
+          {/if}
+        </div>
+      </section>
+
+      <!-- Recent & Worked-Before Contacts Card -->
+      <section class="card overflow-hidden" aria-labelledby="workbench-recent-heading">
+        <div class="px-4 py-2.5 bg-subtle border-b border-border-muted flex flex-wrap items-center justify-between gap-2">
+          <div class="inline-flex items-center gap-2">
+            <h2 id="workbench-recent-heading" class="text-sm font-semibold text-ink">
+              {exactWorkedRows.length > 0 ? `Previous contacts with ${cleanTypedCall}` : 'Recent contacts'}
+            </h2>
+            <span class="text-xs mono text-muted">({displayRecentRows.length})</span>
+          </div>
+          {#if exactWorkedRows.length > 0}
+            <StatusBadge
+              variant="worked"
+              label={`${exactWorkedRows.length} worked before`}
+            />
+          {/if}
+        </div>
+
+        {#if recentLoading && recentQsos.length === 0}
+          <div class="p-4">
+            <StateBox
+              state="loading"
+              title="Loading recent contacts"
+              message="Fetching the latest logged QSOs for this logbook."
+            />
+          </div>
+        {:else if recentError}
+          <div class="p-4">
+            <StateBox
+              state="error"
+              title="Could not load recent contacts"
+              message={recentError}
+              onRetry={() => loadRecentQsos(activeLogbook?.id || '')}
+            />
+          </div>
+        {:else if displayRecentRows.length === 0}
+          <div class="p-4">
+            <StateBox
+              state="empty"
+              title="No contacts logged yet"
+              message="Save your first QSO on the left and it will appear here right away."
+            />
           </div>
         {:else}
-          <div id="panel-callbook" role="tabpanel" aria-labelledby="tab-callbook" class="p-4 flex flex-col gap-3">
-            {#if callbookError}
-              <div class="alert alert-warning py-2 px-3 text-xs" role="status">
-                <p>{callbookError}</p>
-              </div>
-              {#if callbookWarnings.length > 0}
-                <div class="p-2.5 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink flex flex-col gap-1" role="alert">
-                  {#each callbookWarnings as warn}
-                    <p class="m-0">{warn}</p>
-                  {/each}
-                </div>
-              {/if}
-            {:else if callbookLoading && !liveCallbook}
-              <p class="text-sm text-muted">Looking up {cleanTypedCall}...</p>
-            {:else if liveCallbook}
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="inline-flex items-center gap-2">
-                  <FlagIcon code={liveCallbook.country_code} name={liveCallbook.country} />
-                  <span class="callsign text-base text-ink">{liveCallbook.callsign}</span>
-                  <span class="text-sm text-muted">{liveCallbook.country || '--'}</span>
-                  {#if liveCallbook.source}
-                    <span class="text-xs text-muted">({liveCallbook.source})</span>
-                  {/if}
-                </div>
-                <div class="inline-flex items-center gap-1.5">
-                  <ActivityIndicator
-                    service="LoTW"
-                    lastSeen={activityForCall.lotw_last_upload}
-                    showDate={true}
-                  />
-                  <ActivityIndicator
-                    service="eQSL"
-                    lastSeen={activityForCall.eqsl_last_upload}
-                    ag={Boolean(activityForCall.eqsl_ag)}
-                    showDate={true}
-                  />
-                </div>
-              </div>
-
-              {#if liveCallbook.warnings?.length > 0}
-                <div class="p-2.5 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink flex flex-col gap-1" role="alert">
-                  {#each liveCallbook.warnings as warn}
-                    <p class="m-0">{warn}</p>
-                  {/each}
-                </div>
-              {/if}
-
-              <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
-                <div>
-                  <dt class="text-xs text-muted">Name</dt>
-                  <dd class="m-0 font-medium text-ink">{liveCallbook.name || '--'}</dd>
-                </div>
-                <div>
-                  <dt class="text-xs text-muted">QTH</dt>
-                  <dd class="m-0 font-medium text-ink">
-                    {[liveCallbook.qth, liveCallbook.state].filter(Boolean).join(', ') || '--'}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-xs text-muted">Grid</dt>
-                  <dd class="m-0 mono font-medium text-ink">{liveCallbook.grid || '--'}</dd>
-                </div>
-                <div>
-                  <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
-                  <dd class="m-0 mono font-medium text-ink">
-                    {liveCallbook.dxcc || '--'} / {liveCallbook.cq_zone || '--'} / {liveCallbook.itu_zone || '--'}
-                  </dd>
-                </div>
-                {#if liveCallbook.iota}
-                  <div>
-                    <dt class="text-xs text-muted">IOTA</dt>
-                    <dd class="m-0 mono font-medium text-ink">{liveCallbook.iota}</dd>
-                  </div>
-                {/if}
-                {#if liveCallbook.qsl_info}
-                  <div class="col-span-2">
-                    <dt class="text-xs text-muted">QSL info</dt>
-                    <dd class="m-0 text-ink">{liveCallbook.qsl_info}</dd>
-                  </div>
-                {/if}
-              </dl>
-            {:else if cleanTypedCall.length >= 3 && callbookPreview}
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="inline-flex items-center gap-2">
-                  <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
-                  <span class="callsign text-base text-ink">{cleanTypedCall}</span>
-                  <span class="text-sm text-muted">{callbookPreview.country || '--'}</span>
-                  {#if callbookPreview.source}
-                    <span class="text-xs text-muted">({callbookPreview.source})</span>
-                  {/if}
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={() => lookupCallbook(call, { populate: true })}
-                  disabled={callbookLoading}
-                >
-                  Run live lookup
-                </button>
-              </div>
-              <dl class="m-0 pt-2.5 border-t border-border-muted grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
-                <div>
-                  <dt class="text-xs text-muted">Name</dt>
-                  <dd class="m-0 font-medium text-ink">{callbookPreview.name || '--'}</dd>
-                </div>
-                <div>
-                  <dt class="text-xs text-muted">Grid</dt>
-                  <dd class="m-0 mono font-medium text-ink">{callbookPreview.grid || '--'}</dd>
-                </div>
-                <div>
-                  <dt class="text-xs text-muted">DXCC / CQ / ITU</dt>
-                  <dd class="m-0 mono font-medium text-ink">
-                    {callbookPreview.dxcc || '--'} / {callbookPreview.cq_zone || '--'} / {callbookPreview.itu_zone || '--'}
-                  </dd>
-                </div>
-              </dl>
-            {:else}
-              <StateBox
-                state="empty"
-                title="No callbook lookup yet"
-                message="Enter a callsign and click Lookup (or enable Auto) to view operator details here."
-              />
-            {/if}
+          <div class="overflow-x-auto">
+            <table class="data-table text-xs">
+              <thead>
+                <tr>
+                  <th scope="col">UTC</th>
+                  <th scope="col">Callsign</th>
+                  <th scope="col">Band / Mode</th>
+                  <th scope="col" class="hidden sm:table-cell">RST S/R</th>
+                  <th scope="col" class="hidden md:table-cell">Grid</th>
+                  <th scope="col" class="hidden lg:table-cell">Entity</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each displayRecentRows as entry (entry.qso.id)}
+                  {@const item = entry.qso}
+                  <tr class={entry.matched ? 'bg-worked-bg/60' : ''}>
+                    <td class="mono whitespace-nowrap text-muted">
+                      {formatUtcCompact(item.qso_start)}
+                    </td>
+                    <td>
+                      <div class="inline-flex items-center gap-1.5">
+                        <span class="callsign text-ink">{item.call}</span>
+                        {#if entry.matched}
+                          <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/35 text-[11px] font-semibold">
+                            Worked
+                          </span>
+                        {/if}
+                      </div>
+                    </td>
+                    <td class="mono whitespace-nowrap">
+                      <span class="font-medium text-ink">{item.band}</span>
+                      <span class="text-muted ml-1">{item.submode || item.mode}</span>
+                    </td>
+                    <td class="mono hidden sm:table-cell whitespace-nowrap">
+                      {item.rst_sent || '--'} / {item.rst_rcvd || '--'}
+                    </td>
+                    <td class="mono hidden md:table-cell whitespace-nowrap text-muted">
+                      {item.grid || '--'}
+                    </td>
+                    <td class="hidden lg:table-cell">
+                      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <FlagIcon code={item.country_code} name={item.country} />
+                        <span class="truncate max-w-[140px]">{item.country || '--'}</span>
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
           </div>
         {/if}
       </section>

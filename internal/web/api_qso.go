@@ -586,7 +586,9 @@ func (s *server) handleBulkEditQSOs(w http.ResponseWriter, r *http.Request) {
 		StationLocationID      string   `json:"station_location_id"`
 		ReapplyStationSnapshot bool     `json:"reapply_station_snapshot"`
 		RadioID                *string  `json:"radio_id"`
+		MyRig                  *string  `json:"my_rig"`
 		AntennaID              *string  `json:"antenna_id"`
+		MyAntenna              *string  `json:"my_antenna"`
 		PowerWatts             *float64 `json:"power_watts"`
 		PropMode               *string  `json:"prop_mode"`
 		ContestID              *string  `json:"contest_id"`
@@ -613,18 +615,28 @@ func (s *server) handleBulkEditQSOs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var validateRadioID, validateAntennaID *string
-	if req.RadioID != nil {
+	if req.RadioID != nil || req.MyRig != nil {
 		patch.SetRadio = true
-		if trimmed := strings.TrimSpace(*req.RadioID); trimmed != "" {
-			patch.RadioID = &trimmed
-			validateRadioID = &trimmed
+		if req.RadioID != nil {
+			if trimmed := strings.TrimSpace(*req.RadioID); trimmed != "" {
+				patch.RadioID = &trimmed
+				validateRadioID = &trimmed
+			}
+		}
+		if req.MyRig != nil {
+			patch.MyRig = strings.TrimSpace(*req.MyRig)
 		}
 	}
-	if req.AntennaID != nil {
+	if req.AntennaID != nil || req.MyAntenna != nil {
 		patch.SetAntenna = true
-		if trimmed := strings.TrimSpace(*req.AntennaID); trimmed != "" {
-			patch.AntennaID = &trimmed
-			validateAntennaID = &trimmed
+		if req.AntennaID != nil {
+			if trimmed := strings.TrimSpace(*req.AntennaID); trimmed != "" {
+				patch.AntennaID = &trimmed
+				validateAntennaID = &trimmed
+			}
+		}
+		if req.MyAntenna != nil {
+			patch.MyAntenna = strings.TrimSpace(*req.MyAntenna)
 		}
 	}
 

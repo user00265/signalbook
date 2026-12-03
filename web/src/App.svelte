@@ -140,7 +140,7 @@
   let theme = $state(initialTheme());
   let publicOQRS = $state(typeof window !== 'undefined' ? parsePublicOQRSPath(window.location.pathname) : null);
   let currentRoute = $state(typeof window !== 'undefined' ? routeFromPath(window.location.pathname) : 'dashboard');
-  let openMenu = $state(''); // '' | 'logbook' | 'qso' | 'analytics' | 'awards' | 'tools' | 'active-logbook' | 'operator'
+  let openMenu = $state(''); // '' | 'logbook' | 'qso' | 'analytics' | 'awards' | 'tools' | 'operator'
   let mobileNavOpen = $state(false);
   let utcNow = $state(formatUtcNow(new Date()));
   let headerEl = $state(null);
@@ -1773,7 +1773,7 @@
           </nav>
         </div>
 
-        <!-- Right: Callsign quick-search, active logbook, UTC clock, theme toggle, operator menu -->
+        <!-- Right: Callsign quick-search, UTC clock, theme toggle, operator menu -->
         <div class="flex items-center gap-2 min-w-0">
           <!-- Compact callsign quick-search -->
           <form class="hidden md:flex items-center" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
@@ -1815,127 +1815,31 @@
             {/if}
           </button>
 
-          <!-- Active Logbook / Station / Radio context selector -->
-          <div class="relative hidden sm:block">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-surface hover:bg-subtle text-xs text-ink cursor-pointer transition-colors max-w-[260px]"
-              aria-expanded={openMenu === 'active-logbook'}
-              aria-haspopup="true"
-              aria-label="Select active logbook, station, and radio"
-              onclick={() => toggleMenu('active-logbook')}
-            >
-              {#if activeLogbook}
-                <span class="mono font-semibold text-confirmed shrink-0">
-                  {activeLocation?.station_callsign || activeLogbook.callsign}
-                </span>
-                <span class="truncate text-muted hidden xl:inline">
-                  {activeLocation?.name ? `${activeLogbook.name} · ${activeLocation.name}` : activeLogbook.name}
-                </span>
-              {:else}
-                <span class="truncate text-muted">All logbooks</span>
-              {/if}
-              <ChevronDown class="w-3.5 h-3.5 opacity-70 shrink-0" aria-hidden="true" />
-            </button>
-
-            {#if openMenu === 'active-logbook'}
-              <div
-                class="absolute right-0 top-full mt-1.5 w-80 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-3 z-50 flex flex-col gap-3"
-              >
-                <div class="field">
-                  <label for="ctx-active-logbook" class="text-xs font-medium text-muted">Active logbook</label>
-                  <select
-                    id="ctx-active-logbook"
-                    class="select"
-                    value={String(activeLogbook?.id || '')}
-                    onchange={(e) => selectActiveLogbook(e.currentTarget.value)}
-                  >
-                    {#each logbooks as lb (lb.id)}
-                      <option value={String(lb.id)}>
-                        {lb.callsign} — {lb.name}
-                      </option>
-                    {/each}
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label for="ctx-active-station" class="text-xs font-medium text-muted">Active station</label>
-                  <select
-                    id="ctx-active-station"
-                    class="select"
-                    value={activeLocationId === ALL_STATIONS_SENTINEL ? ALL_STATIONS_SENTINEL : String(activeLocation?.id || ALL_STATIONS_SENTINEL)}
-                    onchange={(e) => selectActiveLocation(e.currentTarget.value)}
-                  >
-                    <option value={ALL_STATIONS_SENTINEL}>All stations in logbook</option>
-                    {#each activeStationLocations as loc (loc.id)}
-                      <option value={String(loc.id)}>
-                        {loc.station_callsign} — {loc.name}{loc.gridsquare ? ` (${loc.gridsquare})` : ''}
-                      </option>
-                    {/each}
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label for="ctx-active-radio" class="text-xs font-medium text-muted">Active radio</label>
-                  <select
-                    id="ctx-active-radio"
-                    class="select"
-                    value={String(activeRadio?.id || '')}
-                    onchange={(e) => selectActiveRadio(e.currentTarget.value)}
-                  >
-                    <option value="">Station default / none</option>
-                    {#each activeRadios as r (r.id)}
-                      <option value={String(r.id)}>
-                        {r.name}{r.model ? ` (${r.model})` : ''}
-                      </option>
-                    {/each}
-                  </select>
-                </div>
-
-                <div class="pt-2 border-t border-border-muted flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onclick={() => navigateToRoute('settings', { settingsTab: 'logbooks' })}
-                  >
-                    Manage logbooks
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    onclick={() => {
-                      openMenu = '';
-                    }}
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            {/if}
-          </div>
-
           <!-- Operator menu -->
           <div class="relative hidden lg:block">
             <button
               type="button"
-              class="inline-flex items-center gap-1 h-8 px-2 rounded-md border border-border text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
+              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
                 ? 'bg-confirmed-bg border-confirmed text-confirmed font-semibold'
                 : 'bg-surface hover:bg-subtle text-ink'}"
               aria-expanded={openMenu === 'operator'}
               aria-haspopup="true"
-              aria-label="Operator account menu"
+              aria-label="Operator account and active station menu"
               title={`${operatorDisplayName}${operatorDisplayName !== operatorCallsign ? ` (${operatorCallsign})` : ''}`}
               onclick={() => toggleMenu('operator')}
             >
-              <User class="w-4 h-4" aria-hidden="true" />
-              <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
+              <User class="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span class="mono font-semibold whitespace-nowrap">
+                {activeLocation?.station_callsign || activeLogbook?.callsign || operatorCallsign}
+              </span>
+              <ChevronDown class="w-3.5 h-3.5 opacity-70 shrink-0" aria-hidden="true" />
             </button>
 
             {#if openMenu === 'operator'}
               <div
-                class="absolute right-0 top-full mt-1.5 w-56 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                class="absolute right-0 top-full mt-1.5 w-80 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
               >
-                <div class="px-2.5 py-1.5 border-b border-border-muted mb-1">
+                <div class="px-2.5 py-1.5 border-b border-border-muted">
                   <div class="font-semibold text-sm text-ink truncate">{operatorDisplayName}</div>
                   {#if operatorDisplayName !== operatorCallsign}
                     <div class="mono text-xs text-muted">{operatorCallsign}</div>
@@ -1944,6 +1848,59 @@
                     <div class="text-xs text-muted mono">Version {appVersion}</div>
                   {/if}
                 </div>
+
+                <div class="px-2.5 py-2.5 border-b border-border-muted mb-1 flex flex-col gap-2.5">
+                  <div class="field">
+                    <label for="ctx-active-logbook" class="text-xs font-medium text-muted">Active logbook</label>
+                    <select
+                      id="ctx-active-logbook"
+                      class="select"
+                      value={String(activeLogbook?.id || '')}
+                      onchange={(e) => selectActiveLogbook(e.currentTarget.value)}
+                    >
+                      {#each logbooks as lb (lb.id)}
+                        <option value={String(lb.id)}>
+                          {lb.callsign} — {lb.name}
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label for="ctx-active-station" class="text-xs font-medium text-muted">Active station</label>
+                    <select
+                      id="ctx-active-station"
+                      class="select"
+                      value={activeLocationId === ALL_STATIONS_SENTINEL ? ALL_STATIONS_SENTINEL : String(activeLocation?.id || ALL_STATIONS_SENTINEL)}
+                      onchange={(e) => selectActiveLocation(e.currentTarget.value)}
+                    >
+                      <option value={ALL_STATIONS_SENTINEL}>All stations in logbook</option>
+                      {#each activeStationLocations as loc (loc.id)}
+                        <option value={String(loc.id)}>
+                          {loc.station_callsign} — {loc.name}{loc.gridsquare ? ` (${loc.gridsquare})` : ''}
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label for="ctx-active-radio" class="text-xs font-medium text-muted">Active radio</label>
+                    <select
+                      id="ctx-active-radio"
+                      class="select"
+                      value={String(activeRadio?.id || '')}
+                      onchange={(e) => selectActiveRadio(e.currentTarget.value)}
+                    >
+                      <option value="">Station default / none</option>
+                      {#each activeRadios as r (r.id)}
+                        <option value={String(r.id)}>
+                          {r.name}{r.model ? ` (${r.model})` : ''}
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
+                </div>
+
                 {#each OPERATOR_MENU_ITEMS as item}
                   <button
                     type="button"
@@ -2004,17 +1961,54 @@
           </form>
 
           {#if logbooks.length > 0}
-            <div class="field sm:hidden">
-              <label for="mobile-logbook-select">Active logbook</label>
-              <select
-                id="mobile-logbook-select"
-                class="select"
-                bind:value={activeLogbookId}
-              >
-                {#each logbooks as lb}
-                  <option value={String(lb.id)}>{lb.callsign} ({lb.name})</option>
-                {/each}
-              </select>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pb-3 border-b border-border-muted">
+              <div class="field">
+                <label for="mobile-logbook-select" class="text-xs font-medium text-muted">Active logbook</label>
+                <select
+                  id="mobile-logbook-select"
+                  class="select"
+                  value={String(activeLogbook?.id || '')}
+                  onchange={(e) => selectActiveLogbook(e.currentTarget.value)}
+                >
+                  {#each logbooks as lb (lb.id)}
+                    <option value={String(lb.id)}>{lb.callsign} — {lb.name}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="mobile-station-select" class="text-xs font-medium text-muted">Active station</label>
+                <select
+                  id="mobile-station-select"
+                  class="select"
+                  value={activeLocationId === ALL_STATIONS_SENTINEL ? ALL_STATIONS_SENTINEL : String(activeLocation?.id || ALL_STATIONS_SENTINEL)}
+                  onchange={(e) => selectActiveLocation(e.currentTarget.value)}
+                >
+                  <option value={ALL_STATIONS_SENTINEL}>All stations in logbook</option>
+                  {#each activeStationLocations as loc (loc.id)}
+                    <option value={String(loc.id)}>
+                      {loc.station_callsign} — {loc.name}{loc.gridsquare ? ` (${loc.gridsquare})` : ''}
+                    </option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="mobile-radio-select" class="text-xs font-medium text-muted">Active radio</label>
+                <select
+                  id="mobile-radio-select"
+                  class="select"
+                  value={String(activeRadio?.id || '')}
+                  onchange={(e) => selectActiveRadio(e.currentTarget.value)}
+                >
+                  <option value="">Station default / none</option>
+                  {#each activeRadios as r (r.id)}
+                    <option value={String(r.id)}>
+                      {r.name}{r.model ? ` (${r.model})` : ''}
+                    </option>
+                  {/each}
+                </select>
+              </div>
             </div>
           {/if}
 

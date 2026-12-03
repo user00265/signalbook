@@ -1,5 +1,5 @@
 <script>
-  import { BookOpen, Download, FolderInput, ListFilter, Mail, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2, Undo2, X } from '@lucide/svelte';
+  import { BookOpen, Check, Copy, Download, ExternalLink, FolderInput, Image, ListFilter, Mail, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, Undo2, X } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { formatDateTime, formatDistance } from '../lib/format.js';
   import { gridPathInfo, gridToLatLon } from '../lib/geo.js';
@@ -33,8 +33,10 @@
   ];
 
   const DETAIL_TABS = [
+    { id: 'detail-qsl', label: 'QSL & Sync' },
     { id: 'detail-station', label: 'Station snapshot' },
-    { id: 'detail-notes', label: 'Notes' }
+    { id: 'detail-notes', label: 'Notes' },
+    { id: 'detail-cards', label: 'QSL Cards' }
   ];
 
   const QSL_CODE_LABELS = {
@@ -42,7 +44,59 @@
     N: 'No',
     R: 'Requested',
     Q: 'Queued',
-    I: 'Invalid'
+    I: 'Invalid',
+    V: 'Verified'
+  };
+
+  const QSL_SENT_VIA_OPTIONS = [
+    { value: '', label: 'Unspecified' },
+    { value: 'D', label: 'D — Direct' },
+    { value: 'B', label: 'B — Bureau' },
+    { value: 'E', label: 'E — Electronic' },
+    { value: 'M', label: 'M — Manager' }
+  ];
+
+  const QSL_SENT_VIA_LABELS = {
+    D: 'Direct',
+    B: 'Bureau',
+    E: 'Electronic',
+    M: 'Manager'
+  };
+
+  const ANT_PATH_OPTIONS = [
+    { value: '', label: 'Unspecified' },
+    { value: 'G', label: 'G — Grayline' },
+    { value: 'O', label: 'O — Other' },
+    { value: 'S', label: 'S — Short path' },
+    { value: 'L', label: 'L — Long path' }
+  ];
+
+  const EXTRA_ADIF_KEYS = [
+    'CONTEST_ID',
+    'STX',
+    'SRX',
+    'STX_STRING',
+    'SRX_STRING',
+    'ANT_PATH',
+    'ANT_AZ',
+    'ANT_EL',
+    'SIG',
+    'SIG_INFO',
+    'EMAIL'
+  ];
+
+  const EXTRA_ADIF_LABELS = {
+    CONTEST_ID: 'Contest ID',
+    STX: 'Sent serial (STX)',
+    SRX: 'Rcvd serial (SRX)',
+    STX_STRING: 'Sent exchange',
+    SRX_STRING: 'Rcvd exchange',
+    ANT_PATH: 'Antenna path',
+    ANT_AZ: 'Antenna azimuth',
+    ANT_EL: 'Antenna elevation',
+    SIG: 'Special interest (SIG)',
+    SIG_INFO: 'SIG info',
+    EMAIL: 'Email'
   };
 
   const FILTER_BANDS = ['160m', '80m', '60m', '40m', '30m', '20m', '17m', '15m', '12m', '10m', '6m', '2m', '70cm', '23cm', '13cm'];
@@ -74,7 +128,7 @@
   const QSL_TABS = [
     { key: 'paper', label: 'QSL Card', supportsImage: true, supportsRcvd: true, supportsMsg: true },
     { key: 'lotw', label: 'LoTW', supportsImage: false, supportsRcvd: true, supportsMsg: false },
-    { key: 'eqsl', label: 'eQSL', supportsImage: true, supportsRcvd: true, supportsMsg: false },
+    { key: 'eqsl', label: 'eQSL', supportsImage: true, supportsRcvd: true, supportsMsg: true },
     { key: 'qrz', label: 'QRZ.com', supportsImage: false, supportsRcvd: true, supportsMsg: false },
     { key: 'clublog', label: 'ClubLog', supportsImage: false, supportsRcvd: true, supportsMsg: false },
     { key: 'hrdlog', label: 'HRDlog', supportsImage: false, supportsRcvd: false, supportsMsg: false },
@@ -85,7 +139,9 @@
     { id: 'edit-qso', label: 'QSO' },
     { id: 'edit-awards', label: 'Awards & QTH' },
     { id: 'edit-satellite', label: 'Satellite' },
-    { id: 'edit-notes', label: 'Notes' }
+    { id: 'edit-notes', label: 'Notes' },
+    { id: 'edit-station', label: 'Station & Gear' },
+    { id: 'edit-extra', label: 'Contest & Extra' }
   ];
 
   const ADIF_SENT_OPTIONS = [
@@ -142,7 +198,13 @@
   // QSO Detail modal state
   let detailDialogEl = $state(null);
   let detailTarget = $state(null);
-  let detailActiveTab = $state('detail-station');
+  let detailActiveTab = $state('detail-qsl');
+  let detailImages = $state([]);
+  let detailImagesLoading = $state(false);
+  let detailImagesLoaded = $state(false);
+  let detailImagesError = $state('');
+  let detailCopied = $state(false);
+  let detailCopyTimer = null;
 
   $effect(() => {
     const _n = navigationNonce;
@@ -164,8 +226,12 @@
   let bulkEditModalOpen = $state(false);
   let bulkStationId = $state('');
   let bulkReapplyStation = $state(true);
-  let bulkRadioValue = $state('');
-  let bulkAntennaValue = $state('');
+  let bulkRadioPreset = $state('');
+  let bulkRadioId = $state('');
+  let bulkMyRig = $state('');
+  let bulkAntennaPreset = $state('');
+  let bulkAntennaId = $state('');
+  let bulkMyAntenna = $state('');
   let bulkPowerWatts = $state('');
   let bulkPropMode = $state('');
   let bulkContestId = $state('');
@@ -204,14 +270,30 @@
   let editActiveTab = $state('edit-qso');
   let editDate = $state('');
   let editTime = $state('');
+  let editEndTime = $state('');
   let editFreqMHz = $state('');
   let editRxFreqMHz = $state('');
-  let editRadioSelection = $state('');
-  let editCustomMyRig = $state('');
-  let editAntennaSelection = $state('');
-  let editCustomMyAntenna = $state('');
+  let editRadioId = $state('');
+  let editMyRig = $state('');
+  let editAntennaId = $state('');
+  let editMyAntenna = $state('');
   let editTxPwr = $state('');
+  let editExtra = $state({
+    CONTEST_ID: '',
+    STX: '',
+    SRX: '',
+    STX_STRING: '',
+    SRX_STRING: '',
+    ANT_PATH: '',
+    ANT_AZ: '',
+    ANT_EL: '',
+    SIG: '',
+    SIG_INFO: '',
+    EMAIL: ''
+  });
   let editSaving = $state(false);
+  let editConfirmDelete = $state(false);
+  let editDeleting = $state(false);
   let editModalError = $state('');
 
   // Equipment catalogs for active logbook
@@ -657,7 +739,7 @@
   }
 
   function qslGlyphClass(code) {
-    if (code === 'Y') return 'text-confirmed';
+    if (code === 'Y' || code === 'V') return 'text-confirmed';
     if (code === 'Q') return 'text-queued';
     if (code === 'R') return 'text-worked';
     return 'text-muted/35';
@@ -716,8 +798,12 @@
     if (!activeLogbook?.id || selectedVisibleQsos.length === 0 || bulkBusy) return;
     bulkStationId = '';
     bulkReapplyStation = true;
-    bulkRadioValue = '';
-    bulkAntennaValue = '';
+    bulkRadioPreset = '';
+    bulkRadioId = '';
+    bulkMyRig = '';
+    bulkAntennaPreset = '';
+    bulkAntennaId = '';
+    bulkMyAntenna = '';
     bulkPowerWatts = '';
     bulkPropMode = '';
     bulkContestId = '';
@@ -726,6 +812,58 @@
     bulkMyWwffRef = '';
     bulkEditError = '';
     bulkEditModalOpen = true;
+  }
+
+  function handleBulkRadioPresetChange(event) {
+    const val = event.currentTarget.value;
+    bulkRadioPreset = val;
+    if (val === '' || val === '__clear__') {
+      bulkRadioId = '';
+      bulkMyRig = '';
+    } else if (val === '__custom__') {
+      bulkRadioId = '';
+    } else {
+      bulkRadioId = val;
+      const matched = radios.find((r) => String(r.id) === val);
+      bulkMyRig = matched ? matched.name : '';
+    }
+  }
+
+  function handleBulkMyRigInput(event) {
+    const val = event.currentTarget.value;
+    bulkMyRig = val;
+    bulkRadioId = '';
+    if (val.trim() !== '') {
+      bulkRadioPreset = '__custom__';
+    } else if (bulkRadioPreset === '__custom__') {
+      bulkRadioPreset = '';
+    }
+  }
+
+  function handleBulkAntennaPresetChange(event) {
+    const val = event.currentTarget.value;
+    bulkAntennaPreset = val;
+    if (val === '' || val === '__clear__') {
+      bulkAntennaId = '';
+      bulkMyAntenna = '';
+    } else if (val === '__custom__') {
+      bulkAntennaId = '';
+    } else {
+      bulkAntennaId = val;
+      const matched = antennas.find((a) => String(a.id) === val);
+      bulkMyAntenna = matched ? matched.name : '';
+    }
+  }
+
+  function handleBulkMyAntennaInput(event) {
+    const val = event.currentTarget.value;
+    bulkMyAntenna = val;
+    bulkAntennaId = '';
+    if (val.trim() !== '') {
+      bulkAntennaPreset = '__custom__';
+    } else if (bulkAntennaPreset === '__custom__') {
+      bulkAntennaPreset = '';
+    }
   }
 
   function closeBulkEditModal() {
@@ -748,18 +886,36 @@
       payload.reapply_station_snapshot = bulkReapplyStation;
       hasChanges = true;
     }
-    if (bulkRadioValue === '__clear__') {
-      payload.radio_id = '';
+    if (bulkRadioPreset === '__clear__') {
+      payload.set_radio = true;
+      payload.radio_id = null;
+      payload.my_rig = '';
       hasChanges = true;
-    } else if (bulkRadioValue) {
-      payload.radio_id = bulkRadioValue;
+    } else if (bulkRadioId) {
+      payload.set_radio = true;
+      payload.radio_id = bulkRadioId;
+      payload.my_rig = bulkMyRig.trim();
+      hasChanges = true;
+    } else if (bulkMyRig.trim() !== '') {
+      payload.set_radio = true;
+      payload.radio_id = null;
+      payload.my_rig = bulkMyRig.trim();
       hasChanges = true;
     }
-    if (bulkAntennaValue === '__clear__') {
-      payload.antenna_id = '';
+    if (bulkAntennaPreset === '__clear__') {
+      payload.set_antenna = true;
+      payload.antenna_id = null;
+      payload.my_antenna = '';
       hasChanges = true;
-    } else if (bulkAntennaValue) {
-      payload.antenna_id = bulkAntennaValue;
+    } else if (bulkAntennaId) {
+      payload.set_antenna = true;
+      payload.antenna_id = bulkAntennaId;
+      payload.my_antenna = bulkMyAntenna.trim();
+      hasChanges = true;
+    } else if (bulkMyAntenna.trim() !== '') {
+      payload.set_antenna = true;
+      payload.antenna_id = null;
+      payload.my_antenna = bulkMyAntenna.trim();
       hasChanges = true;
     }
     if (bulkPowerWatts.trim() !== '') {
@@ -1084,9 +1240,113 @@
     bulkBusy = false;
   }
 
+  function parseExtraAdif(raw) {
+    if (!raw || typeof raw !== 'string') return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+    return {};
+  }
+
+  function readExtraAdifKey(obj, key) {
+    if (!obj || typeof obj !== 'object') return '';
+    if (obj[key] !== undefined && obj[key] !== null) return String(obj[key]);
+    const upper = key.toUpperCase();
+    for (const [k, v] of Object.entries(obj)) {
+      if (k.toUpperCase() === upper && v !== undefined && v !== null) {
+        return String(v);
+      }
+    }
+    return '';
+  }
+
+  function splitCommaRefs(raw) {
+    return String(raw || '')
+      .split(',')
+      .map((item) => item.trim().toUpperCase())
+      .filter(Boolean);
+  }
+
+  function resolveStationLocationName(locationId) {
+    if (!locationId || !Array.isArray(activeLogbook?.locations)) return '';
+    const match = activeLogbook.locations.find((loc) => String(loc.id) === String(locationId));
+    return match?.name || '';
+  }
+
+  function detailExtraEntries(qso) {
+    const parsed = parseExtraAdif(qso?.extra_adif);
+    const entries = [];
+    for (const key of EXTRA_ADIF_KEYS) {
+      const val = readExtraAdifKey(parsed, key).trim();
+      if (val) {
+        entries.push({
+          key,
+          label: EXTRA_ADIF_LABELS[key] || key,
+          value: key === 'ANT_PATH' ? (ANT_PATH_OPTIONS.find((o) => o.value === val.toUpperCase())?.label || val) : val
+        });
+      }
+    }
+    return entries;
+  }
+
+  function resetDetailImagesState() {
+    detailImages = [];
+    detailImagesLoading = false;
+    detailImagesLoaded = false;
+    detailImagesError = '';
+  }
+
+  async function loadDetailImages(logbookId, qsoId) {
+    if (!logbookId || !qsoId || detailImagesLoading) return;
+    detailImagesLoading = true;
+    detailImagesError = '';
+    try {
+      const res = await api.get(
+        `/logbooks/${encodeURIComponent(logbookId)}/qsos/${encodeURIComponent(qsoId)}/qsl-images`
+      );
+      if (detailTarget?.id === qsoId) {
+        detailImages = Array.isArray(res?.images) ? res.images : [];
+        detailImagesLoaded = true;
+      }
+    } catch (err) {
+      if (detailTarget?.id === qsoId) {
+        detailImagesError = err instanceof Error
+          ? err.message
+          : 'Could not load QSL card images. Try again.';
+      }
+    } finally {
+      if (detailTarget?.id === qsoId || !detailTarget) {
+        detailImagesLoading = false;
+      }
+    }
+  }
+
+  function detailImageUrl(img) {
+    if (!activeLogbook?.id || !detailTarget?.id || !img?.id) return '';
+    return `/api/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(detailTarget.id)}/qsl-images/${encodeURIComponent(img.id)}`;
+  }
+
+  function selectDetailTab(tabId) {
+    detailActiveTab = tabId;
+    if (tabId === 'detail-cards' && detailTarget?.id && activeLogbook?.id && !detailImagesLoaded && !detailImagesLoading) {
+      loadDetailImages(activeLogbook.id, detailTarget.id);
+    }
+  }
+
   function openDetailModal(qso) {
     detailTarget = qso;
-    detailActiveTab = 'detail-station';
+    detailActiveTab = 'detail-qsl';
+    resetDetailImagesState();
+    detailCopied = false;
+    if (detailCopyTimer) {
+      clearTimeout(detailCopyTimer);
+      detailCopyTimer = null;
+    }
     if (detailDialogEl && !detailDialogEl.open) {
       detailDialogEl.showModal();
     }
@@ -1097,6 +1357,12 @@
       detailDialogEl.close();
     }
     detailTarget = null;
+    resetDetailImagesState();
+    detailCopied = false;
+    if (detailCopyTimer) {
+      clearTimeout(detailCopyTimer);
+      detailCopyTimer = null;
+    }
   }
 
   function handleDetailBackdropClick(event) {
@@ -1117,6 +1383,58 @@
     if (!target) return;
     closeDetailModal();
     openQslModal(target);
+  }
+
+  function moreQsosFromDetail() {
+    const call = detailTarget?.call;
+    if (!call) return;
+    searchQuery = call;
+    filtersOpen = true;
+    closeDetailModal();
+  }
+
+  async function copyDetailSummary() {
+    if (!detailTarget) return;
+    const parts = [
+      detailTarget.call,
+      formatUtc(detailTarget.qso_start),
+      `${detailTarget.band || ''} ${detailTarget.submode || detailTarget.mode || ''}`.trim()
+    ];
+    if (detailTarget.freq_hz) {
+      parts.push(`${formatHzToMHz(detailTarget.freq_hz)} MHz`);
+    }
+    if (detailTarget.rst_sent || detailTarget.rst_rcvd) {
+      parts.push(`RST ${detailTarget.rst_sent || '--'}/${detailTarget.rst_rcvd || '--'}`);
+    }
+    if (detailTarget.grid) {
+      parts.push(detailTarget.grid);
+    }
+    if (detailTarget.country) {
+      parts.push(detailTarget.country);
+    }
+    const text = parts.filter(Boolean).join(' | ');
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      detailCopied = true;
+      if (detailCopyTimer) clearTimeout(detailCopyTimer);
+      detailCopyTimer = setTimeout(() => {
+        detailCopied = false;
+        detailCopyTimer = null;
+      }, 2200);
+    } catch {
+      actionError = 'Could not copy summary to clipboard.';
+    }
   }
 
   function todayUtcDate() {
@@ -1147,14 +1465,19 @@
 
   function normalizeQslSet(qso = {}) {
     const nested = qso?.qsl || {};
+    const sharedMsgSent = qso?.qsl_msg_sent || nested.paper?.msg_sent || nested.eqsl?.msg_sent || '';
+    const sharedMsgRcvd = qso?.qsl_msg_rcvd || nested.paper?.msg_rcvd || nested.eqsl?.msg_rcvd || '';
     return {
+      msg_sent: sharedMsgSent,
+      msg_rcvd: sharedMsgRcvd,
       paper: {
         sent: qso?.qsl_sent || nested.paper?.sent || 'N',
+        sent_via: qso?.qsl_sent_via || nested.paper?.sent_via || '',
         rcvd: qso?.qsl_rcvd || nested.paper?.rcvd || 'N',
         sent_date: toDateInput(qso?.qsl_sent_date || nested.paper?.sent_date),
         rcvd_date: toDateInput(qso?.qsl_rcvd_date || nested.paper?.rcvd_date),
-        msg_sent: qso?.qsl_msg_sent || nested.paper?.msg_sent || '',
-        msg_rcvd: qso?.qsl_msg_rcvd || nested.paper?.msg_rcvd || ''
+        msg_sent: sharedMsgSent,
+        msg_rcvd: sharedMsgRcvd
       },
       lotw: {
         sent: qso?.lotw_qsl_sent || nested.lotw?.sent || 'N',
@@ -1169,8 +1492,8 @@
         rcvd: qso?.eqsl_qsl_rcvd || nested.eqsl?.rcvd || 'N',
         sent_date: toDateInput(qso?.eqsl_qsl_sent_date || nested.eqsl?.sent_date),
         rcvd_date: toDateInput(qso?.eqsl_qsl_rcvd_date || nested.eqsl?.rcvd_date),
-        msg_sent: '',
-        msg_rcvd: ''
+        msg_sent: sharedMsgSent,
+        msg_rcvd: sharedMsgRcvd
       },
       qrz: {
         sent: qso?.qrz_upload_status || nested.qrz?.sent || 'N',
@@ -1210,11 +1533,12 @@
   function qslDraftToModelFields(draft) {
     return {
       qsl_sent: draft.paper.sent || 'N',
+      qsl_sent_via: draft.paper.sent_via || '',
       qsl_rcvd: draft.paper.rcvd || 'N',
       qsl_sent_date: fromDateInput(draft.paper.sent_date),
       qsl_rcvd_date: fromDateInput(draft.paper.rcvd_date),
-      qsl_msg_sent: draft.paper.msg_sent || '',
-      qsl_msg_rcvd: draft.paper.msg_rcvd || '',
+      qsl_msg_sent: draft.msg_sent || '',
+      qsl_msg_rcvd: draft.msg_rcvd || '',
       lotw_qsl_sent: draft.lotw.sent || 'N',
       lotw_qsl_rcvd: draft.lotw.rcvd || 'N',
       lotw_qsl_sent_date: fromDateInput(draft.lotw.sent_date),
@@ -1495,6 +1819,9 @@
       sota_ref: qso.sota_ref || '',
       pota_ref: qso.pota_ref || '',
       wwff_ref: qso.wwff_ref || '',
+      dok: qso.dok || '',
+      station_location_id: qso.station_location_id ? String(qso.station_location_id) : '',
+      operator: qso.operator || '',
       prop_mode: qso.prop_mode || '',
       sat_name: qso.sat_name || '',
       sat_mode: qso.sat_mode || '',
@@ -1503,36 +1830,125 @@
     };
     editDate = toDateInput(qso.qso_start);
     editTime = toTimeInput(qso.qso_start);
+    editEndTime = qso.qso_end ? toTimeInput(qso.qso_end) : '';
     editFreqMHz = qso.freq_hz ? formatHzToMHz(qso.freq_hz) : '';
     editRxFreqMHz = qso.rx_freq_hz ? formatHzToMHz(qso.rx_freq_hz) : '';
     if (qso.radio_id) {
-      editRadioSelection = String(qso.radio_id);
-      editCustomMyRig = '';
-    } else if (qso.my_rig) {
-      editRadioSelection = '__custom__';
-      editCustomMyRig = qso.my_rig;
+      editRadioId = String(qso.radio_id);
+      const matchedRadio = radios.find((r) => String(r.id) === String(qso.radio_id));
+      editMyRig = qso.my_rig || matchedRadio?.name || '';
     } else {
-      editRadioSelection = '';
-      editCustomMyRig = '';
+      editRadioId = '';
+      editMyRig = qso.my_rig || '';
     }
     if (qso.antenna_id) {
-      editAntennaSelection = String(qso.antenna_id);
-      editCustomMyAntenna = '';
-    } else if (qso.my_antenna) {
-      editAntennaSelection = '__custom__';
-      editCustomMyAntenna = qso.my_antenna;
+      editAntennaId = String(qso.antenna_id);
+      const matchedAntenna = antennas.find((a) => String(a.id) === String(qso.antenna_id));
+      editMyAntenna = qso.my_antenna || matchedAntenna?.name || '';
     } else {
-      editAntennaSelection = '';
-      editCustomMyAntenna = '';
+      editAntennaId = '';
+      editMyAntenna = qso.my_antenna || '';
     }
     editTxPwr = Number(qso.tx_pwr) > 0 ? String(qso.tx_pwr) : '';
+    const parsedExtra = parseExtraAdif(qso.extra_adif);
+    editExtra = {
+      CONTEST_ID: readExtraAdifKey(parsedExtra, 'CONTEST_ID'),
+      STX: readExtraAdifKey(parsedExtra, 'STX'),
+      SRX: readExtraAdifKey(parsedExtra, 'SRX'),
+      STX_STRING: readExtraAdifKey(parsedExtra, 'STX_STRING'),
+      SRX_STRING: readExtraAdifKey(parsedExtra, 'SRX_STRING'),
+      ANT_PATH: readExtraAdifKey(parsedExtra, 'ANT_PATH').toUpperCase(),
+      ANT_AZ: readExtraAdifKey(parsedExtra, 'ANT_AZ'),
+      ANT_EL: readExtraAdifKey(parsedExtra, 'ANT_EL'),
+      SIG: readExtraAdifKey(parsedExtra, 'SIG'),
+      SIG_INFO: readExtraAdifKey(parsedExtra, 'SIG_INFO'),
+      EMAIL: readExtraAdifKey(parsedExtra, 'EMAIL')
+    };
     editModalError = '';
+    editConfirmDelete = false;
+    editDeleting = false;
     callbookUndoMap = {};
     callbookUpdateNotice = '';
     callbookUpdateWarnings = [];
     callbookUpdating = false;
     if (editDialogEl && !editDialogEl.open) {
       editDialogEl.showModal();
+    }
+  }
+
+  function handleEditRadioPresetChange(event) {
+    const val = event.currentTarget.value;
+    if (val === '__custom__') {
+      editRadioId = '';
+    } else if (val === '') {
+      editRadioId = '';
+      editMyRig = '';
+    } else {
+      editRadioId = val;
+      const matched = radios.find((r) => String(r.id) === val);
+      if (matched) {
+        editMyRig = matched.name;
+      } else if (editTarget?.radio_id && String(editTarget.radio_id) === val) {
+        editMyRig = editTarget.my_rig || '';
+      }
+    }
+  }
+
+  function handleEditMyRigInput(event) {
+    editMyRig = event.currentTarget.value;
+    editRadioId = '';
+  }
+
+  function handleEditAntennaPresetChange(event) {
+    const val = event.currentTarget.value;
+    if (val === '__custom__') {
+      editAntennaId = '';
+    } else if (val === '') {
+      editAntennaId = '';
+      editMyAntenna = '';
+    } else {
+      editAntennaId = val;
+      const matched = antennas.find((a) => String(a.id) === val);
+      if (matched) {
+        editMyAntenna = matched.name;
+      } else if (editTarget?.antenna_id && String(editTarget.antenna_id) === val) {
+        editMyAntenna = editTarget.my_antenna || '';
+      }
+    }
+  }
+
+  function handleEditMyAntennaInput(event) {
+    editMyAntenna = event.currentTarget.value;
+    editAntennaId = '';
+  }
+
+  function openQslFromEdit() {
+    const target = editTarget;
+    if (!target) return;
+    closeEditModal();
+    openQslModal(target);
+  }
+
+  async function deleteFromEdit() {
+    if (!activeLogbook?.id || !editTarget || editDeleting) return;
+    editDeleting = true;
+    editModalError = '';
+    actionNotice = '';
+    actionError = '';
+    const target = editTarget;
+    try {
+      await api.delete(
+        `/logbooks/${encodeURIComponent(activeLogbook.id)}/qsos/${encodeURIComponent(target.id)}`
+      );
+      qsos = qsos.filter((item) => item.id !== target.id);
+      actionNotice = `Deleted contact ${target.call} (${formatUtc(target.qso_start)}).`;
+      closeEditModal();
+    } catch (err) {
+      editModalError = err instanceof Error
+        ? err.message
+        : `Could not delete ${target.call}. Try again.`;
+    } finally {
+      editDeleting = false;
     }
   }
 
@@ -1634,6 +2050,8 @@
     editTarget = null;
     editDraft = null;
     editModalError = '';
+    editConfirmDelete = false;
+    editDeleting = false;
     callbookUndoMap = {};
     callbookUpdateNotice = '';
     callbookUpdateWarnings = [];
@@ -1701,6 +2119,12 @@
       editActiveTab = 'edit-qso';
       return;
     }
+    const cleanEndTime = editEndTime.trim();
+    if (cleanEndTime && !/^\d{2}:\d{2}(:\d{2})?$/.test(cleanEndTime)) {
+      editModalError = 'Enter a valid End UTC time (HH:MM or HH:MM:SS), or leave blank.';
+      editActiveTab = 'edit-qso';
+      return;
+    }
 
     const parsedHz = editFreqMHz.trim() ? parseMHzToHz(editFreqMHz) : editTarget.freq_hz || 0;
     if (editFreqMHz.trim() && (parsedHz === null || parsedHz <= 0)) {
@@ -1714,7 +2138,7 @@
       const rxHz = parseMHzToHz(editRxFreqMHz);
       if (rxHz === null || rxHz <= 0) {
         editModalError = 'Enter a valid RX frequency in MHz, or leave blank.';
-        editActiveTab = 'edit-satellite';
+        editActiveTab = 'edit-qso';
         return;
       }
       parsedRxHz = rxHz;
@@ -1726,49 +2150,73 @@
       qsoStartIso = `${editDate}T${timeNormalized}Z`;
     }
 
+    let qsoEndIso = null;
+    if (cleanEndTime) {
+      const endNorm = cleanEndTime.length === 5 ? `${cleanEndTime}:00` : cleanEndTime;
+      const baseDate = editDate || toDateInput(editTarget.qso_start);
+      if (baseDate) {
+        let candidate = new Date(`${baseDate}T${endNorm}Z`);
+        const startMs = Date.parse(qsoStartIso);
+        if (Number.isFinite(startMs) && Number.isFinite(candidate.getTime()) && candidate.getTime() < startMs) {
+          candidate = new Date(candidate.getTime() + 86400000);
+        }
+        if (Number.isFinite(candidate.getTime())) {
+          qsoEndIso = candidate.toISOString();
+        }
+      }
+    }
+
     editSaving = true;
     editModalError = '';
     actionNotice = '';
     actionError = '';
 
-    let resolvedRadioId = null;
-    let resolvedMyRig = '';
-    if (editRadioSelection === '__custom__') {
-      resolvedMyRig = editCustomMyRig.trim();
-    } else if (editRadioSelection) {
-      resolvedRadioId = editRadioSelection;
-      const matchedRadio = radios.find((r) => String(r.id) === editRadioSelection);
-      if (matchedRadio) {
-        resolvedMyRig = matchedRadio.name;
-      } else if (editTarget.radio_id && String(editTarget.radio_id) === editRadioSelection) {
-        resolvedMyRig = editTarget.my_rig || '';
-      }
-    }
-
-    let resolvedAntennaId = null;
-    let resolvedMyAntenna = '';
-    if (editAntennaSelection === '__custom__') {
-      resolvedMyAntenna = editCustomMyAntenna.trim();
-    } else if (editAntennaSelection) {
-      resolvedAntennaId = editAntennaSelection;
-      const matchedAntenna = antennas.find((a) => String(a.id) === editAntennaSelection);
-      if (matchedAntenna) {
-        resolvedMyAntenna = matchedAntenna.name;
-      } else if (editTarget.antenna_id && String(editTarget.antenna_id) === editAntennaSelection) {
-        resolvedMyAntenna = editTarget.my_antenna || '';
-      }
-    }
+    const resolvedRadioId = editRadioId ? editRadioId : null;
+    const resolvedMyRig = editMyRig.trim();
+    const resolvedAntennaId = editAntennaId ? editAntennaId : null;
+    const resolvedMyAntenna = editMyAntenna.trim();
 
     const parsedTxPwr = Number(editTxPwr);
     const resolvedTxPwr = Number.isFinite(parsedTxPwr) && parsedTxPwr > 0 ? parsedTxPwr : 0;
+
+    // Merge edited Contest & Extra fields back into existing extra_adif without clobbering APP_* tags.
+    const mergedExtra = { ...parseExtraAdif(editTarget.extra_adif) };
+    let extraTouched = false;
+    for (const key of EXTRA_ADIF_KEYS) {
+      const rawVal = String(editExtra[key] ?? '').trim();
+      const normalizedVal = key === 'ANT_PATH' ? rawVal.toUpperCase() : rawVal;
+      // Remove any differently-cased duplicate before writing canonical uppercase key.
+      for (const existingKey of Object.keys(mergedExtra)) {
+        if (existingKey.toUpperCase() === key && existingKey !== key) {
+          delete mergedExtra[existingKey];
+          extraTouched = true;
+        }
+      }
+      const prevVal = String(mergedExtra[key] ?? '').trim();
+      if (normalizedVal) {
+        if (prevVal !== normalizedVal) {
+          mergedExtra[key] = normalizedVal;
+          extraTouched = true;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(mergedExtra, key)) {
+        delete mergedExtra[key];
+        extraTouched = true;
+      }
+    }
+    const resolvedExtraAdif = extraTouched
+      ? JSON.stringify(mergedExtra)
+      : (editTarget.extra_adif || '');
 
     const payload = {
       ...editDraft,
       call: cleanCall,
       qso_start: qsoStartIso,
+      qso_end: qsoEndIso,
       freq_hz: parsedHz,
       rx_band: editDraft.rx_band || '',
       rx_freq_hz: parsedRxHz,
+      station_location_id: editDraft.station_location_id || editTarget.station_location_id,
+      operator: editDraft.operator.trim().toUpperCase(),
       radio_id: resolvedRadioId,
       my_rig: resolvedMyRig,
       antenna_id: resolvedAntennaId,
@@ -1787,11 +2235,13 @@
       sota_ref: editDraft.sota_ref.trim().toUpperCase(),
       pota_ref: editDraft.pota_ref.trim().toUpperCase(),
       wwff_ref: editDraft.wwff_ref.trim().toUpperCase(),
+      dok: editDraft.dok.trim().toUpperCase(),
       prop_mode: editDraft.prop_mode || '',
       sat_name: editDraft.prop_mode === 'SAT' ? editDraft.sat_name.trim().toUpperCase() : '',
       sat_mode: editDraft.prop_mode === 'SAT' ? editDraft.sat_mode : '',
       comment: editDraft.comment.trim(),
-      notes: editDraft.notes.trim()
+      notes: editDraft.notes.trim(),
+      extra_adif: resolvedExtraAdif
     };
 
     try {
@@ -2415,25 +2865,90 @@
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div class="field">
-            <label for="bulk-radio">Radio (MY_RIG)</label>
-            <select id="bulk-radio" class="select" bind:value={bulkRadioValue}>
-              <option value="">Keep unchanged</option>
-              <option value="__clear__">Clear radio</option>
-              {#each radios as r (r.id)}
-                <option value={String(r.id)}>{r.name}</option>
-              {/each}
-            </select>
+          <div class="flex flex-col gap-2">
+            <div class="field">
+              <label for="bulk-radio-preset">Radio preset</label>
+              <select
+                id="bulk-radio-preset"
+                class="select"
+                value={bulkRadioPreset}
+                onchange={handleBulkRadioPresetChange}
+              >
+                <option value="">Keep unchanged</option>
+                <option value="__clear__">Clear radio</option>
+                {#if clubRadios.length > 0}
+                  <optgroup label="Club gear">
+                    {#each clubRadios as r (r.id)}
+                      <option value={String(r.id)}>{r.name}</option>
+                    {/each}
+                  </optgroup>
+                {/if}
+                {#if personalRadios.length > 0}
+                  <optgroup label="Personal gear">
+                    {#each personalRadios as r (r.id)}
+                      <option value={String(r.id)}>{r.name}</option>
+                    {/each}
+                  </optgroup>
+                {/if}
+                <option value="__custom__">Custom / other</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="bulk-my-rig">Radio (MY_RIG)</label>
+              <input
+                id="bulk-my-rig"
+                type="text"
+                class="input"
+                maxlength="128"
+                placeholder="Type any custom or borrowed rig"
+                disabled={bulkRadioPreset === '__clear__'}
+                value={bulkMyRig}
+                oninput={handleBulkMyRigInput}
+              />
+            </div>
           </div>
-          <div class="field">
-            <label for="bulk-antenna">Antenna (MY_ANTENNA)</label>
-            <select id="bulk-antenna" class="select" bind:value={bulkAntennaValue}>
-              <option value="">Keep unchanged</option>
-              <option value="__clear__">Clear antenna</option>
-              {#each antennas as a (a.id)}
-                <option value={String(a.id)}>{a.name}</option>
-              {/each}
-            </select>
+
+          <div class="flex flex-col gap-2">
+            <div class="field">
+              <label for="bulk-antenna-preset">Antenna preset</label>
+              <select
+                id="bulk-antenna-preset"
+                class="select"
+                value={bulkAntennaPreset}
+                onchange={handleBulkAntennaPresetChange}
+              >
+                <option value="">Keep unchanged</option>
+                <option value="__clear__">Clear antenna</option>
+                {#if clubAntennas.length > 0}
+                  <optgroup label="Club gear">
+                    {#each clubAntennas as a (a.id)}
+                      <option value={String(a.id)}>{a.name}</option>
+                    {/each}
+                  </optgroup>
+                {/if}
+                {#if personalAntennas.length > 0}
+                  <optgroup label="Personal gear">
+                    {#each personalAntennas as a (a.id)}
+                      <option value={String(a.id)}>{a.name}</option>
+                    {/each}
+                  </optgroup>
+                {/if}
+                <option value="__custom__">Custom / other</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="bulk-my-antenna">Antenna (MY_ANTENNA)</label>
+              <input
+                id="bulk-my-antenna"
+                type="text"
+                class="input"
+                maxlength="128"
+                placeholder="Type any custom or portable antenna"
+                disabled={bulkAntennaPreset === '__clear__'}
+                value={bulkMyAntenna}
+                oninput={handleBulkMyAntennaInput}
+              />
+            </div>
           </div>
         </div>
 
@@ -2764,6 +3279,21 @@
                 {/if}
               </div>
 
+              {#if tab.key === 'paper'}
+                <div class="field">
+                  <label for="qsl-sent-via-paper">Sent method (QSL_SENT_VIA)</label>
+                  <select
+                    id="qsl-sent-via-paper"
+                    class="select"
+                    bind:value={current.sent_via}
+                  >
+                    {#each QSL_SENT_VIA_OPTIONS as opt}
+                      <option value={opt.value}>{opt.label}</option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+
               <div class="form-row">
                 <div class="field">
                   <label for={`qsl-sent-date-${tab.key}`}>Sent date (UTC)</label>
@@ -2791,24 +3321,24 @@
               {#if tab.supportsMsg}
                 <div class="form-row">
                   <div class="field">
-                    <label for={`qsl-msg-sent-${tab.key}`}>Message sent</label>
+                    <label for={`qsl-msg-sent-${tab.key}`}>QSL Msg (S)</label>
                     <input
                       id={`qsl-msg-sent-${tab.key}`}
                       type="text"
                       class="input"
                       placeholder="TNX QSO 73"
-                      bind:value={current.msg_sent}
+                      bind:value={qslDraft.msg_sent}
                     />
                   </div>
 
                   <div class="field">
-                    <label for={`qsl-msg-rcvd-${tab.key}`}>Message received</label>
+                    <label for={`qsl-msg-rcvd-${tab.key}`}>QSL Msg (R)</label>
                     <input
                       id={`qsl-msg-rcvd-${tab.key}`}
                       type="text"
                       class="input"
-                      placeholder="Confirmed via bureau"
-                      bind:value={current.msg_rcvd}
+                      placeholder={tab.key === 'eqsl' ? 'eQSL message received' : 'Confirmed via bureau'}
+                      bind:value={qslDraft.msg_rcvd}
                     />
                   </div>
                 </div>
@@ -2940,16 +3470,18 @@
   {/if}
 </dialog>
 
-<!-- 4-tab Edit QSO modal -->
+<!-- 6-tab Edit QSO modal -->
 <dialog
   bind:this={editDialogEl}
-  class="sb-dialog m-auto w-[min(680px,calc(100vw-2rem))]"
+  class="sb-dialog m-auto w-[min(740px,calc(100vw-2rem))]"
   aria-labelledby="edit-modal-title"
   onclick={handleEditBackdropClick}
   oncancel={() => {
     editTarget = null;
     editDraft = null;
     editModalError = '';
+    editConfirmDelete = false;
+    editDeleting = false;
   }}
 >
   {#if editTarget && editDraft}
@@ -2967,19 +3499,11 @@
           <button
             type="button"
             class="btn btn-sm"
-            disabled={callbookUpdating || editSaving}
+            disabled={callbookUpdating || editSaving || editDeleting}
             onclick={handleUpdateEditFromCallbook}
           >
             <BookOpen class="w-3.5 h-3.5" aria-hidden="true" />
             <span>{callbookUpdating ? 'Looking up...' : 'Update from Callbook'}</span>
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-icon"
-            aria-label="Close edit dialog"
-            onclick={closeEditModal}
-          >
-            <X class="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -3015,7 +3539,7 @@
 
         {#if editActiveTab === 'edit-qso'}
           <div id="panel-edit-qso" role="tabpanel" aria-labelledby="tab-edit-qso" class="form-grid">
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div class="field">
                 <label for="edit-call">Callsign</label>
                 <input
@@ -3033,13 +3557,24 @@
               </div>
 
               <div class="field">
-                <label for="edit-time">UTC time</label>
+                <label for="edit-time">Start UTC</label>
                 <input
                   id="edit-time"
                   type="text"
                   class="input mono"
                   placeholder="14:30:00"
                   bind:value={editTime}
+                />
+              </div>
+
+              <div class="field">
+                <label for="edit-end-time">End UTC (optional)</label>
+                <input
+                  id="edit-end-time"
+                  type="text"
+                  class="input mono"
+                  placeholder="14:35:00"
+                  bind:value={editEndTime}
                 />
               </div>
             </div>
@@ -3100,7 +3635,29 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="field">
+                <label for="edit-rx-band">RX band</label>
+                <select id="edit-rx-band" class="select mono" bind:value={editDraft.rx_band}>
+                  <option value="">Same as TX</option>
+                  {#each FILTER_BANDS as b}
+                    <option value={b}>{b}</option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="edit-rx-freq">RX freq (MHz)</label>
+                <input
+                  id="edit-rx-freq"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="Optional"
+                  bind:value={editRxFreqMHz}
+                />
+              </div>
+
               <div class="field">
                 <label for="edit-rst-sent">RST sent</label>
                 <input id="edit-rst-sent" type="text" class="input mono" bind:value={editDraft.rst_sent} />
@@ -3110,104 +3667,6 @@
                 <label for="edit-rst-rcvd">RST received</label>
                 <input id="edit-rst-rcvd" type="text" class="input mono" bind:value={editDraft.rst_rcvd} />
               </div>
-            </div>
-
-            <div class="pt-3 border-t border-border-muted flex flex-col gap-3">
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div class="field">
-                  <label for="edit-radio">Radio</label>
-                  <select id="edit-radio" class="select" bind:value={editRadioSelection}>
-                    <option value="">None</option>
-                    {#if editPreservedRadio}
-                      <option value={editPreservedRadio.id}>{editPreservedRadio.label}</option>
-                    {/if}
-                    {#if clubRadios.length > 0}
-                      <optgroup label="Club gear">
-                        {#each clubRadios as r (r.id)}
-                          <option value={String(r.id)}>{r.name}</option>
-                        {/each}
-                      </optgroup>
-                    {/if}
-                    {#if personalRadios.length > 0}
-                      <optgroup label="Personal gear">
-                        {#each personalRadios as r (r.id)}
-                          <option value={String(r.id)}>{r.name}</option>
-                        {/each}
-                      </optgroup>
-                    {/if}
-                    <option value="__custom__">Custom...</option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label for="edit-antenna">Antenna</label>
-                  <select id="edit-antenna" class="select" bind:value={editAntennaSelection}>
-                    <option value="">None</option>
-                    {#if editPreservedAntenna}
-                      <option value={editPreservedAntenna.id}>{editPreservedAntenna.label}</option>
-                    {/if}
-                    {#if clubAntennas.length > 0}
-                      <optgroup label="Club gear">
-                        {#each clubAntennas as a (a.id)}
-                          <option value={String(a.id)}>{a.name}</option>
-                        {/each}
-                      </optgroup>
-                    {/if}
-                    {#if personalAntennas.length > 0}
-                      <optgroup label="Personal gear">
-                        {#each personalAntennas as a (a.id)}
-                          <option value={String(a.id)}>{a.name}</option>
-                        {/each}
-                      </optgroup>
-                    {/if}
-                    <option value="__custom__">Custom...</option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label for="edit-tx-pwr">TX Power (W)</label>
-                  <input
-                    id="edit-tx-pwr"
-                    type="number"
-                    step="any"
-                    min="0"
-                    class="input mono"
-                    placeholder="100"
-                    bind:value={editTxPwr}
-                  />
-                </div>
-              </div>
-
-              {#if editRadioSelection === '__custom__' || editAntennaSelection === '__custom__'}
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {#if editRadioSelection === '__custom__'}
-                    <div class="field">
-                      <label for="edit-custom-rig">Custom radio (MY_RIG)</label>
-                      <input
-                        id="edit-custom-rig"
-                        type="text"
-                        class="input"
-                        maxlength="128"
-                        placeholder="Icom IC-7300"
-                        bind:value={editCustomMyRig}
-                      />
-                    </div>
-                  {/if}
-                  {#if editAntennaSelection === '__custom__'}
-                    <div class="field">
-                      <label for="edit-custom-antenna">Custom antenna (MY_ANTENNA)</label>
-                      <input
-                        id="edit-custom-antenna"
-                        type="text"
-                        class="input"
-                        maxlength="128"
-                        placeholder="40-10m EFHW"
-                        bind:value={editCustomMyAntenna}
-                      />
-                    </div>
-                  {/if}
-                </div>
-              {/if}
             </div>
           </div>
         {:else if editActiveTab === 'edit-awards'}
@@ -3346,7 +3805,7 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div class="field {isCallbookChanged('iota') ? 'rounded-md p-2 -m-1 bg-worked-bg/70 ring-1 ring-worked/50' : ''}">
                 <div class="flex items-center justify-between gap-1">
                   <label for="edit-iota">IOTA</label>
@@ -3373,6 +3832,11 @@
               <div class="field">
                 <label for="edit-wwff">WWFF</label>
                 <AwardRefInput id="edit-wwff" program="wwff" bind:value={editDraft.wwff_ref} placeholder="KFF-2485" />
+              </div>
+
+              <div class="field">
+                <label for="edit-dok">DOK</label>
+                <AwardRefInput id="edit-dok" program="dok" bind:value={editDraft.dok} placeholder="A01" />
               </div>
             </div>
           </div>
@@ -3414,32 +3878,11 @@
                 </select>
               </div>
             </div>
-
-            <div class="grid grid-cols-2 gap-3">
-              <div class="field">
-                <label for="edit-rx-band">RX band</label>
-                <select id="edit-rx-band" class="select mono" bind:value={editDraft.rx_band}>
-                  <option value="">Same as TX</option>
-                  {#each FILTER_BANDS as b}
-                    <option value={b}>{b}</option>
-                  {/each}
-                </select>
-              </div>
-
-              <div class="field">
-                <label for="edit-rx-freq">RX frequency (MHz)</label>
-                <input
-                  id="edit-rx-freq"
-                  type="text"
-                  inputmode="decimal"
-                  class="input mono"
-                  placeholder="145.960"
-                  bind:value={editRxFreqMHz}
-                />
-              </div>
-            </div>
+            <p class="text-xs text-muted m-0">
+              Split RX band and RX frequency are editable directly on the QSO tab.
+            </p>
           </div>
-        {:else}
+        {:else if editActiveTab === 'edit-notes'}
           <div id="panel-edit-notes" role="tabpanel" aria-labelledby="tab-edit-notes" class="form-grid">
             <div class="field">
               <label for="edit-comment">Comment (exported to ADIF)</label>
@@ -3461,40 +3904,366 @@
               ></textarea>
             </div>
           </div>
+        {:else if editActiveTab === 'edit-station'}
+          <div id="panel-edit-station" role="tabpanel" aria-labelledby="tab-edit-station" class="form-grid">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="field">
+                <label for="edit-station-location">Station location</label>
+                <select
+                  id="edit-station-location"
+                  class="select"
+                  bind:value={editDraft.station_location_id}
+                >
+                  {#if editDraft.station_location_id && !(Array.isArray(activeLogbook?.locations) && activeLogbook.locations.some((loc) => String(loc.id) === String(editDraft.station_location_id)))}
+                    <option value={editDraft.station_location_id}>
+                      {editTarget.station_callsign || 'Original station location'} (original)
+                    </option>
+                  {/if}
+                  {#each Array.isArray(activeLogbook?.locations) ? activeLogbook.locations : [] as loc (loc.id)}
+                    <option value={String(loc.id)}>
+                      {loc.name} ({loc.station_callsign}{loc.gridsquare ? ` / ${loc.gridsquare}` : ''})
+                    </option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="edit-operator">Operator callsign</label>
+                <input
+                  id="edit-operator"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="Operator callsign"
+                  bind:value={editDraft.operator}
+                />
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-border-muted grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="flex flex-col gap-2">
+                <div class="field">
+                  <label for="edit-radio-preset">Radio preset</label>
+                  <select
+                    id="edit-radio-preset"
+                    class="select"
+                    value={editRadioId || (editMyRig.trim() ? '__custom__' : '')}
+                    onchange={handleEditRadioPresetChange}
+                  >
+                    <option value="">None</option>
+                    {#if editPreservedRadio}
+                      <option value={editPreservedRadio.id}>{editPreservedRadio.label}</option>
+                    {/if}
+                    {#if clubRadios.length > 0}
+                      <optgroup label="Club gear">
+                        {#each clubRadios as r (r.id)}
+                          <option value={String(r.id)}>{r.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    {#if personalRadios.length > 0}
+                      <optgroup label="Personal gear">
+                        {#each personalRadios as r (r.id)}
+                          <option value={String(r.id)}>{r.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    <option value="__custom__">Custom / other</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="edit-my-rig">Radio (MY_RIG)</label>
+                  <input
+                    id="edit-my-rig"
+                    type="text"
+                    class="input"
+                    maxlength="128"
+                    placeholder="e.g. Yaesu FT-991A or Icom IC-7300"
+                    value={editMyRig}
+                    oninput={handleEditMyRigInput}
+                  />
+                  <span class="field-hint">
+                    Pick a saved radio above or type any borrowed or custom rig directly.
+                  </span>
+                </div>
+              </div>
+
+              <div class="flex flex-col gap-2">
+                <div class="field">
+                  <label for="edit-antenna-preset">Antenna preset</label>
+                  <select
+                    id="edit-antenna-preset"
+                    class="select"
+                    value={editAntennaId || (editMyAntenna.trim() ? '__custom__' : '')}
+                    onchange={handleEditAntennaPresetChange}
+                  >
+                    <option value="">None</option>
+                    {#if editPreservedAntenna}
+                      <option value={editPreservedAntenna.id}>{editPreservedAntenna.label}</option>
+                    {/if}
+                    {#if clubAntennas.length > 0}
+                      <optgroup label="Club gear">
+                        {#each clubAntennas as a (a.id)}
+                          <option value={String(a.id)}>{a.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    {#if personalAntennas.length > 0}
+                      <optgroup label="Personal gear">
+                        {#each personalAntennas as a (a.id)}
+                          <option value={String(a.id)}>{a.name}</option>
+                        {/each}
+                      </optgroup>
+                    {/if}
+                    <option value="__custom__">Custom / other</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="edit-my-antenna">Antenna (MY_ANTENNA)</label>
+                  <input
+                    id="edit-my-antenna"
+                    type="text"
+                    class="input"
+                    maxlength="128"
+                    placeholder="e.g. 40-10m EFHW or portable dipole"
+                    value={editMyAntenna}
+                    oninput={handleEditMyAntennaInput}
+                  />
+                  <span class="field-hint">
+                    Pick a saved antenna above or type any custom or portable antenna directly.
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="edit-tx-pwr">TX power (W)</label>
+                <input
+                  id="edit-tx-pwr"
+                  type="number"
+                  step="any"
+                  min="0"
+                  class="input mono"
+                  placeholder="100"
+                  bind:value={editTxPwr}
+                />
+              </div>
+            </div>
+          </div>
+        {:else}
+          <div id="panel-edit-extra" role="tabpanel" aria-labelledby="tab-edit-extra" class="form-grid">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="field">
+                <label for="edit-extra-contest">Contest ID</label>
+                <input
+                  id="edit-extra-contest"
+                  type="text"
+                  class="input mono uppercase"
+                  placeholder="ARRL-FD"
+                  bind:value={editExtra.CONTEST_ID}
+                />
+              </div>
+              <div class="field">
+                <label for="edit-extra-stx">Sent serial (STX)</label>
+                <input
+                  id="edit-extra-stx"
+                  type="text"
+                  class="input mono"
+                  placeholder="001"
+                  bind:value={editExtra.STX}
+                />
+              </div>
+              <div class="field">
+                <label for="edit-extra-srx">Rcvd serial (SRX)</label>
+                <input
+                  id="edit-extra-srx"
+                  type="text"
+                  class="input mono"
+                  placeholder="042"
+                  bind:value={editExtra.SRX}
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="field">
+                <label for="edit-extra-stx-str">Sent exchange (STX_STRING)</label>
+                <input
+                  id="edit-extra-stx-str"
+                  type="text"
+                  class="input mono"
+                  placeholder="2A CO"
+                  bind:value={editExtra.STX_STRING}
+                />
+              </div>
+              <div class="field">
+                <label for="edit-extra-srx-str">Rcvd exchange (SRX_STRING)</label>
+                <input
+                  id="edit-extra-srx-str"
+                  type="text"
+                  class="input mono"
+                  placeholder="3A CT"
+                  bind:value={editExtra.SRX_STRING}
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-border-muted">
+              <div class="field">
+                <label for="edit-extra-ant-path">Antenna path (ANT_PATH)</label>
+                <select id="edit-extra-ant-path" class="select" bind:value={editExtra.ANT_PATH}>
+                  {#each ANT_PATH_OPTIONS as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+              <div class="field">
+                <label for="edit-extra-ant-az">Azimuth deg (ANT_AZ)</label>
+                <input
+                  id="edit-extra-ant-az"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="045"
+                  bind:value={editExtra.ANT_AZ}
+                />
+              </div>
+              <div class="field">
+                <label for="edit-extra-ant-el">Elevation deg (ANT_EL)</label>
+                <input
+                  id="edit-extra-ant-el"
+                  type="text"
+                  inputmode="decimal"
+                  class="input mono"
+                  placeholder="18"
+                  bind:value={editExtra.ANT_EL}
+                />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-border-muted">
+              <div class="field">
+                <label for="edit-extra-sig">Special interest (SIG)</label>
+                <input
+                  id="edit-extra-sig"
+                  type="text"
+                  class="input"
+                  placeholder="POTA / GMA / Lighthouse"
+                  bind:value={editExtra.SIG}
+                />
+              </div>
+              <div class="field">
+                <label for="edit-extra-sig-info">SIG info (SIG_INFO)</label>
+                <input
+                  id="edit-extra-sig-info"
+                  type="text"
+                  class="input mono"
+                  placeholder="US-0001"
+                  bind:value={editExtra.SIG_INFO}
+                />
+              </div>
+              <div class="field">
+                <label for="edit-extra-email">Email (EMAIL)</label>
+                <input
+                  id="edit-extra-email"
+                  type="email"
+                  class="input"
+                  placeholder="operator@example.com"
+                  bind:value={editExtra.EMAIL}
+                />
+              </div>
+            </div>
+          </div>
         {/if}
       </div>
 
-      <div class="card-footer">
-        <button type="button" class="btn" onclick={closeEditModal} disabled={editSaving}>
-          Cancel
-        </button>
-        <button type="submit" class="btn btn-primary" disabled={editSaving}>
-          {editSaving ? 'Saving...' : 'Save changes'}
-        </button>
+      <div class="card-footer flex-wrap justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={editSaving || editDeleting}
+            onclick={openQslFromEdit}
+          >
+            <Mail class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Manage QSL</span>
+          </button>
+
+          {#if editConfirmDelete}
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={editDeleting || editSaving}
+              onclick={deleteFromEdit}
+            >
+              {editDeleting ? 'Deleting...' : 'Confirm delete'}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={editDeleting}
+              onclick={() => (editConfirmDelete = false)}
+            >
+              Keep
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={editSaving || editDeleting}
+              onclick={() => (editConfirmDelete = true)}
+            >
+              <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Delete QSO</span>
+            </button>
+          {/if}
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button type="button" class="btn" onclick={closeEditModal} disabled={editSaving || editDeleting}>
+            Cancel
+          </button>
+          <button type="submit" class="btn btn-primary" disabled={editSaving || editDeleting}>
+            {editSaving ? 'Saving...' : 'Save changes'}
+          </button>
+        </div>
       </div>
     </form>
   {/if}
 </dialog>
 
-<!-- Read-only QSO Detail modal (Wavelog view_log/qso.php style) -->
+<!-- Rich Read-only QSO Detail modal (Wavelog view_log/qso.php style) -->
 <dialog
   bind:this={detailDialogEl}
-  class="sb-dialog m-auto w-[min(860px,calc(100vw-2rem))]"
+  class="sb-dialog m-auto w-[min(900px,calc(100vw-2rem))]"
   aria-labelledby="detail-modal-title"
   onclick={handleDetailBackdropClick}
   oncancel={() => {
     detailTarget = null;
+    resetDetailImagesState();
+    detailCopied = false;
   }}
 >
   {#if detailTarget}
     {@const detailQsl = summarizeQsl(detailTarget)}
     {@const detailQslSet = normalizeQslSet(detailTarget)}
     {@const detailDist = detailTarget.distance_km || detailPathInfo?.distanceKm || 0}
+    {@const detailLocationName = resolveStationLocationName(detailTarget.station_location_id)}
+    {@const detailExtras = detailExtraEntries(detailTarget)}
+    {@const detailPotaRefs = splitCommaRefs(detailTarget.pota_ref)}
+    {@const detailClubLogStation = detailTarget.station_callsign || activeLogbook?.callsign || ''}
+    {@const detailClubLogUrl = detailClubLogStation
+      ? `https://clublog.org/logsearch/${encodeURIComponent(detailClubLogStation)}/${encodeURIComponent(detailTarget.call)}`
+      : `https://clublog.org/logsearch/${encodeURIComponent(detailTarget.call)}`}
+    {@const detailHasEnd = Boolean(detailTarget.qso_end && detailTarget.qso_end !== detailTarget.qso_start)}
+    {@const detailHasRx = Boolean(detailTarget.rx_band || detailTarget.rx_freq_hz)}
     <div class="flex flex-col max-h-[90vh]">
       <div class="card-header">
         <div class="flex flex-wrap items-center gap-2.5 min-w-0">
           <FlagIcon code={detailTarget.country_code} name={detailTarget.country} />
-          <div>
+          <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
               <h2 id="detail-modal-title" class="card-title callsign text-lg">
                 {detailTarget.call}
@@ -3505,13 +4274,25 @@
                 title={detailQsl.title}
               />
             </div>
-            <p class="card-subtitle mono text-xs flex flex-wrap gap-2">
-              <span>{formatUtc(detailTarget.qso_start)}</span>
-              <span>{detailTarget.band}</span>
-              <span>{detailTarget.submode || detailTarget.mode}</span>
-              {#if detailTarget.freq_hz}
-                <span>{formatHzToMHz(detailTarget.freq_hz)} MHz</span>
+            <p class="card-subtitle mono text-xs flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+              <span>
+                {formatUtc(detailTarget.qso_start)}{#if detailHasEnd}{' '}to {formatUtc(detailTarget.qso_end)}{/if}
+              </span>
+              <span>
+                {#if detailHasRx}TX {/if}{detailTarget.band}
+                {#if detailTarget.freq_hz}
+                  ({formatHzToMHz(detailTarget.freq_hz)} MHz)
+                {/if}
+              </span>
+              {#if detailHasRx}
+                <span class="text-ink">
+                  RX {detailTarget.rx_band || detailTarget.band}
+                  {#if detailTarget.rx_freq_hz}
+                    ({formatHzToMHz(detailTarget.rx_freq_hz)} MHz)
+                  {/if}
+                </span>
               {/if}
+              <span>{detailTarget.submode || detailTarget.mode}</span>
             </p>
           </div>
         </div>
@@ -3527,7 +4308,7 @@
 
       <div class="modal-body flex flex-col gap-4">
         <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-          <!-- Left column: QSO metadata + external lookup links -->
+          <!-- Left column: QSO metadata + award links + external lookup links -->
           <div class="md:col-span-6 flex flex-col gap-3">
             <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 text-sm">
               <div>
@@ -3577,42 +4358,99 @@
                 <dt class="text-xs text-muted">Propagation</dt>
                 <dd class="m-0 mono text-xs text-ink">
                   {#if detailTarget.prop_mode === 'SAT'}
-                    SAT {detailTarget.sat_name || ''} {detailTarget.sat_mode || ''}
+                    <span>SAT</span>
+                    {#if detailTarget.sat_name}
+                      {' '}
+                      <a
+                        href={`https://db.satnogs.org/search/?q=${encodeURIComponent(detailTarget.sat_name)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-accent hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>{detailTarget.sat_name}</span>
+                        <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                      </a>
+                    {/if}
+                    {#if detailTarget.sat_mode}{' '}{detailTarget.sat_mode}{/if}
                   {:else}
                     {detailTarget.prop_mode || 'Standard'}
                   {/if}
                 </dd>
               </div>
-              {#if detailTarget.iota || detailTarget.sota_ref || detailTarget.pota_ref || detailTarget.wwff_ref}
+              {#if detailTarget.iota || detailTarget.sota_ref || detailPotaRefs.length > 0 || detailTarget.wwff_ref || detailTarget.dok}
                 <div class="col-span-2">
                   <dt class="text-xs text-muted">Award references</dt>
-                  <dd class="m-0 mt-0.5 flex flex-wrap gap-1.5 mono text-xs">
+                  <dd class="m-0 mt-1 flex flex-wrap gap-1.5 mono text-xs">
                     {#if detailTarget.iota}
-                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">IOTA {detailTarget.iota}</span>
+                      <a
+                        href={`https://www.iota-world.org/iotamaps/?gr=${encodeURIComponent(detailTarget.iota)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-subtle border border-border text-accent hover:border-accent"
+                      >
+                        <span>IOTA {detailTarget.iota}</span>
+                        <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                      </a>
                     {/if}
                     {#if detailTarget.sota_ref}
-                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">SOTA {detailTarget.sota_ref}</span>
+                      <a
+                        href={`https://sotl.as/summits/${encodeURIComponent(detailTarget.sota_ref)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-subtle border border-border text-accent hover:border-accent"
+                      >
+                        <span>SOTA {detailTarget.sota_ref}</span>
+                        <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                      </a>
                     {/if}
-                    {#if detailTarget.pota_ref}
-                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">POTA {detailTarget.pota_ref}</span>
-                    {/if}
+                    {#each detailPotaRefs as parkRef (parkRef)}
+                      <a
+                        href={`https://pota.app/#/park/${encodeURIComponent(parkRef)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-subtle border border-border text-accent hover:border-accent"
+                      >
+                        <span>POTA {parkRef}</span>
+                        <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                      </a>
+                    {/each}
                     {#if detailTarget.wwff_ref}
-                      <span class="px-1.5 py-0.5 rounded bg-subtle border border-border text-ink">WWFF {detailTarget.wwff_ref}</span>
+                      <a
+                        href={`https://wwff.co/directory/?showRef=${encodeURIComponent(detailTarget.wwff_ref)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-subtle border border-border text-accent hover:border-accent"
+                      >
+                        <span>WWFF {detailTarget.wwff_ref}</span>
+                        <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                      </a>
+                    {/if}
+                    {#if detailTarget.dok}
+                      <a
+                        href={`https://www.darc.de/${encodeURIComponent(detailTarget.dok.toLowerCase())}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-subtle border border-border text-accent hover:border-accent"
+                      >
+                        <span>DOK {detailTarget.dok}</span>
+                        <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                      </a>
                     {/if}
                   </dd>
                 </div>
               {/if}
             </dl>
 
-            <div class="pt-2.5 border-t border-border-muted flex flex-wrap items-center gap-2">
-              <span class="text-xs text-muted">Lookup:</span>
+            <div class="pt-2.5 border-t border-border-muted flex flex-wrap items-center gap-1.5">
+              <span class="text-xs text-muted mr-0.5">Lookup:</span>
               <a
                 class="btn btn-sm"
                 href={`https://www.qrz.com/db/${encodeURIComponent(detailTarget.call)}`}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                QRZ.com
+                <span>QRZ.com</span>
+                <ExternalLink class="w-3 h-3" aria-hidden="true" />
               </a>
               <a
                 class="btn btn-sm"
@@ -3620,12 +4458,31 @@
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                HamQTH
+                <span>HamQTH</span>
+                <ExternalLink class="w-3 h-3" aria-hidden="true" />
+              </a>
+              <a
+                class="btn btn-sm"
+                href={`https://www.eqsl.cc/Member.cfm?${encodeURIComponent(detailTarget.call)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>eQSL.cc</span>
+                <ExternalLink class="w-3 h-3" aria-hidden="true" />
+              </a>
+              <a
+                class="btn btn-sm"
+                href={detailClubLogUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>ClubLog</span>
+                <ExternalLink class="w-3 h-3" aria-hidden="true" />
               </a>
             </div>
           </div>
 
-          <!-- Right column: 220px LeafletMap + quick Edit / QSL buttons -->
+          <!-- Right column: 220px LeafletMap + QSL summary strip -->
           <div class="md:col-span-6 flex flex-col gap-3">
             <div class="rounded-md border border-border overflow-hidden bg-subtle">
               {#if detailMapPoints.length > 0}
@@ -3661,19 +4518,15 @@
                 {/each}
               </div>
 
-              <div class="inline-flex items-center gap-2">
-                <button type="button" class="btn btn-sm" onclick={openQslFromDetail}>
-                  Manage QSL
-                </button>
-                <button type="button" class="btn btn-primary btn-sm" onclick={openEditFromDetail}>
-                  Edit QSO
-                </button>
+              <div class="inline-flex items-center gap-1.5">
+                <ActivityIndicator service="LoTW" lastSeen={detailTarget.activity?.lotw_last_upload} />
+                <ActivityIndicator service="eQSL" lastSeen={detailTarget.activity?.eqsl_last_upload} ag={Boolean(detailTarget.activity?.eqsl_ag)} />
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Bottom tabs: Station snapshot | Notes -->
+        <!-- 4-tab detail section: QSL & Sync | Station snapshot | Notes | QSL Cards -->
         <div class="border border-border-muted rounded-md overflow-hidden">
           <div class="px-3 pt-1.5 bg-subtle border-b border-border-muted">
             <TabBar
@@ -3681,14 +4534,98 @@
               active={detailActiveTab}
               compact={true}
               ariaLabel="QSO detail sections"
-              onSelect={(id) => (detailActiveTab = id)}
+              onSelect={selectDetailTab}
             />
           </div>
 
           <div class="p-3.5 bg-surface">
-            {#if detailActiveTab === 'detail-station'}
+            {#if detailActiveTab === 'detail-qsl'}
+              <div id="panel-detail-qsl" role="tabpanel" aria-labelledby="tab-detail-qsl" class="flex flex-col gap-3">
+                <div class="overflow-x-auto">
+                  <table class="data-table text-xs">
+                    <thead>
+                      <tr>
+                        <th scope="col">Service</th>
+                        <th scope="col">Sent</th>
+                        <th scope="col">Sent date (UTC)</th>
+                        <th scope="col">Received</th>
+                        <th scope="col">Received date (UTC)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each visibleQslTabs as tab (tab.key)}
+                        {@const svc = detailQslSet[tab.key]}
+                        <tr>
+                          <td class="font-medium text-ink whitespace-nowrap">
+                            {tab.key === 'paper' ? 'Paper QSL' : tab.label}
+                            {#if tab.key === 'paper' && svc.sent_via}
+                              <span class="ml-1.5 px-1.5 py-0.5 rounded bg-subtle border border-border-muted text-[11px] font-normal text-muted">
+                                {QSL_SENT_VIA_LABELS[svc.sent_via] || svc.sent_via}
+                              </span>
+                            {/if}
+                          </td>
+                          <td class="mono whitespace-nowrap">
+                            <span class={qslGlyphClass(svc.sent)}>
+                              {QSL_CODE_LABELS[svc.sent] || svc.sent || 'No'}
+                            </span>
+                          </td>
+                          <td class="mono text-muted whitespace-nowrap">
+                            {svc.sent_date || '--'}
+                          </td>
+                          <td class="mono whitespace-nowrap">
+                            {#if tab.supportsRcvd}
+                              <span class={qslGlyphClass(svc.rcvd)}>
+                                {QSL_CODE_LABELS[svc.rcvd] || svc.rcvd || 'No'}
+                              </span>
+                            {:else}
+                              <span class="text-muted">N/A</span>
+                            {/if}
+                          </td>
+                          <td class="mono text-muted whitespace-nowrap">
+                            {#if tab.supportsRcvd}
+                              {svc.rcvd_date || '--'}
+                            {:else}
+                              --
+                            {/if}
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-muted text-xs">
+                  <div class="flex flex-wrap items-center gap-3">
+                    <span class="inline-flex items-center gap-1.5 text-muted">
+                      <ActivityIndicator service="LoTW" lastSeen={detailTarget.activity?.lotw_last_upload} />
+                      <span>
+                        LoTW last upload:
+                        <span class="mono text-ink">
+                          {detailTarget.activity?.lotw_last_upload ? toDateInput(detailTarget.activity.lotw_last_upload) : 'Never seen'}
+                        </span>
+                      </span>
+                    </span>
+                    <span class="inline-flex items-center gap-1.5 text-muted">
+                      <ActivityIndicator service="eQSL" lastSeen={detailTarget.activity?.eqsl_last_upload} ag={Boolean(detailTarget.activity?.eqsl_ag)} />
+                      <span>
+                        eQSL last upload:
+                        <span class="mono text-ink">
+                          {detailTarget.activity?.eqsl_last_upload ? toDateInput(detailTarget.activity.eqsl_last_upload) : 'Never seen'}
+                        </span>
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            {:else if detailActiveTab === 'detail-station'}
               <div id="panel-detail-station" role="tabpanel" aria-labelledby="tab-detail-station">
                 <dl class="m-0 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2.5 text-sm">
+                  {#if detailLocationName}
+                    <div class="col-span-2 sm:col-span-2">
+                      <dt class="text-xs text-muted">Station location</dt>
+                      <dd class="m-0 font-medium text-ink">{detailLocationName}</dd>
+                    </div>
+                  {/if}
                   <div>
                     <dt class="text-xs text-muted">Station callsign</dt>
                     <dd class="m-0 mono font-semibold text-ink">{detailTarget.station_callsign || '--'}</dd>
@@ -3702,29 +4639,29 @@
                     <dd class="m-0 mono text-ink">{detailTarget.my_gridsquare || '--'}</dd>
                   </div>
                   <div>
+                    <dt class="text-xs text-muted">My DXCC</dt>
+                    <dd class="m-0 mono text-ink">{detailTarget.my_dxcc || '--'}</dd>
+                  </div>
+                  <div>
                     <dt class="text-xs text-muted">My state / county</dt>
                     <dd class="m-0 text-ink">
                       {[detailTarget.my_state, detailTarget.my_county].filter(Boolean).join(', ') || '--'}
                     </dd>
                   </div>
-                  {#if detailTarget.my_rig}
-                    <div>
-                      <dt class="text-xs text-muted">Radio (MY_RIG)</dt>
-                      <dd class="m-0 text-ink">{detailTarget.my_rig}</dd>
-                    </div>
-                  {/if}
-                  {#if detailTarget.my_antenna}
-                    <div>
-                      <dt class="text-xs text-muted">Antenna (MY_ANTENNA)</dt>
-                      <dd class="m-0 text-ink">{detailTarget.my_antenna}</dd>
-                    </div>
-                  {/if}
-                  {#if Number(detailTarget.tx_pwr) > 0}
-                    <div>
-                      <dt class="text-xs text-muted">Power (TX_PWR)</dt>
-                      <dd class="m-0 mono text-ink">{detailTarget.tx_pwr} W</dd>
-                    </div>
-                  {/if}
+                  <div>
+                    <dt class="text-xs text-muted">Radio (MY_RIG)</dt>
+                    <dd class="m-0 text-ink">{detailTarget.my_rig || '--'}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-muted">Antenna (MY_ANTENNA)</dt>
+                    <dd class="m-0 text-ink">{detailTarget.my_antenna || '--'}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-muted">Power (TX_PWR)</dt>
+                    <dd class="m-0 mono text-ink">
+                      {Number(detailTarget.tx_pwr) > 0 ? `${detailTarget.tx_pwr} W` : '--'}
+                    </dd>
+                  </div>
                   {#if detailTarget.my_iota || detailTarget.my_sota_ref || detailTarget.my_pota_ref || detailTarget.my_wwff_ref}
                     <div class="col-span-2 sm:col-span-4">
                       <dt class="text-xs text-muted">My activation references</dt>
@@ -3746,34 +4683,114 @@
                   {/if}
                 </dl>
               </div>
-            {:else}
+            {:else if detailActiveTab === 'detail-notes'}
               <div id="panel-detail-notes" role="tabpanel" aria-labelledby="tab-detail-notes" class="flex flex-col gap-3 text-sm">
                 {#if detailTarget.comment}
                   <div>
                     <div class="text-xs text-muted mb-0.5">Comment (ADIF)</div>
-                    <p class="text-ink whitespace-pre-wrap">{detailTarget.comment}</p>
+                    <p class="m-0 text-ink whitespace-pre-wrap">{detailTarget.comment}</p>
                   </div>
                 {/if}
                 {#if detailTarget.notes}
                   <div>
                     <div class="text-xs text-muted mb-0.5">Private notes</div>
-                    <p class="text-ink whitespace-pre-wrap">{detailTarget.notes}</p>
+                    <p class="m-0 text-ink whitespace-pre-wrap">{detailTarget.notes}</p>
                   </div>
                 {/if}
-                {#if detailQslSet.paper.msg_sent || detailQslSet.paper.msg_rcvd}
+                {#if detailQslSet.msg_sent || detailQslSet.msg_rcvd}
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border-muted">
                     <div>
                       <div class="text-xs text-muted mb-0.5">QSL message sent</div>
-                      <p class="text-ink">{detailQslSet.paper.msg_sent || '--'}</p>
+                      <p class="m-0 text-ink">{detailQslSet.msg_sent || '--'}</p>
                     </div>
                     <div>
                       <div class="text-xs text-muted mb-0.5">QSL message received</div>
-                      <p class="text-ink">{detailQslSet.paper.msg_rcvd || '--'}</p>
+                      <p class="m-0 text-ink">{detailQslSet.msg_rcvd || '--'}</p>
                     </div>
                   </div>
                 {/if}
-                {#if !detailTarget.comment && !detailTarget.notes && !detailQslSet.paper.msg_sent && !detailQslSet.paper.msg_rcvd}
-                  <p class="text-xs text-muted">No comments, notes, or QSL messages recorded for this contact.</p>
+                {#if detailExtras.length > 0}
+                  <div class="pt-2 border-t border-border-muted">
+                    <div class="text-xs text-muted mb-1.5">Contest & extra ADIF fields</div>
+                    <dl class="m-0 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-xs">
+                      {#each detailExtras as item (item.key)}
+                        <div>
+                          <dt class="text-muted">{item.label}</dt>
+                          <dd class="m-0 mono text-ink">{item.value}</dd>
+                        </div>
+                      {/each}
+                    </dl>
+                  </div>
+                {/if}
+                {#if !detailTarget.comment && !detailTarget.notes && !detailQslSet.msg_sent && !detailQslSet.msg_rcvd && detailExtras.length === 0}
+                  <p class="m-0 text-xs text-muted">No comments, notes, QSL messages, or extra ADIF fields recorded for this contact.</p>
+                {/if}
+              </div>
+            {:else}
+              <div id="panel-detail-cards" role="tabpanel" aria-labelledby="tab-detail-cards" class="flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs text-muted">
+                    Uploaded paper QSL card scans and downloaded eQSL card images.
+                  </span>
+                  <button type="button" class="btn btn-sm" onclick={openQslFromDetail}>
+                    <Mail class="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Manage QSL</span>
+                  </button>
+                </div>
+
+                {#if detailImagesError}
+                  <div class="alert alert-error text-xs" role="alert">
+                    <p>{detailImagesError}</p>
+                  </div>
+                {:else if detailImagesLoading}
+                  <div class="p-4 border border-dashed border-border rounded text-center text-xs text-muted bg-subtle/40">
+                    Loading QSL card images...
+                  </div>
+                {:else if detailImages.length > 0}
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {#each detailImages as img (img.id)}
+                      {@const url = detailImageUrl(img)}
+                      {@const isEqsl = String(img.source || '').toLowerCase() === 'eqsl'}
+                      <div class="rounded-md border border-border bg-subtle/40 p-2.5 flex flex-col gap-2">
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="block rounded overflow-hidden border border-border bg-surface hover:border-accent transition-colors"
+                          title="Open full-size QSL image in a new tab"
+                        >
+                          <img
+                            src={url}
+                            alt={`${isEqsl ? 'eQSL' : 'Paper QSL'} ${img.side || 'front'} card for ${detailTarget.call}`}
+                            loading="lazy"
+                            class="w-full max-h-[220px] object-contain"
+                          />
+                        </a>
+                        <div class="flex items-center justify-between gap-2 text-xs text-muted">
+                          <span class="mono truncate">
+                            {isEqsl ? 'eQSL' : `Paper (${img.side || 'front'})`}
+                            {#if img.filename}
+                              / {img.filename}
+                            {/if}
+                          </span>
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="text-accent hover:underline inline-flex items-center gap-0.5 shrink-0"
+                          >
+                            <span>Full size</span>
+                            <ExternalLink class="w-3 h-3" aria-hidden="true" />
+                          </a>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  <div class="p-4 border border-dashed border-border rounded text-center text-xs text-muted bg-subtle/40 flex flex-col items-center gap-1.5">
+                    <Image class="w-5 h-5 text-muted/70" aria-hidden="true" />
+                    <span>No paper QSL scans or eQSL card images stored for this contact yet.</span>
+                  </div>
                 {/if}
               </div>
             {/if}
@@ -3781,10 +4798,36 @@
         </div>
       </div>
 
-      <div class="card-footer">
-        <button type="button" class="btn" onclick={closeDetailModal}>
-          Close
-        </button>
+      <div class="card-footer flex-wrap justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn btn-sm" onclick={moreQsosFromDetail}>
+            <Search class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>More QSOs</span>
+          </button>
+          <button type="button" class="btn btn-sm" onclick={copyDetailSummary}>
+            {#if detailCopied}
+              <Check class="w-3.5 h-3.5 text-confirmed" aria-hidden="true" />
+              <span>Copied</span>
+            {:else}
+              <Copy class="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Copy summary</span>
+            {/if}
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn btn-sm" onclick={openQslFromDetail}>
+            <Mail class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Manage QSL</span>
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" onclick={openEditFromDetail}>
+            <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Edit QSO</span>
+          </button>
+          <button type="button" class="btn btn-sm" onclick={closeDetailModal}>
+            Close
+          </button>
+        </div>
       </div>
     </div>
   {/if}
