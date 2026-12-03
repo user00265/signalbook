@@ -230,7 +230,7 @@ func (s *Service) assembleDXCCResult(
 
 	return DXCCResult{
 		ADIF:        ent.ADIF,
-		Name:        name,
+		Name:        FormatDXCCEntityName(name),
 		CountryCode: DXCCCountryCode(ent.ADIF),
 		Continent:   continent,
 		CQZone:      cqZone,
@@ -239,6 +239,54 @@ func (s *Service) assembleDXCCResult(
 		Lon:         lon,
 		MultiZone:   multiZone,
 	}, true
+}
+
+// LookupDXCCByADIF returns the canonical synced DXCC entity for an ADIF entity
+// code, formatted in Wavelog's title-case convention (preserving ADIF/ARRL "&"
+// spelling such as "Trinidad & Tobago"). Returns false when dxcc_entities has
+// not been synced or the code is not found.
+func (s *Service) LookupDXCCByADIF(ctx context.Context, adif int) (DXCCResult, bool) {
+	if s == nil || s.db == nil || adif <= 0 {
+		return DXCCResult{}, false
+	}
+	var ent model.DXCCEntity
+	if err := s.db.WithContext(ctx).Where("adif = ?", adif).First(&ent).Error; err != nil {
+		return DXCCResult{}, false
+	}
+	return DXCCResult{
+		ADIF:        ent.ADIF,
+		Name:        FormatDXCCEntityName(ent.Name),
+		CountryCode: DXCCCountryCode(ent.ADIF),
+		Continent:   strings.TrimSpace(ent.Continent),
+		CQZone:      ent.CQZone,
+		ITUZone:     ent.ITUZone,
+		Lat:         ent.Lat,
+		Lon:         ent.Lon,
+		MultiZone:   multiZoneDXCCEntities[ent.ADIF],
+	}, true
+}
+
+// FormatDXCCEntityName formats an ALL-CAPS ClubLog/ADIF DXCC entity name into
+// Wavelog's title-case style (matching PHP ucwords(strtolower($name), "- (/")).
+func FormatDXCCEntityName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	var b strings.Builder
+	b.Grow(len(lower))
+	capNext := true
+	for _, r := range lower {
+		if capNext && r >= 'a' && r <= 'z' {
+			b.WriteRune(r - 'a' + 'A')
+			capNext = false
+			continue
+		}
+		b.WriteRune(r)
+		capNext = r == ' ' || r == '-' || r == '(' || r == '/'
+	}
+	return b.String()
 }
 
 const (

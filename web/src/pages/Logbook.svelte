@@ -909,6 +909,15 @@
       const incomingItu = Number(info.itu_zone) > 0 ? Number(info.itu_zone) : 0;
       const incomingDxcc = Number(info.dxcc) > 0 ? Number(info.dxcc) : 0;
 
+      const normalizeCountryKey = (val) =>
+        String(val || '')
+          .toLowerCase()
+          .replace(/&/g, ' and ')
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+      const countriesEquivalent = (a, b) =>
+        Boolean(a) && Boolean(b) && normalizeCountryKey(a) === normalizeCountryKey(b);
+
       const patch = {};
       const shouldSetStr = (cur, next) =>
         Boolean(next) && (forceOverwrite ? String(cur || '').trim() !== next : !String(cur || '').trim());
@@ -923,7 +932,9 @@
       if (shouldSetStr(qso.iota, incomingIota)) patch.iota = incomingIota;
       if (shouldSetNum(qso.cq_zone, incomingCq)) patch.cq_zone = incomingCq;
       if (shouldSetNum(qso.itu_zone, incomingItu)) patch.itu_zone = incomingItu;
-      if (shouldSetStr(qso.country, incomingCountry)) patch.country = incomingCountry;
+      if (shouldSetStr(qso.country, incomingCountry) && !countriesEquivalent(qso.country, incomingCountry)) {
+        patch.country = incomingCountry;
+      }
       if (shouldSetNum(qso.dxcc, incomingDxcc)) patch.dxcc = incomingDxcc;
 
       if (Object.keys(patch).length === 0) {
@@ -1575,9 +1586,19 @@
       const nextUndo = { ...callbookUndoMap };
       let changedCount = 0;
 
+      const normalizeCountryKey = (val) =>
+        String(val || '')
+          .toLowerCase()
+          .replace(/&/g, ' and ')
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+
       for (const [field, incoming] of Object.entries(candidates)) {
         if (!incoming) continue;
         const current = String(editDraft[field] ?? '').trim();
+        if (field === 'country' && current && normalizeCountryKey(current) === normalizeCountryKey(incoming)) {
+          continue;
+        }
         if (current !== incoming) {
           if (!Object.prototype.hasOwnProperty.call(nextUndo, field)) {
             nextUndo[field] = editDraft[field] ?? '';

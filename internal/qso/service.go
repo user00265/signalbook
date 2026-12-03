@@ -945,6 +945,13 @@ func (s *Service) enrichQSO(ctx context.Context, q *model.QSO) {
 			q.ITUZone = resolved.ITUZone
 		}
 	}
+	if q.DXCC > 0 && s.refdata != nil {
+		// Match Wavelog: DXCC entity name from synced dxcc_entities (ADIF/ARRL "&" form)
+		// is the canonical source of truth for Country whenever DXCC is known.
+		if ent, ok := s.refdata.LookupDXCCByADIF(ctx, q.DXCC); ok && ent.Name != "" {
+			q.Country = ent.Name
+		}
+	}
 	if q.CountryCode == "" && q.DXCC > 0 {
 		q.CountryCode = refdata.DXCCCountryCode(q.DXCC)
 	}
