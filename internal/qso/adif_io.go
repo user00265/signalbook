@@ -24,6 +24,7 @@ const (
 type ImportOptions struct {
 	MarkUploaded   []string
 	ImporterUserID string
+	SkipDedupe     bool
 }
 
 // ImportReport summarizes the outcome of an ADIF import run.
@@ -79,7 +80,10 @@ func (s *Service) ImportADIF(
 			q.AntennaID = catalog.MatchAntenna(q.MyAntenna)
 		}
 
-		_, action, err := s.Upsert(ctx, &q, UpsertOptions{SkipLocationEquipmentDefaults: true})
+		_, action, err := s.Upsert(ctx, &q, UpsertOptions{
+			SkipLocationEquipmentDefaults: true,
+			SkipDedupe:                    opts.SkipDedupe,
+		})
 		if err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("record %d (%s): %v", recordNum, q.Call, err))
 			continue

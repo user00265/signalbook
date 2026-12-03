@@ -84,6 +84,9 @@ type UpsertOptions struct {
 	// SkipLocationEquipmentDefaults prevents snapshotStationLocation from
 	// inheriting the station location's default radio, antenna, and power.
 	SkipLocationEquipmentDefaults bool
+	// SkipDedupe inserts the QSO directly without checking for or merging
+	// with an existing duplicate within the ±15 minute window.
+	SkipDedupe bool
 }
 
 // Upsert is the single shared insert, enrichment, deduplication, and merge path
@@ -108,23 +111,25 @@ func (s *Service) Upsert(ctx context.Context, input *model.QSO, opts UpsertOptio
 	}
 	s.enrichQSO(ctx, &q)
 
-	existing, found, err := s.findDuplicate(ctx, q)
-	if err != nil {
-		return model.QSO{}, "", err
-	}
-	if found {
-		changed, err := mergeQSO(&existing, q)
+	if !opts.SkipDedupe {
+		existing, found, err := s.findDuplicate(ctx, q)
 		if err != nil {
 			return model.QSO{}, "", err
 		}
-		if !changed {
-			return existing, ActionSkipped, nil
+		if found {
+			changed, err := mergeQSO(&existing, q)
+			if err != nil {
+				return model.QSO{}, "", err
+			}
+			if !changed {
+				return existing, ActionSkipped, nil
+			}
+			existing.UpdatedAt = time.Now().UTC()
+			if err := s.db.WithContext(ctx).Save(&existing).Error; err != nil {
+				return model.QSO{}, "", fmt.Errorf("qso: save merged QSO: %w", err)
+			}
+			return existing, ActionMerged, nil
 		}
-		existing.UpdatedAt = time.Now().UTC()
-		if err := s.db.WithContext(ctx).Save(&existing).Error; err != nil {
-			return model.QSO{}, "", fmt.Errorf("qso: save merged QSO: %w", err)
-		}
-		return existing, ActionMerged, nil
 	}
 
 	if q.ID == "" {

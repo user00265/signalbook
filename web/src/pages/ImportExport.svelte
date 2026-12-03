@@ -83,6 +83,7 @@
   let adifFileName = $state('');
   let adifFileSize = $state(0);
   let adifUseWorker = $state(true);
+  let adifIgnoreDuplicates = $state(true);
   let markUploaded = $state({
     lotw: false,
     qrz: false,
@@ -449,6 +450,7 @@
           formData.append('station_location_id', selectedLocationId);
         }
         formData.append('mode', adifUseWorker ? 'async' : 'sync');
+        formData.append('ignore_duplicates', adifIgnoreDuplicates ? 'true' : 'false');
         const marked = MARK_UPLOADED_SERVICES.filter((svc) => markUploaded[svc.key]).map(
           (svc) => svc.key
         );
@@ -763,6 +765,20 @@
                   <span class="font-medium">Queue in background worker</span>
                   <span class="text-xs text-muted">
                     Recommended for multi-hundred QSO logs; uncheck for small synchronous imports.
+                  </span>
+                </span>
+              </label>
+
+              <label class="inline-flex items-start gap-2.5 text-sm text-ink cursor-pointer pt-2 border-t border-border-muted">
+                <input
+                  type="checkbox"
+                  class="mt-0.5 accent-[var(--accent)]"
+                  bind:checked={adifIgnoreDuplicates}
+                />
+                <span class="flex flex-col">
+                  <span class="font-medium">Ignore duplicate contacts</span>
+                  <span class="text-xs text-muted">
+                    Merges or skips contacts within ±15 minutes of an existing QSO. Uncheck to import the log as-is.
                   </span>
                 </span>
               </label>

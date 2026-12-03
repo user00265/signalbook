@@ -36,6 +36,7 @@ type ADIFImportPayload struct {
 	BlobNamespace     string   `json:"blob_namespace,omitempty"`
 	BlobKey           string   `json:"blob_key"`
 	MarkUploaded      []string `json:"mark_uploaded,omitempty"`
+	SkipDedupe        bool     `json:"skip_dedupe,omitempty"`
 }
 
 // ADIFExportPayload carries the parameters for a background ADIF export job.
@@ -87,6 +88,7 @@ func RegisterADIFTasks(
 			qso.ImportOptions{
 				MarkUploaded:   payload.MarkUploaded,
 				ImporterUserID: importerUserID,
+				SkipDedupe:     payload.SkipDedupe,
 			},
 		)
 		closeErr := rc.Close()

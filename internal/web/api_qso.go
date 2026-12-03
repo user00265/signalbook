@@ -776,12 +776,15 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 	}
 
 	markUploaded := parseMarkUploadedForm(r)
+	ignoreDupesRaw := strings.ToLower(strings.TrimSpace(r.FormValue("ignore_duplicates")))
+	skipDedupe := ignoreDupesRaw == "0" || ignoreDupesRaw == "false" || ignoreDupesRaw == "no"
 	syncParam := strings.TrimSpace(r.URL.Query().Get("sync"))
 	modeParam := strings.TrimSpace(r.FormValue("mode"))
 	if syncParam == "1" || strings.EqualFold(syncParam, "true") || strings.EqualFold(modeParam, "sync") {
 		report, err := s.deps.QSOs.ImportADIF(r.Context(), logbookID, locID, operatorCall, file, qso.ImportOptions{
 			MarkUploaded:   markUploaded,
 			ImporterUserID: userID,
+			SkipDedupe:     skipDedupe,
 		})
 		if err != nil {
 			s.deps.Logger.ErrorContext(r.Context(), "inline ADIF import failed", "logbook_id", logbookID, "error", err)
@@ -824,6 +827,7 @@ func (s *server) handleImportADIF(w http.ResponseWriter, r *http.Request) {
 		BlobNamespace:     string(blobstore.NamespaceUploads),
 		BlobKey:           blobKey,
 		MarkUploaded:      markUploaded,
+		SkipDedupe:        skipDedupe,
 	})
 	if err != nil {
 		_ = s.deps.Blobs.Delete(r.Context(), blobstore.NamespaceUploads, blobKey)
