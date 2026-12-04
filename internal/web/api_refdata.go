@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,9 @@ const (
 	dashboardRecentQSOLim  = 10
 	feedKeyDXpeditions     = "dxpeditions"
 	feedKeyContestCalendar = "contest_calendar"
+	syncScheduleTaskPrefix = "sync_schedule:"
+	minJobsListLimit       = 10
+	maxJobsListLimit       = 500
 )
 
 type dashboardSummary struct {
@@ -597,9 +602,61 @@ func (s *server) handleSystemTasks(w http.ResponseWriter, r *http.Request) {
 		tasks = append(tasks, item)
 	}
 
+	var schedules []model.SyncSchedule
+	if err := s.deps.DB.WithContext(ctx).
+		Order("provider ASC, logbook_id ASC").
+		Find(&schedules).Error; err != nil {
+		s.deps.Logger.ErrorContext(ctx, "failed to list sync schedules", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load scheduled tasks")
+		return
+	}
+	if len(schedules) > 0 {
+		lbIDSet := make(map[string]struct{}, len(schedules))
+		lbIDs := make([]string, 0, len(schedules))
+		for _, sched := range schedules {
+			if sched.LogbookID == "" {
+				continue
+			}
+			if _, seen := lbIDSet[sched.LogbookID]; !seen {
+				lbIDSet[sched.LogbookID] = struct{}{}
+				lbIDs = append(lbIDs, sched.LogbookID)
+			}
+		}
+		logbooksByID := make(map[string]model.Logbook, len(lbIDs))
+		if len(lbIDs) > 0 {
+			var logbooks []model.Logbook
+			if err := s.deps.DB.WithContext(ctx).
+				Select("id", "name", "callsign").
+				Where("id IN ?", lbIDs).
+				Find(&logbooks).Error; err != nil {
+				s.deps.Logger.ErrorContext(ctx, "failed to load logbooks for sync schedules", "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to load scheduled tasks")
+				return
+			}
+			for _, lb := range logbooks {
+				logbooksByID[lb.ID] = lb
+			}
+		}
+		for _, sched := range schedules {
+			tasks = append(tasks, buildSyncScheduleTaskResponse(sched, logbooksByID))
+		}
+	}
+
+	jobsLimit := defaultJobsListLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("jobs_limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			if parsed < minJobsListLimit {
+				parsed = minJobsListLimit
+			} else if parsed > maxJobsListLimit {
+				parsed = maxJobsListLimit
+			}
+			jobsLimit = parsed
+		}
+	}
+
 	jobs := make([]queue.Job, 0)
 	if s.deps.Queue != nil {
-		list, err := s.deps.Queue.List(ctx, defaultJobsListLimit)
+		list, err := s.deps.Queue.List(ctx, jobsLimit)
 		if err != nil {
 			s.deps.Logger.ErrorContext(ctx, "failed to list background jobs", "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to load background jobs")
@@ -640,7 +697,8 @@ func (s *server) handleRunSystemTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !isKnownRefTask(name) {
+	isSyncSchedule := strings.HasPrefix(name, syncScheduleTaskPrefix)
+	if !isSyncSchedule && !isKnownRefTask(name) {
 		writeError(w, http.StatusBadRequest, "unknown reference data task")
 		return
 	}
@@ -672,6 +730,50 @@ func (s *server) handleRunSystemTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isSyncSchedule {
+		schedID := strings.TrimSpace(strings.TrimPrefix(name, syncScheduleTaskPrefix))
+		if schedID == "" {
+			writeError(w, http.StatusBadRequest, "sync schedule ID is required")
+			return
+		}
+		var sched model.SyncSchedule
+		if err := s.deps.DB.WithContext(ctx).Where("id = ?", schedID).First(&sched).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeError(w, http.StatusNotFound, "sync schedule not found")
+				return
+			}
+			s.deps.Logger.ErrorContext(ctx, "failed to load sync schedule", "schedule_id", schedID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load sync schedule")
+			return
+		}
+
+		result, err := worker.EnqueueSyncSchedule(ctx, s.deps.Queue, sched)
+		if err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to enqueue sync schedule", "schedule_id", sched.ID, "user_id", userID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to enqueue task")
+			return
+		}
+
+		now := time.Now().UTC()
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.SyncSchedule{}).
+			Where("id = ?", sched.ID).
+			Updates(map[string]any{
+				"last_run_at": now,
+				"last_result": result,
+				"updated_at":  now,
+			}).Error; err != nil {
+			s.deps.Logger.WarnContext(ctx, "failed to update sync schedule status", "schedule_id", sched.ID, "error", err)
+		}
+
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"task":   name,
+			"status": "queued",
+			"result": result,
+		})
+		return
+	}
+
 	jobID, err := s.deps.Queue.Enqueue(ctx, name, nil, queue.EnqueueOptions{})
 	if err != nil {
 		s.deps.Logger.ErrorContext(ctx, "failed to enqueue reference data task", "task", name, "user_id", userID, "error", err)
@@ -693,12 +795,6 @@ func (s *server) handleAdminUpdateSystemTask(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	def, ok := findRefTaskDef(name)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "unknown reference data task")
-		return
-	}
-
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
@@ -708,6 +804,75 @@ func (s *server) handleAdminUpdateSystemTask(w http.ResponseWriter, r *http.Requ
 	}
 	if req.Enabled == nil {
 		writeError(w, http.StatusBadRequest, "enabled boolean is required")
+		return
+	}
+
+	if strings.HasPrefix(name, syncScheduleTaskPrefix) {
+		schedID := strings.TrimSpace(strings.TrimPrefix(name, syncScheduleTaskPrefix))
+		if schedID == "" {
+			writeError(w, http.StatusBadRequest, "sync schedule ID is required")
+			return
+		}
+		if s.deps.DB == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"task": systemTaskResponse{
+					Name:    name,
+					Enabled: *req.Enabled,
+				},
+			})
+			return
+		}
+		if _, ok := s.requireAdmin(w, r); !ok {
+			return
+		}
+
+		ctx := r.Context()
+		var sched model.SyncSchedule
+		if err := s.deps.DB.WithContext(ctx).Where("id = ?", schedID).First(&sched).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeError(w, http.StatusNotFound, "sync schedule not found")
+				return
+			}
+			s.deps.Logger.ErrorContext(ctx, "failed to load sync schedule", "schedule_id", schedID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update task state")
+			return
+		}
+
+		now := time.Now().UTC()
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.SyncSchedule{}).
+			Where("id = ?", sched.ID).
+			Updates(map[string]any{
+				"enabled":    *req.Enabled,
+				"updated_at": now,
+			}).Error; err != nil {
+			s.deps.Logger.ErrorContext(ctx, "failed to update sync schedule enabled state", "schedule_id", sched.ID, "enabled", *req.Enabled, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to update task state")
+			return
+		}
+		sched.Enabled = *req.Enabled
+		sched.UpdatedAt = now
+
+		logbooksByID := make(map[string]model.Logbook, 1)
+		if sched.LogbookID != "" {
+			var lb model.Logbook
+			if err := s.deps.DB.WithContext(ctx).
+				Select("id", "name", "callsign").
+				Where("id = ?", sched.LogbookID).
+				First(&lb).Error; err == nil {
+				logbooksByID[lb.ID] = lb
+			}
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"task": buildSyncScheduleTaskResponse(sched, logbooksByID),
+		})
+		return
+	}
+
+	def, ok := findRefTaskDef(name)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "unknown reference data task")
 		return
 	}
 
@@ -754,6 +919,82 @@ func (s *server) handleAdminUpdateSystemTask(w http.ResponseWriter, r *http.Requ
 			LastError:     st.LastError,
 		},
 	})
+}
+
+func syncProviderLabel(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "lotw":
+		return "LoTW"
+	case "qrz":
+		return "QRZ.com Logbook"
+	case "clublog":
+		return "ClubLog"
+	case "eqsl":
+		return "eQSL.cc"
+	case "hrdlog":
+		return "HRDlog"
+	case "hamqth":
+		return "HamQTH"
+	case "dxqso":
+		return "DxQSO"
+	case "potacat":
+		return "POTACAT"
+	case "dcl":
+		return "DARC DCL"
+	case "webadif":
+		return "WebADIF"
+	default:
+		p := strings.TrimSpace(provider)
+		if p == "" {
+			return "Sync"
+		}
+		return p
+	}
+}
+
+func formatSyncScheduleCadence(intervalMinutes int) string {
+	switch {
+	case intervalMinutes <= 0 || intervalMinutes == 60:
+		return "hourly"
+	case intervalMinutes == 1440:
+		return "daily"
+	case intervalMinutes == 10080:
+		return "weekly"
+	case intervalMinutes%60 == 0:
+		return fmt.Sprintf("every %dh", intervalMinutes/60)
+	default:
+		return fmt.Sprintf("every %dm", intervalMinutes)
+	}
+}
+
+func buildSyncScheduleTaskResponse(sched model.SyncSchedule, logbooks map[string]model.Logbook) systemTaskResponse {
+	lbLabel := sched.LogbookID
+	if lb, ok := logbooks[sched.LogbookID]; ok {
+		switch {
+		case strings.TrimSpace(lb.Name) != "":
+			lbLabel = strings.TrimSpace(lb.Name)
+		case strings.TrimSpace(lb.Callsign) != "":
+			lbLabel = strings.TrimSpace(lb.Callsign)
+		}
+	}
+	dir := strings.ToLower(strings.TrimSpace(sched.Direction))
+	if dir == "" {
+		dir = "upload"
+	}
+
+	item := systemTaskResponse{
+		Name:       syncScheduleTaskPrefix + sched.ID,
+		Label:      fmt.Sprintf("%s Sync — %s (%s)", syncProviderLabel(sched.Provider), lbLabel, dir),
+		Cadence:    formatSyncScheduleCadence(sched.IntervalMinutes),
+		Enabled:    sched.Enabled,
+		LastRun:    sched.LastRunAt,
+		LastResult: sched.LastResult,
+	}
+	lowerResult := strings.ToLower(strings.TrimSpace(sched.LastResult))
+	if strings.HasPrefix(lowerResult, "error:") || strings.HasPrefix(lowerResult, "auto-disabled:") {
+		item.LastError = sched.LastResult
+	}
+	return item
 }
 
 func findRefTaskDef(name string) (worker.RefTaskDef, bool) {

@@ -12,6 +12,7 @@
   let instances = $state([]);
   let tasks = $state([]);
   let jobs = $state([]);
+  let visibleJobsCount = $state(10);
 
   let runningTask = $state('');
   let togglingTask = $state('');
@@ -22,6 +23,7 @@
     'adif.import': 'ADIF Import',
     'adif.export': 'ADIF Export',
     'maintenance.prune_blobs': 'Prune Expired Blobs',
+    'maintenance.prune_jobs': 'Prune Completed & Failed Jobs',
     'lotw.upload': 'LoTW QSO Upload',
     'lotw.download': 'LoTW Download Confirmations',
     'lotw.download_confirmations': 'LoTW Download Confirmations',
@@ -167,6 +169,8 @@
     }
     return counts;
   });
+
+  let visibleJobs = $derived(jobs.slice(0, visibleJobsCount));
 
   let jobQueueCounts = $derived.by(() => {
     const counts = { pending: 0, running: 0, completed: 0, failed: 0 };
@@ -347,7 +351,7 @@
     <StateBox
       state="loading"
       title="Loading system status"
-      message="Fetching live instances, scheduled reference feeds, and recent background jobs."
+      message="Fetching live instances, scheduled tasks, and recent background jobs."
     />
   {:else if error}
     <StateBox
@@ -389,7 +393,7 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">Tasks & job queue health</h2>
-            <p class="card-subtitle">Scheduled reference feeds and recent background job totals.</p>
+            <p class="card-subtitle">Scheduled tasks and recent background job totals.</p>
           </div>
         </div>
         <div class="card-body flex flex-col gap-3">
@@ -418,10 +422,10 @@
     <section class="card" aria-labelledby="scheduled-tasks-heading">
       <div class="card-header">
         <div>
-          <h2 id="scheduled-tasks-heading" class="card-title">Scheduled reference tasks</h2>
+          <h2 id="scheduled-tasks-heading" class="card-title">Scheduled tasks</h2>
           <p class="card-subtitle">
-            Worker schedules run behind a lease lock so each feed updates once across replicas.
-            HamQSL solar fetches are capped at once per hour.
+            Reference data feeds and scheduled logbook syncs run behind a lease lock across worker
+            replicas. HamQSL solar fetches are capped at once per hour.
           </p>
         </div>
         <StatusBadge
@@ -447,19 +451,19 @@
           <StateBox
             state="empty"
             title="No scheduled tasks"
-            message="No reference data schedules are registered."
+            message="No scheduled tasks are registered."
           />
         {:else}
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Feed</th>
+                  <th>Task</th>
                   <th>State</th>
                   <th>Cadence</th>
                   <th>Last run (UTC)</th>
                   <th>Last result</th>
-                  <th class="num">Action</th>
+                  <th class="num">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -485,32 +489,31 @@
                           : 'Pending'}
                     </td>
                     <td class="num">
-                      <div class="inline-flex items-center justify-end gap-2">
+                      <div class="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
                         <button
                           type="button"
-                          class="btn btn-sm"
+                          class={`btn btn-sm btn-icon-sm ${
+                            task.enabled
+                              ? '!border-confirmed/45 !bg-confirmed-bg !text-confirmed hover:!bg-confirmed/15'
+                              : '!border-alert/45 !bg-alert-bg !text-alert hover:!bg-alert/15'
+                          }`}
                           disabled={togglingTask === task.name || runningTask === task.name}
                           aria-pressed={task.enabled}
+                          title={task.enabled ? `Disable ${task.label}` : `Enable ${task.label}`}
+                          aria-label={task.enabled ? `Disable ${task.label}` : `Enable ${task.label}`}
                           onclick={() => handleToggleTask(task)}
                         >
                           <Power class="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>
-                            {togglingTask === task.name
-                              ? 'Saving...'
-                              : task.enabled
-                                ? 'Disable'
-                                : 'Enable'}
-                          </span>
                         </button>
                         <button
                           type="button"
-                          class="btn btn-sm"
+                          class="btn btn-sm btn-icon-sm"
                           disabled={!task.enabled || runningTask === task.name || togglingTask === task.name}
-                          title={task.enabled ? `Queue ${task.label} now` : 'Enable this task before running it'}
+                          title={task.enabled ? `Run ${task.label} now` : 'Enable this task before running it'}
+                          aria-label={`Run ${task.label} now`}
                           onclick={() => handleRunTask(task)}
                         >
                           <Play class="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{runningTask === task.name ? 'Queuing...' : 'Run now'}</span>
                         </button>
                       </div>
                     </td>
@@ -555,7 +558,7 @@
                 </tr>
               </thead>
               <tbody>
-                {#each jobs as rawJob}
+                {#each visibleJobs as rawJob}
                   {@const job = jobFields(rawJob)}
                   {@const status = jobStatusMeta(job.status)}
                   <tr>
@@ -579,6 +582,25 @@
           </div>
         {/if}
       </div>
+
+      {#if jobs.length > 0}
+        <div class="card-footer justify-between">
+          <span class="text-xs text-muted">
+            Showing {visibleJobs.length} of {jobs.length} {jobs.length === 1 ? 'job' : 'jobs'}
+          </span>
+          {#if visibleJobsCount < jobs.length}
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => {
+                visibleJobsCount += 10;
+              }}
+            >
+              Load more
+            </button>
+          {/if}
+        </div>
+      {/if}
     </section>
   {/if}
 </div>

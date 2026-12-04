@@ -90,7 +90,7 @@ func dispatchDueSyncSchedules(
 			continue
 		}
 
-		result, err := enqueueScheduleJobs(ctx, q, sched)
+		result, err := EnqueueSyncSchedule(ctx, q, sched)
 		if err != nil {
 			logger.ErrorContext(
 				ctx,
@@ -133,7 +133,8 @@ func dispatchDueSyncSchedules(
 	return nil
 }
 
-func enqueueScheduleJobs(ctx context.Context, q queue.Queue, sched model.SyncSchedule) (string, error) {
+// EnqueueSyncSchedule enqueues the upload and/or download sync jobs for a single schedule.
+func EnqueueSyncSchedule(ctx context.Context, q queue.Queue, sched model.SyncSchedule) (string, error) {
 	provider := strings.ToLower(strings.TrimSpace(sched.Provider))
 	if provider == "" {
 		return "", fmt.Errorf("empty provider for schedule %s", sched.ID)
