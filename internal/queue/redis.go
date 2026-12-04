@@ -281,6 +281,53 @@ func (q *RedisQueue) List(ctx context.Context, limit int) ([]Job, error) {
 	return jobs, nil
 }
 
+// Prune trims archived tasks beyond opts.MaxFailedPerQueue in each asynq lane.
+// Completed tasks in asynq expire automatically via asynq.Retention.
+func (q *RedisQueue) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
+	opts = normalizePruneOptions(opts)
+	var res PruneResult
+
+	for _, qName := range allRedisQueues {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+
+		info, err := q.inspector.GetQueueInfo(qName)
+		if err != nil {
+			if errors.Is(err, asynq.ErrQueueNotFound) {
+				continue
+			}
+			return res, fmt.Errorf("queue: inspect asynq queue %s: %w", qName, err)
+		}
+
+		if info.Archived <= opts.MaxFailedPerQueue {
+			continue
+		}
+
+		excess := info.Archived - opts.MaxFailedPerQueue
+		tasks, err := q.inspector.ListArchivedTasks(qName, asynq.PageSize(excess), asynq.Page(1))
+		if err != nil {
+			if errors.Is(err, asynq.ErrQueueNotFound) {
+				continue
+			}
+			return res, fmt.Errorf("queue: list archived tasks in %s: %w", qName, err)
+		}
+
+		for _, t := range tasks {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
+			if err := q.inspector.DeleteTask(qName, t.ID); err == nil {
+				res.FailedDeleted++
+			} else if !errors.Is(err, asynq.ErrTaskNotFound) {
+				return res, fmt.Errorf("queue: delete archived task %s: %w", t.ID, err)
+			}
+		}
+	}
+
+	return res, nil
+}
+
 // Close releases the underlying asynq client and inspector connections.
 func (q *RedisQueue) Close() error {
 	return errors.Join(q.client.Close(), q.inspector.Close())

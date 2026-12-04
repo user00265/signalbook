@@ -33,6 +33,13 @@ const (
 	defaultListLimit    = 100
 )
 
+// Default retention bounds for queue garbage collection.
+const (
+	DefaultCompletedMaxAge   = 24 * time.Hour
+	DefaultFailedMaxAge      = 90 * 24 * time.Hour
+	DefaultMaxFailedPerQueue = 500
+)
+
 // ErrNotFound reports that a requested job does not exist.
 var ErrNotFound = errors.New("job not found")
 
@@ -134,6 +141,42 @@ type EnqueueOptions struct {
 	MaxAttempts int
 }
 
+// PruneOptions configures retention bounds for queue garbage collection.
+type PruneOptions struct {
+	CompletedMaxAge   time.Duration
+	FailedMaxAge      time.Duration
+	MaxFailedPerQueue int
+}
+
+// PruneResult reports how many old or excess jobs were removed by Prune.
+type PruneResult struct {
+	CompletedDeleted int64
+	FailedDeleted    int64
+}
+
+// DefaultPruneOptions returns the default retention bounds for queue garbage collection.
+func DefaultPruneOptions() PruneOptions {
+	return PruneOptions{
+		CompletedMaxAge:   DefaultCompletedMaxAge,
+		FailedMaxAge:      DefaultFailedMaxAge,
+		MaxFailedPerQueue: DefaultMaxFailedPerQueue,
+	}
+}
+
+func normalizePruneOptions(opts PruneOptions) PruneOptions {
+	defaults := DefaultPruneOptions()
+	if opts.CompletedMaxAge <= 0 {
+		opts.CompletedMaxAge = defaults.CompletedMaxAge
+	}
+	if opts.FailedMaxAge <= 0 {
+		opts.FailedMaxAge = defaults.FailedMaxAge
+	}
+	if opts.MaxFailedPerQueue <= 0 {
+		opts.MaxFailedPerQueue = defaults.MaxFailedPerQueue
+	}
+	return opts
+}
+
 // Handler executes a single claimed job.
 type Handler func(ctx context.Context, job Job) error
 
@@ -143,5 +186,6 @@ type Queue interface {
 	Consume(ctx context.Context, handler Handler) error
 	Get(ctx context.Context, jobID string) (Job, error)
 	List(ctx context.Context, limit int) ([]Job, error)
+	Prune(ctx context.Context, opts PruneOptions) (PruneResult, error)
 	Close() error
 }

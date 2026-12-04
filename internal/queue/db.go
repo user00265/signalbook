@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	baseBackoffDelay = 10 * time.Second
-	maxBackoffDelay  = time.Hour
-	finishTimeout    = 10 * time.Second
+	baseBackoffDelay     = 10 * time.Second
+	maxBackoffDelay      = time.Hour
+	finishTimeout        = 10 * time.Second
+	pruneDeleteChunkSize = 500
 )
 
 var _ Queue = (*DBQueue)(nil)
@@ -351,6 +352,78 @@ func (q *DBQueue) List(ctx context.Context, limit int) ([]Job, error) {
 	}
 
 	return jobs, nil
+}
+
+// Prune deletes aged completed and failed jobs and caps retained failed jobs per lane.
+func (q *DBQueue) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
+	opts = normalizePruneOptions(opts)
+	var res PruneResult
+
+	now := time.Now().UTC()
+	completedCutoff := now.Add(-opts.CompletedMaxAge)
+	failedCutoff := now.Add(-opts.FailedMaxAge)
+
+	completedTx := q.db.WithContext(ctx).
+		Where("status = ? AND ((completed_at IS NOT NULL AND completed_at < ?) OR (completed_at IS NULL AND updated_at < ?))", StatusCompleted, completedCutoff, completedCutoff).
+		Delete(&model.Job{})
+	if completedTx.Error != nil {
+		return res, fmt.Errorf("queue: prune completed jobs: %w", completedTx.Error)
+	}
+	res.CompletedDeleted += completedTx.RowsAffected
+
+	failedTx := q.db.WithContext(ctx).
+		Where("status = ? AND updated_at < ?", StatusFailed, failedCutoff).
+		Delete(&model.Job{})
+	if failedTx.Error != nil {
+		return res, fmt.Errorf("queue: prune failed jobs: %w", failedTx.Error)
+	}
+	res.FailedDeleted += failedTx.RowsAffected
+
+	for _, qName := range []string{QueueCritical, QueueDefault, QueueSync, QueueMedia} {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+
+		var count int64
+		if err := q.failedLaneQuery(ctx, qName).Count(&count).Error; err != nil {
+			return res, fmt.Errorf("queue: count failed jobs in %s: %w", qName, err)
+		}
+		if count <= int64(opts.MaxFailedPerQueue) {
+			continue
+		}
+
+		excess := int(count) - opts.MaxFailedPerQueue
+		var ids []string
+		if err := q.failedLaneQuery(ctx, qName).
+			Order("updated_at ASC, id ASC").
+			Limit(excess).
+			Pluck("id", &ids).Error; err != nil {
+			return res, fmt.Errorf("queue: list excess failed jobs in %s: %w", qName, err)
+		}
+
+		for start := 0; start < len(ids); start += pruneDeleteChunkSize {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
+			end := min(start+pruneDeleteChunkSize, len(ids))
+			chunk := ids[start:end]
+			delTx := q.db.WithContext(ctx).Where("id IN ?", chunk).Delete(&model.Job{})
+			if delTx.Error != nil {
+				return res, fmt.Errorf("queue: delete excess failed jobs in %s: %w", qName, delTx.Error)
+			}
+			res.FailedDeleted += delTx.RowsAffected
+		}
+	}
+
+	return res, nil
+}
+
+func (q *DBQueue) failedLaneQuery(ctx context.Context, qName string) *gorm.DB {
+	query := q.db.WithContext(ctx).Model(&model.Job{}).Where("status = ?", StatusFailed)
+	if qName == QueueDefault {
+		return query.Where("queue IN ?", []string{QueueDefault, ""})
+	}
+	return query.Where("queue = ?", qName)
 }
 
 // Close satisfies Queue. The shared *gorm.DB lifecycle is managed by the caller.
