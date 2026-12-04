@@ -427,7 +427,7 @@
       label: 'ARRL LoTW',
       supportsDownload: true,
       supportsEditDelete: false,
-      hint: 'Uploads use callsign certificates; account is used for confirmation downloads.'
+      hint: ''
     },
     {
       value: 'qrz',
@@ -441,7 +441,7 @@
       label: 'ClubLog',
       supportsDownload: true,
       supportsEditDelete: true,
-      hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).'
+      hint: ''
     },
     {
       value: 'eqsl',
@@ -472,7 +472,7 @@
   let logbookProviderLinks = $state([]);
   let logbookSyncLoading = $state(false);
   let logbookSyncDrafts = $state({});
-  let savingLogbookSyncProvider = $state('');
+  let savingLogbookSync = $state(false);
   let reconcilingSyncProvider = $state('');
   let hamqthReplaceModalOpen = $state(false);
   let hamqthReplacing = $state(false);
@@ -2110,51 +2110,55 @@
     }
   }
 
-  async function handleSaveLogbookSyncRow(provider) {
+  async function handleSaveAllLogbookSync() {
     clearFeedback();
     const lb = selectedMembersLogbook;
     if (!lb?.id) return;
-    const draft = logbookSyncDrafts[provider] || {
-      accountId: '',
-      direction: 'none',
-      realtimeEnabled: false
-    };
-    const dir = draft.direction || 'none';
-    const enabled = dir !== 'none';
-    const uploadEnabled = dir === 'upload' || dir === 'both';
-    const downloadEnabled = dir === 'download' || dir === 'both';
 
-    savingLogbookSyncProvider = provider;
+    savingLogbookSync = true;
     try {
-      if (draft.accountId) {
-        await api.post(`/logbooks/${encodeURIComponent(lb.id)}/providers`, {
+      for (const spec of visibleLogbookSyncProviders) {
+        const provider = spec.value;
+        const draft = logbookSyncDrafts[provider] || {
+          accountId: '',
+          direction: 'none',
+          realtimeEnabled: false
+        };
+        const dir = draft.direction || 'none';
+        const enabled = dir !== 'none';
+        const uploadEnabled = dir === 'upload' || dir === 'both';
+        const downloadEnabled = dir === 'download' || dir === 'both';
+
+        if (draft.accountId) {
+          await api.post(`/logbooks/${encodeURIComponent(lb.id)}/providers`, {
+            provider,
+            provider_account_id: draft.accountId,
+            upload_enabled: uploadEnabled,
+            download_enabled: downloadEnabled,
+            realtime_enabled: Boolean(draft.realtimeEnabled)
+          });
+        } else {
+          await api.delete(
+            `/logbooks/${encodeURIComponent(lb.id)}/providers/${encodeURIComponent(provider)}`
+          );
+        }
+
+        await api.put(`/logbooks/${encodeURIComponent(lb.id)}/schedules`, {
           provider,
-          provider_account_id: draft.accountId,
-          upload_enabled: uploadEnabled,
-          download_enabled: downloadEnabled,
-          realtime_enabled: Boolean(draft.realtimeEnabled)
+          enabled,
+          direction: dir
         });
-      } else {
-        await api.delete(
-          `/logbooks/${encodeURIComponent(lb.id)}/providers/${encodeURIComponent(provider)}`
-        );
       }
 
-      await api.put(`/logbooks/${encodeURIComponent(lb.id)}/schedules`, {
-        provider,
-        enabled,
-        direction: dir
-      });
-
       await loadLogbookSyncState(lb.id);
-      sectionMessage = `Saved ${providerLabel(provider)} sync settings for "${lb.name}".`;
+      sectionMessage = `Saved logbook sync settings for "${lb.name}".`;
     } catch (err) {
       sectionError =
         err instanceof ApiError
           ? err.message
-          : `Could not save ${providerLabel(provider)} sync settings. Try again.`;
+          : 'Could not save logbook sync settings. Try again.';
     } finally {
-      savingLogbookSyncProvider = '';
+      savingLogbookSync = false;
     }
   }
 
@@ -2890,6 +2894,14 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && hamqthReplaceModalOpen) {
+      closeHamqthReplaceModal();
+    }
+  }}
+/>
+
 <div class="flex flex-col gap-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-xl font-semibold tracking-tight text-ink">Settings</h1>
@@ -3617,51 +3629,6 @@
                     </p>
                   {/if}
                 </form>
-
-                {#if selectedMembersLogbook.role === 'officer' || !selectedMembersLogbook.role}
-                  {@const isLastPersonal = !(selectedMembersLogbook.is_club || selectedMembersLogbook.kind === 'club') && personalLogbookCount <= 1}
-                  <div class="p-4 border border-alert/40 rounded-md bg-alert/5 flex flex-col gap-3">
-                    <div>
-                      <h3 class="text-sm font-semibold text-alert">Danger zone</h3>
-                      <p class="text-xs text-muted mt-0.5">
-                        Clear all contacts in <strong>{selectedMembersLogbook.name}</strong> or permanently delete the logbook.
-                      </p>
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-alert/20">
-                      <div class="text-xs text-ink">
-                        <div class="font-medium">Clear all QSOs</div>
-                        <div class="text-muted">Deletes every QSO and QSL card image in this logbook, keeping settings and locations.</div>
-                      </div>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-danger"
-                        onclick={() => openLogbookDangerModal('clear', selectedMembersLogbook)}
-                      >
-                        Clear QSOs
-                      </button>
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-alert/20">
-                      <div class="text-xs text-ink">
-                        <div class="font-medium">Delete logbook</div>
-                        <div class="text-muted">
-                          {#if isLastPersonal}
-                            You cannot delete your last personal logbook. Clear its QSOs or create another logbook first.
-                          {:else}
-                            Permanently removes this logbook, its QSOs, provider links, and schedules. Shared personal locations are kept.
-                          {/if}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-danger"
-                        disabled={isLastPersonal}
-                        onclick={() => openLogbookDangerModal('delete', selectedMembersLogbook)}
-                      >
-                        Delete logbook
-                      </button>
-                    </div>
-                  </div>
-                {/if}
               {/if}
 
               {#if clubStationsEnabled && selectedMembersLogbook && (selectedMembersLogbook.kind === 'club' || selectedMembersLogbook.is_club)}
@@ -3779,9 +3746,84 @@
                   {/if}
                 </div>
               {/if}
+            </div>
 
+            <!-- Create Logbook Form -->
+            <form
+              class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+              onsubmit={handleCreateLogbook}
+              novalidate
+            >
+              <div>
+                <h3 class="text-sm font-semibold text-ink">Create logbook</h3>
+                <p class="text-xs text-muted mt-0.5">
+                  {clubStationsEnabled
+                    ? 'Start a personal logbook under your callsign or a shared club station logbook.'
+                    : 'Start a personal logbook under your callsign.'}
+                </p>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="field">
+                  <label for="new-lb-name">Logbook name</label>
+                  <input
+                    id="new-lb-name"
+                    type="text"
+                    class="input"
+                    bind:value={newLogbookName}
+                    placeholder="Portable POTA"
+                    required
+                  />
+                </div>
+
+                <div class="field">
+                  <label for="new-lb-call">Station callsign</label>
+                  <input
+                    id="new-lb-call"
+                    type="text"
+                    class="input mono"
+                    bind:value={newLogbookCallsign}
+                    placeholder="KF0ACN"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 {clubStationsEnabled ? 'sm:grid-cols-2' : ''} gap-3">
+                {#if clubStationsEnabled}
+                  <div class="field">
+                    <label for="new-lb-kind">Ownership type</label>
+                    <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
+                      <option value="personal">Personal logbook</option>
+                      <option value="club">Club station logbook</option>
+                    </select>
+                  </div>
+                {/if}
+
+                <div class="field">
+                  <label for="new-lb-desc">Description (optional)</label>
+                  <input
+                    id="new-lb-desc"
+                    type="text"
+                    class="input"
+                    bind:value={newLogbookDescription}
+                    placeholder="Portable activations"
+                  />
+                </div>
+              </div>
+
+              <div class="flex justify-end pt-1">
+                <button type="submit" class="btn btn-primary" disabled={savingSection === 'logbooks'}>
+                  {savingSection === 'logbooks' ? 'Creating...' : 'Create logbook'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {#if selectedMembersLogbook && (oqrsFeatureEnabled || selectedMembersLogbook.role === 'officer' || !selectedMembersLogbook.role)}
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
               <!-- Separate Per-Logbook OQRS Settings Card -->
-              {#if oqrsFeatureEnabled && selectedMembersLogbook}
+              {#if oqrsFeatureEnabled}
                 {@const oqrsCallsign = (selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign || '').trim().toUpperCase()}
                 {@const oqrsPublicPath = oqrsCallsign ? `/oqrs/${encodeURIComponent(oqrsCallsign)}` : '/oqrs'}
                 <form
@@ -3909,79 +3951,53 @@
                   {/if}
                 </form>
               {/if}
-            </div>
 
-            <!-- Create Logbook Form -->
-            <form
-              class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-              onsubmit={handleCreateLogbook}
-              novalidate
-            >
-              <div>
-                <h3 class="text-sm font-semibold text-ink">Create logbook</h3>
-                <p class="text-xs text-muted mt-0.5">
-                  {clubStationsEnabled
-                    ? 'Start a personal logbook under your callsign or a shared club station logbook.'
-                    : 'Start a personal logbook under your callsign.'}
-                </p>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div class="field">
-                  <label for="new-lb-name">Logbook name</label>
-                  <input
-                    id="new-lb-name"
-                    type="text"
-                    class="input"
-                    bind:value={newLogbookName}
-                    placeholder="Portable POTA"
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label for="new-lb-call">Station callsign</label>
-                  <input
-                    id="new-lb-call"
-                    type="text"
-                    class="input mono"
-                    bind:value={newLogbookCallsign}
-                    placeholder="KF0ACN"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 {clubStationsEnabled ? 'sm:grid-cols-2' : ''} gap-3">
-                {#if clubStationsEnabled}
-                  <div class="field">
-                    <label for="new-lb-kind">Ownership type</label>
-                    <select id="new-lb-kind" class="select" bind:value={newLogbookKind}>
-                      <option value="personal">Personal logbook</option>
-                      <option value="club">Club station logbook</option>
-                    </select>
+              {#if selectedMembersLogbook.role === 'officer' || !selectedMembersLogbook.role}
+                {@const isLastPersonal = !(selectedMembersLogbook.is_club || selectedMembersLogbook.kind === 'club') && personalLogbookCount <= 1}
+                <div class="p-4 border border-alert/40 rounded-md bg-alert/5 flex flex-col gap-3">
+                  <div>
+                    <h3 class="text-sm font-semibold text-alert">Danger zone</h3>
+                    <p class="text-xs text-muted mt-0.5">
+                      Clear all contacts in <strong>{selectedMembersLogbook.name}</strong> or permanently delete the logbook.
+                    </p>
                   </div>
-                {/if}
-
-                <div class="field">
-                  <label for="new-lb-desc">Description (optional)</label>
-                  <input
-                    id="new-lb-desc"
-                    type="text"
-                    class="input"
-                    bind:value={newLogbookDescription}
-                    placeholder="Portable activations"
-                  />
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-alert/20">
+                    <div class="text-xs text-ink">
+                      <div class="font-medium">Clear all QSOs</div>
+                      <div class="text-muted">Deletes every QSO and QSL card image in this logbook, keeping settings and locations.</div>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onclick={() => openLogbookDangerModal('clear', selectedMembersLogbook)}
+                    >
+                      Clear QSOs
+                    </button>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-alert/20">
+                    <div class="text-xs text-ink">
+                      <div class="font-medium">Delete logbook</div>
+                      <div class="text-muted">
+                        {#if isLastPersonal}
+                          You cannot delete your last personal logbook. Clear its QSOs or create another logbook first.
+                        {:else}
+                          Permanently removes this logbook, its QSOs, provider links, and schedules. Shared personal locations are kept.
+                        {/if}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      disabled={isLastPersonal}
+                      onclick={() => openLogbookDangerModal('delete', selectedMembersLogbook)}
+                    >
+                      Delete logbook
+                    </button>
+                  </div>
                 </div>
-              </div>
-
-              <div class="flex justify-end pt-1">
-                <button type="submit" class="btn btn-primary" disabled={savingSection === 'logbooks'}>
-                  {savingSection === 'logbooks' ? 'Creating...' : 'Create logbook'}
-                </button>
-              </div>
-            </form>
-          </div>
+              {/if}
+            </div>
+          {/if}
         </div>
       </section>
 
@@ -4118,35 +4134,41 @@
                           <div class="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              class="btn btn-sm btn-primary"
-                              disabled={savingLogbookSyncProvider === spec.value}
-                              onclick={() => handleSaveLogbookSyncRow(spec.value)}
+                              class="btn btn-sm btn-primary btn-icon-sm"
+                              title="Save all logbook sync settings"
+                              aria-label="Save all logbook sync settings"
+                              disabled={savingLogbookSync}
+                              onclick={handleSaveAllLogbookSync}
                             >
                               <Save class="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>{savingLogbookSyncProvider === spec.value ? 'Saving...' : 'Save'}</span>
                             </button>
-                            {#if spec.value === 'lotw' || spec.value === 'qrz'}
+                            {#if spec.value === 'lotw' || spec.value === 'qrz' || spec.value === 'clublog'}
                               <button
                                 type="button"
-                                class="btn btn-sm"
-                                title="One-time bounded sync from your earliest QSO date to mark already-uploaded QSOs as sent"
+                                class="btn btn-sm btn-icon-sm"
+                                title={`Reconcile ${spec.label} (one-time bounded sync from your earliest QSO date to mark already-uploaded QSOs as sent)`}
+                                aria-label={`Reconcile ${spec.label}`}
                                 disabled={reconcilingSyncProvider === spec.value}
                                 onclick={() => handleReconcileLogbookSync(spec.value)}
                               >
-                                <RefreshCw class="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>{reconcilingSyncProvider === spec.value ? 'Queuing...' : 'Reconcile'}</span>
+                                <RefreshCw
+                                  class="w-3.5 h-3.5 {reconcilingSyncProvider === spec.value ? 'animate-spin' : ''}"
+                                  aria-hidden="true"
+                                />
                               </button>
-                            {/if}
-                            {#if spec.value === 'hamqth'}
+                            {:else if spec.value === 'hamqth'}
                               <button
                                 type="button"
-                                class="btn btn-sm"
-                                title="Replace your entire HamQTH remote logbook with this Signal Book logbook"
+                                class="btn btn-sm btn-icon-sm"
+                                title="Reconcile HamQTH (replaces the entire remote log on HamQTH with this logbook)"
+                                aria-label="Reconcile HamQTH"
                                 disabled={hamqthReplacing}
                                 onclick={openHamqthReplaceModal}
                               >
-                                <AlertTriangle class="w-3.5 h-3.5 text-alert" aria-hidden="true" />
-                                <span>Replace remote log</span>
+                                <RefreshCw
+                                  class="w-3.5 h-3.5 {hamqthReplacing ? 'animate-spin' : ''}"
+                                  aria-hidden="true"
+                                />
                               </button>
                             {/if}
                           </div>
@@ -5914,6 +5936,13 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="hamqth-replace-modal-title"
+      tabindex="-1"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) closeHamqthReplaceModal();
+      }}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') closeHamqthReplaceModal();
+      }}
     >
       <div class="card w-full max-w-md shadow-xl">
         <div class="card-header">
@@ -5928,7 +5957,7 @@
           <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
             <p class="font-semibold">Destructive remote overwrite</p>
             <p class="mt-1">
-              HamQTH's <span class="mono">/api/v2/log/uploads</span> endpoint replaces your entire remote HamQTH logbook with the contacts in
+              Reconciling HamQTH replaces the entire remote log on HamQTH with the QSOs in
               <strong>{selectedMembersLogbook.name}</strong> ({selectedMembersLogbook.callsign || selectedMembersLogbook.station_callsign}).
               Any remote QSOs on HamQTH that are not present in this Signal Book logbook will be permanently deleted.
             </p>
@@ -5953,7 +5982,7 @@
               disabled={hamqthReplacing}
               onclick={handleConfirmHamqthFullReplace}
             >
-              {hamqthReplacing ? 'Queuing...' : 'Replace remote log'}
+              {hamqthReplacing ? 'Queuing...' : 'Confirm replace'}
             </button>
           </div>
         </div>

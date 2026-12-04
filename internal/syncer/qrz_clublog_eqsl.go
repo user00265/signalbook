@@ -687,6 +687,19 @@ func parseJSONID(raw json.RawMessage) string {
 	return strings.Trim(trimmed, "\" ")
 }
 
+func jsonTopLevelKeys(body []byte) []string {
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 func isClubLogAcceptedStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "created", "updated", "duplicate", "ok":
@@ -1599,13 +1612,16 @@ func (s *Service) downloadClubLogMatches(
 			DXCall    string          `json:"dxcall"`
 			Call      string          `json:"call"`
 			Datetime  string          `json:"datetime"`
-			Band      string          `json:"band"`
+			Time      string          `json:"time"`
+			Band      json.RawMessage `json:"band"`
 			Mode      string          `json:"mode"`
 			Submode   string          `json:"submode"`
 			MatchedAt string          `json:"matched_at"`
 		}
 		var page struct {
 			Matches    []matchItem     `json:"matches"`
+			QSOs       []matchItem     `json:"qsos"`
+			Rows       []matchItem     `json:"rows"`
 			Items      []matchItem     `json:"items"`
 			Data       []matchItem     `json:"data"`
 			NextCursor json.RawMessage `json:"next_cursor"`
@@ -1616,10 +1632,24 @@ func (s *Service) downloadClubLogMatches(
 
 		items := page.Matches
 		if len(items) == 0 {
+			items = page.QSOs
+		}
+		if len(items) == 0 {
+			items = page.Rows
+		}
+		if len(items) == 0 {
 			items = page.Items
 		}
 		if len(items) == 0 {
 			items = page.Data
+		}
+		if len(items) == 0 && len(bytes.TrimSpace(body)) > 2 {
+			keys := jsonTopLevelKeys(body)
+			s.logger.DebugContext(ctx, "ClubLog matches page decoded zero items",
+				"logbook_id", logbookID,
+				"callsign", callsign,
+				"keys", keys,
+			)
 		}
 
 		for _, item := range items {
@@ -1627,7 +1657,11 @@ func (s *Service) downloadClubLogMatches(
 			if dxCall == "" {
 				dxCall = strings.TrimSpace(item.Call)
 			}
-			qsoTime, ok := parseClubLogTimestamp(item.Datetime)
+			rawTime := strings.TrimSpace(item.Datetime)
+			if rawTime == "" {
+				rawTime = strings.TrimSpace(item.Time)
+			}
+			qsoTime, ok := parseClubLogTimestamp(rawTime)
 			if dxCall == "" || !ok {
 				report.Skipped++
 				continue
@@ -1637,7 +1671,7 @@ func (s *Service) downloadClubLogMatches(
 			fields := map[string]string{
 				"CALL":             dxCall,
 				"STATION_CALLSIGN": callsign,
-				"BAND":             normalizeClubLogBand(item.Band),
+				"BAND":             normalizeClubLogBand(parseJSONID(item.Band)),
 				"MODE":             strings.ToUpper(strings.TrimSpace(item.Mode)),
 				"SUBMODE":          strings.ToUpper(strings.TrimSpace(item.Submode)),
 				"QSO_DATE":         qsoDate,
@@ -1742,13 +1776,16 @@ func (s *Service) downloadClubLogLoTWState(
 			DXCall    string          `json:"dxcall"`
 			Call      string          `json:"call"`
 			Datetime  string          `json:"datetime"`
-			Band      string          `json:"band"`
+			Time      string          `json:"time"`
+			Band      json.RawMessage `json:"band"`
 			Mode      string          `json:"mode"`
 			Submode   string          `json:"submode"`
 		}
 		var page struct {
-			Items      []lotwItem      `json:"items"`
 			QSOs       []lotwItem      `json:"qsos"`
+			Rows       []lotwItem      `json:"rows"`
+			Matches    []lotwItem      `json:"matches"`
+			Items      []lotwItem      `json:"items"`
 			Data       []lotwItem      `json:"data"`
 			NextCursor json.RawMessage `json:"next_cursor"`
 		}
@@ -1756,12 +1793,26 @@ func (s *Service) downloadClubLogLoTWState(
 			return fmt.Errorf("syncer: parse ClubLog lotw-state response: %w", err)
 		}
 
-		items := page.Items
+		items := page.QSOs
 		if len(items) == 0 {
-			items = page.QSOs
+			items = page.Rows
+		}
+		if len(items) == 0 {
+			items = page.Matches
+		}
+		if len(items) == 0 {
+			items = page.Items
 		}
 		if len(items) == 0 {
 			items = page.Data
+		}
+		if len(items) == 0 && len(bytes.TrimSpace(body)) > 2 {
+			keys := jsonTopLevelKeys(body)
+			s.logger.DebugContext(ctx, "ClubLog lotw-state page decoded zero items",
+				"logbook_id", logbookID,
+				"callsign", callsign,
+				"keys", keys,
+			)
 		}
 
 		for _, item := range items {
@@ -1800,7 +1851,11 @@ func (s *Service) downloadClubLogLoTWState(
 			if dxCall == "" {
 				dxCall = strings.TrimSpace(item.Call)
 			}
-			qsoTime, ok := parseClubLogTimestamp(item.Datetime)
+			rawTime := strings.TrimSpace(item.Datetime)
+			if rawTime == "" {
+				rawTime = strings.TrimSpace(item.Time)
+			}
+			qsoTime, ok := parseClubLogTimestamp(rawTime)
 			if dxCall == "" || !ok {
 				continue
 			}
@@ -1808,7 +1863,7 @@ func (s *Service) downloadClubLogLoTWState(
 			fields := map[string]string{
 				"CALL":             dxCall,
 				"STATION_CALLSIGN": callsign,
-				"BAND":             normalizeClubLogBand(item.Band),
+				"BAND":             normalizeClubLogBand(parseJSONID(item.Band)),
 				"MODE":             strings.ToUpper(strings.TrimSpace(item.Mode)),
 				"SUBMODE":          strings.ToUpper(strings.TrimSpace(item.Submode)),
 				"QSO_DATE":         qsoDate,
