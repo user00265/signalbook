@@ -333,15 +333,15 @@ func (s *Service) pushRealtimeEQSL(
 		return false, false, ErrNoCredentials
 	}
 
-	qthNickname := ""
-	if locID := strings.TrimSpace(q.StationLocationID); locID != "" {
-		var qthCred model.StationLocationCredential
-		if err := s.db.WithContext(ctx).
-			Where("station_location_id = ? AND provider = ? AND disabled = ?", locID, locCredEQSLQTH, false).
-			First(&qthCred).Error; err == nil {
-			qthNickname = strings.TrimSpace(qthCred.Username)
-			if qthNickname == "" {
-				qthNickname = strings.TrimSpace(qthCred.Secret)
+	qthNickname := strings.TrimSpace(q.EQSLQTHNickname)
+	if qthNickname == "" {
+		if locID := strings.TrimSpace(q.StationLocationID); locID != "" {
+			var loc model.StationLocation
+			if err := s.db.WithContext(ctx).
+				Select("eqsl_qth_nickname").
+				Where("id = ?", locID).
+				First(&loc).Error; err == nil {
+				qthNickname = strings.TrimSpace(loc.EQSLQTHNickname)
 			}
 		}
 	}

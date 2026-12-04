@@ -24,6 +24,7 @@
     { id: 'preferences', label: 'Preferences' },
     { id: 'logbooks', label: 'Logbooks' },
     { id: 'locations', label: 'Station Locations' },
+    { id: 'accounts', label: 'Third-party Accounts' },
     { id: 'radios', label: 'Radios' },
     { id: 'antennas', label: 'Antennas' },
     { id: 'lotw-certs', label: 'LoTW Certificates' },
@@ -72,7 +73,8 @@
   ];
 
   function mapInitialTab(tab) {
-    if (tab === 'logbooks' || tab === 'providers') return 'logbooks';
+    if (tab === 'accounts' || tab === 'providers') return 'accounts';
+    if (tab === 'logbooks') return 'logbooks';
     if (tab === 'locations' || tab === 'station') return 'locations';
     if (tab === 'radios' || tab === 'equipment') return 'radios';
     if (tab === 'antennas') return 'antennas';
@@ -80,7 +82,7 @@
     return 'profile';
   }
 
-  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'radios' | 'antennas' | 'providers' | 'lotw-certs' | 'api-keys'
+  let activeTab = $state('profile'); // 'profile' | 'preferences' | 'logbooks' | 'locations' | 'accounts' | 'radios' | 'antennas' | 'lotw-certs' | 'api-keys'
 
   // User preferences state
   let prefPalette = $state('');
@@ -346,6 +348,7 @@
   let locPota = $state('');
   let locWwff = $state('');
   let locPowerWatts = $state('');
+  let locEQSLQTHNickname = $state('');
   let allLocationsList = $state([]);
   let allLocationsLoaded = $state(false);
   let locOwnerType = $state('user');
@@ -410,75 +413,13 @@
     { value: 'dxqso', label: 'DxQSO' },
     { value: 'potacat', label: 'POTACAT' },
     { value: 'dcl', label: 'DARC DCL' },
-    { value: 'webadif', label: 'WebADIF / QO-100' }
-  ];
-
-  const LOCATION_CRED_PROVIDERS = [
-    { value: 'qrz_logbook', label: 'QRZ.com Logbook', userLabel: 'Callsign (optional)', secretLabel: 'Logbook API key', supportsEndpoint: false, supportsRealtime: true },
-    { value: 'clublog', label: 'ClubLog (Realtime)', userLabel: 'Note (uses linked ClubLog account)', hideSecret: true, supportsEndpoint: false, supportsRealtime: true },
-    { value: 'hrdlog', label: 'HRDlog', userLabel: 'Callsign', secretLabel: 'Upload code', supportsEndpoint: false, supportsRealtime: true },
-    {
-      value: 'eqsl_qth',
-      label: 'eQSL.cc QTH Nickname',
-      userLabel: 'QTH Nickname',
-      userPlaceholder: 'e.g. Home, Portable',
-      hideSecret: true,
-      supportsEndpoint: false,
-      supportsRealtime: false,
-      hint: 'Matches the QTH Nickname configured on eQSL.cc (sent as APP_EQSL_QTH_NICKNAME on upload and QTHNickname on download). Uses your linked eQSL.cc account credentials.'
-    },
-    { value: 'webadif', label: 'WebADIF / QO-100', userLabel: 'Station ID (optional)', secretLabel: 'API key', supportsEndpoint: true, supportsRealtime: true },
-    {
-      value: 'potacat',
-      label: 'POTACAT',
-      userLabel: 'Username (optional)',
-      secretLabel: 'API token',
-      supportsEndpoint: true,
-      supportsRealtime: true,
-      hint: 'Uploads all QSOs from this location. Defaults to https://api.potacat.com/v1/contacts.'
-    },
-    {
-      value: 'dxqso',
-      label: 'DxQSO',
-      userLabel: 'Username (optional)',
-      secretLabel: 'Station token or API key',
-      supportsEndpoint: true,
-      hint: 'Enter your DxQSO station token or account API key without the "Bearer " prefix. Defaults to https://api.dxqso.net/upload.'
-    },
-    { value: 'dcl', label: 'DARC DCL', userLabel: 'Username (optional)', secretLabel: 'API key', supportsEndpoint: true },
-    {
-      value: 'hamqth',
-      label: 'HamQTH',
-      userLabel: 'Username (optional for API key)',
-      secretLabel: 'API key (hqk_...) or password',
-      supportsEndpoint: false,
-      hint: 'An hqk_... API key is recommended (leave username blank). Password login requires a username.'
-    }
-  ];
-
-  const EXTERNAL_SYNC_PROVIDERS = [
-    { value: 'qrz', aliases: ['qrz', 'qrz_logbook'], label: 'QRZ.com Logbook', scope: 'Station location API key or linked account', supportsDownload: true },
-    { value: 'clublog', aliases: ['clublog'], label: 'ClubLog', scope: 'Linked account', supportsDownload: true, hint: 'Uses your operator callsign and a ClubLog v1 API token (cl_...).' },
-    { value: 'eqsl', aliases: ['eqsl', 'eqsl_qth'], label: 'eQSL.cc', scope: 'Linked account + optional QTH Nickname per station location', supportsDownload: true },
-    { value: 'hrdlog', aliases: ['hrdlog'], label: 'HRDlog', scope: 'Station location upload code or linked account', supportsDownload: false },
-    { value: 'hamqth', aliases: ['hamqth'], label: 'HamQTH', scope: 'Linked account or station location', supportsDownload: false },
-    { value: 'dxqso', aliases: ['dxqso'], label: 'DxQSO', scope: 'Station location or linked account', supportsDownload: false },
-    { value: 'potacat', aliases: ['potacat'], label: 'POTACAT', scope: 'Station location or linked account', supportsDownload: false },
-    { value: 'dcl', aliases: ['dcl'], label: 'DARC DCL', scope: 'Station location or linked account', supportsDownload: false },
-    { value: 'webadif', aliases: ['webadif'], label: 'WebADIF / QO-100', scope: 'Station location API key', supportsDownload: false }
+    { value: 'webadif', label: 'WebADIF / QO-100' },
+    { value: 'hamsat', label: 'Hamsat' }
   ];
 
   let clubStationsEnabled = $derived(instanceDefaults.enable_club_stations !== false);
   let oqrsFeatureEnabled = $derived(instanceDefaults.enable_oqrs !== false);
   let dclEnabled = $derived(instanceDefaults.enable_dcl !== false);
-
-  const CALLBOOK_PROVIDERS = [
-    { value: 'qrz_xml', label: 'QRZ.com XML Callbook' },
-    { value: 'qrzru_xml', label: 'QRZ.ru XML Callbook' },
-    { value: 'hamqth', label: 'HamQTH' }
-  ];
-
-  const CALLBOOK_PROVIDER_SET = new Set(['qrz_xml', 'qrzru_xml', 'hamqth']);
 
   const LOGBOOK_SYNC_PROVIDERS = [
     {
@@ -507,7 +448,7 @@
       label: 'eQSL.cc',
       supportsDownload: true,
       supportsEditDelete: false,
-      hint: 'For multiple eQSL accounts/locations, set each station location’s QTH Nickname under Station Locations → Location credentials → eQSL.cc QTH Nickname.'
+      hint: ''
     },
     { value: 'hrdlog', label: 'HRDlog', supportsDownload: false, supportsEditDelete: true, hint: '' },
     { value: 'hamqth', label: 'HamQTH', supportsDownload: false, supportsEditDelete: true, hint: '' },
@@ -527,25 +468,7 @@
     dclEnabled ? LOGBOOK_SYNC_PROVIDERS : LOGBOOK_SYNC_PROVIDERS.filter((opt) => opt.value !== 'dcl')
   );
 
-  // User-scoped callbook credentials (Preferences tab)
-  let newCallbookProvider = $state('qrz_xml');
-  let newCallbookLabel = $state('');
-  let newCallbookUsername = $state('');
-  let newCallbookSecret = $state('');
-
-  let callbookAccounts = $derived(
-    providerAccounts.filter(
-      (acct) =>
-        String(acct.owner_type || 'user') === 'user' &&
-        CALLBOOK_PROVIDER_SET.has(String(acct.provider || '').toLowerCase())
-    )
-  );
-
-  // Reusable logbook sync accounts (Logbooks tab)
-  let newSyncProvider = $state('lotw');
-  let newSyncLabel = $state('');
-  let newSyncUsername = $state('');
-  let newSyncSecret = $state('');
+  // Logbook sync state (Logbooks tab)
   let logbookProviderLinks = $state([]);
   let logbookSyncLoading = $state(false);
   let logbookSyncDrafts = $state({});
@@ -558,10 +481,20 @@
   let reusableSyncAccounts = $derived(
     providerAccounts.filter((acct) => {
       const p = String(acct.provider || '').toLowerCase();
-      if (p === 'qrz_xml' || p === 'qrzru_xml') return false;
+      if (p === 'qrz_xml' || p === 'qrzru_xml' || p === 'hamsat') return false;
       if (!dclEnabled && p === 'dcl') return false;
       return true;
     })
+  );
+
+  let visibleProviderAccounts = $derived(
+    dclEnabled
+      ? providerAccounts
+      : providerAccounts.filter((acct) => String(acct.provider || '').toLowerCase() !== 'dcl')
+  );
+
+  let hasActiveEQSLAccount = $derived(
+    providerAccounts.some((a) => String(a.provider || '').toLowerCase() === 'eqsl' && !a.disabled)
   );
 
   function syncAccountsForProvider(provider) {
@@ -573,47 +506,16 @@
     dclEnabled ? PROVIDER_OPTIONS : PROVIDER_OPTIONS.filter((opt) => opt.value !== 'dcl')
   );
 
-  let visibleLocationCredProviders = $derived(
-    dclEnabled ? LOCATION_CRED_PROVIDERS : LOCATION_CRED_PROVIDERS.filter((opt) => opt.value !== 'dcl')
-  );
-
   let visibleScheduleProviders = $derived(
     dclEnabled ? SCHEDULE_PROVIDERS : SCHEDULE_PROVIDERS.filter((opt) => opt.value !== 'dcl')
   );
 
-  let configuredExternalSyncProviders = $derived.by(() => {
-    const saved = new Set();
-    for (const acct of providerAccounts) {
-      if (acct?.provider) saved.add(String(acct.provider).toLowerCase());
-    }
-    for (const cred of syncLocationCreds) {
-      if (cred?.provider) saved.add(String(cred.provider).toLowerCase());
-    }
-    return EXTERNAL_SYNC_PROVIDERS.filter(
-      (svc) => (dclEnabled || svc.value !== 'dcl') && svc.aliases.some((alias) => saved.has(alias))
-    );
-  });
-
-  // Station-location credentials state
-  let locationCreds = $state([]);
-  let syncLocationCreds = $state([]);
-  let locationCredsLoading = $state(false);
-  let locCredProvider = $state('qrz_logbook');
-  let locCredUsername = $state('');
-  let locCredSecret = $state('');
-  let showLocCredSecret = $state(false);
-  let locCredEndpoint = $state('');
-  let locCredRealtime = $state(false);
-  let deletingLocCredProvider = $state('');
-
-  // Sync Providers & LoTW state
+  // Third-party Accounts & LoTW state
   let providersLoading = $state(false);
   let providersLoaded = $state(false);
   let providersError = $state('');
   let lotwCertsLoading = $state(false);
   let lotwCertsLoaded = $state(false);
-  let callbookFeedback = $state('');
-  let callbookError = $state('');
   let providerAccounts = $state([]);
   let newProviderType = $state('lotw');
   let newProviderLabel = $state('');
@@ -904,10 +806,6 @@
     }
   });
 
-  let selectedLocCredSpec = $derived(
-    LOCATION_CRED_PROVIDERS.find((p) => p.value === locCredProvider) || LOCATION_CRED_PROVIDERS[0]
-  );
-
   let logbooksRefreshedForTab = $state(false);
 
   $effect(() => {
@@ -930,14 +828,6 @@
   });
 
   $effect(() => {
-    if (activeTab === 'locations' && !creatingLocation && selectedLocationPrimaryLogbookId && selectedLocationId) {
-      loadLocationCredentials(selectedLocationPrimaryLogbookId, selectedLocationId);
-    } else if (creatingLocation || !selectedLocationId || !selectedLocationPrimaryLogbookId) {
-      locationCreds = [];
-    }
-  });
-
-  $effect(() => {
     if (activeTab === 'api-keys' && !apiKeysLoaded && !apiKeysLoading) {
       loadApiKeys();
     }
@@ -955,7 +845,11 @@
 
   $effect(() => {
     if (
-      (activeTab === 'preferences' || activeTab === 'logbooks' || activeTab === 'lotw-certs') &&
+      (activeTab === 'accounts' ||
+        activeTab === 'preferences' ||
+        activeTab === 'logbooks' ||
+        activeTab === 'locations' ||
+        activeTab === 'lotw-certs') &&
       !providersLoaded &&
       !providersLoading
     ) {
@@ -1018,6 +912,7 @@
     locPota = loc.pota_ref || loc.my_pota_ref || '';
     locWwff = loc.wwff_ref || loc.my_wwff_ref || '';
     locPowerWatts = loc.power_watts ? String(loc.power_watts) : '';
+    locEQSLQTHNickname = loc.eqsl_qth_nickname || '';
     locDefaultRadioId = loc.default_radio_id || '';
     locDefaultAntennaId = loc.default_antenna_id || '';
     const linked = Array.isArray(loc.logbook_ids)
@@ -1060,6 +955,7 @@
     locPota = '';
     locWwff = '';
     locPowerWatts = '';
+    locEQSLQTHNickname = '';
     locDefaultRadioId = '';
     locDefaultAntennaId = '';
     const defaultPersonalId =
@@ -1702,6 +1598,9 @@
       logbook_ids: linkedIds,
       default_logbook_ids: defaultIds
     };
+    if (hasActiveEQSLAccount) {
+      payload.eqsl_qth_nickname = locEQSLQTHNickname.trim();
+    }
 
     savingSection = 'locations';
     try {
@@ -2135,136 +2034,6 @@
     }
   }
 
-  function locationCredProviderLabel(code) {
-    const key = String(code || '').toLowerCase();
-    const match = LOCATION_CRED_PROVIDERS.find((opt) => opt.value === key);
-    return match ? match.label : code || 'Unknown';
-  }
-
-  async function loadSyncLocationCredentials(lbId, locIds) {
-    if (!lbId || !Array.isArray(locIds) || locIds.length === 0) {
-      syncLocationCreds = [];
-      return;
-    }
-    try {
-      const results = await Promise.all(
-        locIds.map((locId) =>
-          api
-            .get(
-              `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`
-            )
-            .then((res) => (Array.isArray(res?.credentials) ? res.credentials : []))
-            .catch(() => [])
-        )
-      );
-      if (String(selectedSyncLogbook?.id) === String(lbId)) {
-        syncLocationCreds = results.flat();
-      }
-    } catch {
-      if (String(selectedSyncLogbook?.id) === String(lbId)) {
-        syncLocationCreds = [];
-      }
-    }
-  }
-
-  async function loadLocationCredentials(lbId, locId) {
-    if (!lbId || !locId) return;
-    locationCredsLoading = true;
-    try {
-      const res = await api.get(
-        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`
-      );
-      if (String(selectedLocationId) === String(locId)) {
-        locationCreds = Array.isArray(res?.credentials) ? res.credentials : [];
-      }
-    } catch (err) {
-      if (String(selectedLocationId) === String(locId)) {
-        sectionError =
-          err instanceof ApiError
-            ? err.message
-            : 'Could not load station-location credentials. Try again.';
-      }
-    } finally {
-      locationCredsLoading = false;
-    }
-  }
-
-  async function handleSaveLocationCredential(event) {
-    event.preventDefault();
-    clearFeedback();
-    const lbId = selectedLocationPrimaryLogbookId;
-    const locId = selectedLocationId;
-    if (!lbId || !locId) {
-      sectionError = 'Link this station location to at least one logbook before adding credentials.';
-      return;
-    }
-
-    const provider = locCredProvider.trim().toLowerCase();
-    const existing = locationCreds.find((c) => c.provider === provider);
-    if (provider !== 'clublog' && !locCredUsername.trim() && !locCredSecret && !existing) {
-      sectionError = 'Enter a username/QTH nickname or credential secret.';
-      return;
-    }
-
-    savingSection = 'location-creds';
-    try {
-      const res = await api.put(
-        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`,
-        {
-          provider,
-          username: locCredUsername.trim(),
-          secret: locCredSecret,
-          endpoint_url: locCredEndpoint.trim(),
-          realtime_enabled: locCredRealtime
-        }
-      );
-      if (res?.credential) {
-        locationCreds = [
-          ...locationCreds.filter((c) => c.provider !== res.credential.provider),
-          res.credential
-        ].sort((a, b) => a.provider.localeCompare(b.provider));
-      } else {
-        await loadLocationCredentials(lbId, locId);
-      }
-      locCredUsername = '';
-      locCredSecret = '';
-      locCredEndpoint = '';
-      locCredRealtime = false;
-      sectionMessage = `Saved ${locationCredProviderLabel(provider)} credential for "${locName || 'this location'}".`;
-    } catch (err) {
-      sectionError =
-        err instanceof ApiError
-          ? err.message
-          : 'Could not save station-location credential. Try again.';
-    } finally {
-      savingSection = '';
-    }
-  }
-
-  async function handleDeleteLocationCredential(cred) {
-    clearFeedback();
-    const lbId = selectedLocationPrimaryLogbookId;
-    const locId = selectedLocationId;
-    if (!lbId || !locId || !cred?.provider) return;
-
-    deletingLocCredProvider = cred.provider;
-    try {
-      await api.delete(
-        `/logbooks/${encodeURIComponent(lbId)}/locations/${encodeURIComponent(locId)}/credentials`,
-        { query: { provider: cred.provider } }
-      );
-      locationCreds = locationCreds.filter((c) => c.provider !== cred.provider);
-      sectionMessage = `Removed ${locationCredProviderLabel(cred.provider)} credential from "${locName || 'this location'}".`;
-    } catch (err) {
-      sectionError =
-        err instanceof ApiError
-          ? err.message
-          : 'Could not remove station-location credential. Try again.';
-    } finally {
-      deletingLocCredProvider = '';
-    }
-  }
-
   async function handleTriggerProviderSync(provider, direction) {
     clearFeedback();
     const lbId = selectedSyncLogbook?.id;
@@ -2442,124 +2211,6 @@
           : 'Could not queue HamQTH remote logbook replacement. Try again.';
     } finally {
       hamqthReplacing = false;
-    }
-  }
-
-  async function handleCreateCallbookAccount(event) {
-    event.preventDefault();
-    clearFeedback();
-    callbookFeedback = '';
-    callbookError = '';
-    const username = newCallbookUsername.trim();
-    const secret = newCallbookSecret;
-    if (newCallbookProvider === 'hamqth') {
-      const isApiKey = secret.trim().startsWith('hqk_');
-      if (!secret.trim()) {
-        callbookError = 'Enter a HamQTH API key (hqk_...) or password.';
-        sectionError = callbookError;
-        return;
-      }
-      if (!username && !isApiKey) {
-        callbookError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
-        sectionError = callbookError;
-        return;
-      }
-    } else if (!username && !secret) {
-      callbookError = 'Enter a username or password / API key for the callbook account.';
-      sectionError = callbookError;
-      return;
-    }
-
-    savingSection = 'callbook-accounts';
-    try {
-      const res = await api.post('/provider-accounts', {
-        owner_type: 'user',
-        provider: newCallbookProvider,
-        label: newCallbookLabel.trim() || providerLabel(newCallbookProvider),
-        username,
-        secret
-      });
-      if (res?.account) {
-        providerAccounts = [...providerAccounts, res.account];
-      } else {
-        await loadProviderAccounts();
-      }
-      newCallbookLabel = '';
-      newCallbookUsername = '';
-      newCallbookSecret = '';
-      callbookFeedback = `Saved ${providerLabel(newCallbookProvider)} callbook credentials.`;
-      sectionMessage = callbookFeedback;
-    } catch (err) {
-      callbookError =
-        err instanceof ApiError ? err.message : 'Could not save callbook credentials. Try again.';
-      sectionError = callbookError;
-    } finally {
-      savingSection = '';
-    }
-  }
-
-  async function handleCreateLogbookSyncAccount(event) {
-    event.preventDefault();
-    clearFeedback();
-    const lb = selectedMembersLogbook;
-    if (!lb?.id) {
-      sectionError = 'Select a logbook before adding a sync account.';
-      return;
-    }
-    const username = newSyncUsername.trim();
-    const secret = newSyncSecret;
-    if (newSyncProvider === 'clublog') {
-      if (!username) {
-        sectionError = 'Enter your ClubLog operator callsign.';
-        return;
-      }
-      if (username.includes('@')) {
-        sectionError = 'ClubLog requires your operator callsign, not an email address.';
-        return;
-      }
-      if (!secret.trim()) {
-        sectionError = 'Enter your ClubLog v1 API token (cl_...).';
-        return;
-      }
-    } else if (newSyncProvider === 'hamqth') {
-      const isApiKey = secret.trim().startsWith('hqk_');
-      if (!secret.trim()) {
-        sectionError = 'Enter a HamQTH API key (hqk_...) or password.';
-        return;
-      }
-      if (!username && !isApiKey) {
-        sectionError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
-        return;
-      }
-    } else if (!username && !secret) {
-      sectionError = 'Enter a username or password / API key for the sync account.';
-      return;
-    }
-
-    savingSection = 'logbook-sync-accounts';
-    try {
-      const res = await api.post('/provider-accounts', {
-        owner_type: 'logbook',
-        owner_id: lb.id,
-        provider: newSyncProvider,
-        label: newSyncLabel.trim() || `${providerLabel(newSyncProvider)} (${lb.callsign || lb.name})`,
-        username,
-        secret
-      });
-      if (res?.account) {
-        providerAccounts = [...providerAccounts, res.account];
-      } else {
-        await loadProvidersAndCerts();
-      }
-      newSyncLabel = '';
-      newSyncUsername = '';
-      newSyncSecret = '';
-      sectionMessage = `Saved reusable ${providerLabel(newSyncProvider)} account.`;
-    } catch (err) {
-      sectionError =
-        err instanceof ApiError ? err.message : 'Could not save sync account. Try again.';
-    } finally {
-      savingSection = '';
     }
   }
 
@@ -2757,11 +2408,39 @@
     const secret = newProviderSecret;
 
     if (!provider) {
-      sectionError = 'Choose a sync provider.';
+      sectionError = 'Choose a service.';
       return;
     }
-    if (!acctUsername && !secret) {
-      sectionError = 'Enter a username or credential secret for the provider account.';
+    if (provider === 'clublog') {
+      if (!acctUsername) {
+        sectionError = 'Enter your ClubLog operator callsign.';
+        return;
+      }
+      if (acctUsername.includes('@')) {
+        sectionError = 'ClubLog requires your operator callsign, not an email address.';
+        return;
+      }
+      if (!secret.trim()) {
+        sectionError = 'Enter your ClubLog v1 API token (cl_...).';
+        return;
+      }
+    } else if (provider === 'hamqth') {
+      const isApiKey = secret.trim().startsWith('hqk_');
+      if (!secret.trim()) {
+        sectionError = 'Enter a HamQTH API key (hqk_...) or password.';
+        return;
+      }
+      if (!acctUsername && !isApiKey) {
+        sectionError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
+        return;
+      }
+    } else if (provider === 'hamsat') {
+      if (!secret.trim()) {
+        sectionError = 'Enter your Hamsat API token.';
+        return;
+      }
+    } else if (!acctUsername && !secret) {
+      sectionError = 'Enter a username or password / API key for the account.';
       return;
     }
 
@@ -2770,14 +2449,14 @@
       const res = await api.post('/provider-accounts', {
         owner_type: 'user',
         provider,
-        label,
+        label: label || providerLabel(provider),
         username: acctUsername,
         secret
       });
       if (res?.account) {
         providerAccounts = [...providerAccounts, res.account];
       } else {
-        await loadProvidersAndCerts();
+        await loadProviderAccounts();
       }
       newProviderLabel = '';
       newProviderUsername = '';
@@ -2785,7 +2464,7 @@
       sectionMessage = `Saved ${providerLabel(provider)} account.`;
     } catch (err) {
       sectionError =
-        err instanceof ApiError ? err.message : 'Could not save provider account. Try again.';
+        err instanceof ApiError ? err.message : 'Could not save account. Try again.';
     } finally {
       savingSection = '';
     }
@@ -2841,6 +2520,11 @@
         editProviderError = 'Enter a username when using a HamQTH password, or provide an hqk_... API key.';
         return;
       }
+    } else if (editProvider === 'hamsat') {
+      if (!nextSecret && !editingProviderAccount.has_secret) {
+        editProviderError = 'Enter your Hamsat API token.';
+        return;
+      }
     } else if (!username) {
       editProviderError = 'Username / callsign is required.';
       return;
@@ -2869,12 +2553,7 @@
           item.id === updated.id ? updated : item
         );
       }
-      const msg = `Updated ${providerLabel(editingProviderAccount.provider)} account.`;
-      if (CALLBOOK_PROVIDER_SET.has(editingProviderAccount.provider)) {
-        callbookFeedback = msg;
-      } else {
-        sectionMessage = msg;
-      }
+      sectionMessage = `Updated ${providerLabel(editingProviderAccount.provider)} account.`;
       closeEditProviderAccount();
     } catch (err) {
       editProviderError =
@@ -2886,8 +2565,6 @@
 
   async function handleReenableProviderAccount(account) {
     clearFeedback();
-    callbookError = '';
-    callbookFeedback = '';
     reenablingAccountId = account.id;
     try {
       const res = await api.put(`/provider-accounts/${encodeURIComponent(account.id)}`, {
@@ -2899,20 +2576,10 @@
           item.id === updated.id ? updated : item
         );
       }
-      const msg = `Re-enabled ${providerLabel(account.provider)} account.`;
-      if (CALLBOOK_PROVIDER_SET.has(account.provider)) {
-        callbookFeedback = msg;
-      } else {
-        sectionMessage = msg;
-      }
+      sectionMessage = `Re-enabled ${providerLabel(account.provider)} account.`;
     } catch (err) {
-      const errMsg =
+      sectionError =
         err instanceof ApiError ? err.message : 'Could not re-enable provider account. Try again.';
-      if (CALLBOOK_PROVIDER_SET.has(account.provider)) {
-        callbookError = errMsg;
-      } else {
-        sectionError = errMsg;
-      }
     } finally {
       reenablingAccountId = '';
     }
@@ -3600,6 +3267,9 @@
               <span>Override instance default order</span>
             </label>
             <CallbookOrderList bind:order={prefCallbookOrder} disabled={!prefCallbookCustom} />
+            <span class="field-hint">
+              Manage callbook logins and API keys under Third-party Accounts.
+            </span>
           </div>
           <div class="field">
             <label for="pref-radio-timeout">CAT radio timeout warning (seconds)</label>
@@ -3655,192 +3325,6 @@
         </div>
       </div>
       </form>
-
-      <!-- Callbook credentials (user-scoped) -->
-      <section class="card mt-5">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Callbook credentials</h2>
-            <p class="card-subtitle">
-              Encrypted logins used for callsign lookups when logging QSOs.
-            </p>
-          </div>
-          <StatusBadge variant="confirmed" label="Encrypted at rest" />
-        </div>
-
-        <div class="card-body flex flex-col gap-4">
-          {#if callbookError}
-            <div class="p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
-              {callbookError}
-            </div>
-          {/if}
-          {#if callbookFeedback}
-            <div class="p-3 border border-confirmed/40 bg-confirmed-bg/40 rounded-md text-xs text-ink" role="status">
-              {callbookFeedback}
-            </div>
-          {/if}
-          {#if providersLoading}
-            <p class="text-sm text-muted">Loading callbook accounts...</p>
-          {:else if providersError}
-            <div class="flex flex-wrap items-center justify-between gap-2 p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
-              <span>{providersError}</span>
-              <button type="button" class="btn btn-sm" onclick={loadProviderAccounts}>
-                Retry
-              </button>
-            </div>
-          {:else if callbookAccounts.length === 0}
-            <p class="text-sm text-muted">
-              No callbook logins saved yet. Callook.info is used as a keyless fallback for US calls.
-            </p>
-          {:else}
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Provider</th>
-                    <th>Label</th>
-                    <th>Username</th>
-                    <th>Status</th>
-                    <th>Secret</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each callbookAccounts as acct (acct.id)}
-                    <tr>
-                      <td><strong>{providerLabel(acct.provider)}</strong></td>
-                      <td>{acct.label || '--'}</td>
-                      <td class="mono">{acct.username || '--'}</td>
-                      <td>
-                        <div class="flex flex-col gap-1">
-                          <div>
-                            <StatusBadge
-                              variant={acct.disabled ? 'alert' : 'confirmed'}
-                              label={acct.disabled ? 'Disabled' : 'Active'}
-                            />
-                          </div>
-                          {#if acct.disabled && acct.disabled_reason}
-                            <span class="text-xs text-alert max-w-xs break-words">
-                              {acct.disabled_reason}
-                            </span>
-                          {/if}
-                          {#if acct.disabled && acct.blocked_until}
-                            <span class="text-xs text-muted mono">
-                              {formatBlockedUntil(acct.blocked_until)}
-                            </span>
-                          {/if}
-                        </div>
-                      </td>
-                      <td>
-                        <StatusBadge
-                          variant={acct.has_secret ? 'confirmed' : 'unworked'}
-                          label={acct.has_secret ? 'Encrypted' : 'None'}
-                        />
-                      </td>
-                      <td>
-                        <div class="flex items-center gap-1.5">
-                          {#if acct.disabled}
-                            <button
-                              type="button"
-                              class="btn btn-sm"
-                              disabled={reenablingAccountId === acct.id}
-                              onclick={() => handleReenableProviderAccount(acct)}
-                            >
-                              {reenablingAccountId === acct.id ? 'Enabling...' : 'Re-enable'}
-                            </button>
-                          {/if}
-                          <button
-                            type="button"
-                            class="btn btn-sm btn-icon-sm"
-                            title={`Edit ${acct.label || providerLabel(acct.provider)}`}
-                            aria-label={`Edit ${acct.label || providerLabel(acct.provider)}`}
-                            onclick={() => openEditProviderAccount(acct)}
-                          >
-                            <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            class="btn btn-sm btn-danger btn-icon-sm"
-                            disabled={deletingAccountId === acct.id}
-                            title={`Remove ${acct.label || providerLabel(acct.provider)}`}
-                            aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
-                            onclick={() => handleDeleteProviderAccount(acct)}
-                          >
-                            <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-
-          <form
-            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-            onsubmit={handleCreateCallbookAccount}
-            novalidate
-          >
-            <h3 class="text-sm font-semibold text-ink">Add callbook login</h3>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div class="field">
-                <label for="callbook-provider">Service</label>
-                <select id="callbook-provider" class="select" bind:value={newCallbookProvider}>
-                  {#each CALLBOOK_PROVIDERS as opt}
-                    <option value={opt.value}>{opt.label}</option>
-                  {/each}
-                </select>
-              </div>
-              <div class="field">
-                <label for="callbook-label">Label</label>
-                <input
-                  id="callbook-label"
-                  type="text"
-                  class="input"
-                  bind:value={newCallbookLabel}
-                  placeholder="Personal XML"
-                />
-              </div>
-              <div class="field">
-                <label for="callbook-username">
-                  {newCallbookProvider === 'hamqth' ? 'Username (optional for API key)' : 'Username / Callsign'}
-                </label>
-                <input
-                  id="callbook-username"
-                  type="text"
-                  class="input mono"
-                  bind:value={newCallbookUsername}
-                  placeholder={newCallbookProvider === 'hamqth' ? 'Leave blank for hqk_... API key' : 'W1AW'}
-                  autocomplete="username"
-                />
-              </div>
-              <div class="field">
-                <label for="callbook-secret">
-                  {newCallbookProvider === 'hamqth' ? 'API key (hqk_...) or password' : 'Password / API key'}
-                </label>
-                <input
-                  id="callbook-secret"
-                  type="password"
-                  class="input"
-                  bind:value={newCallbookSecret}
-                  placeholder={newCallbookProvider === 'hamqth' ? 'hqk_... or password' : 'Encrypted at rest'}
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-            <div class="flex justify-end">
-              <button
-                type="submit"
-                class="btn btn-primary"
-                disabled={savingSection === 'callbook-accounts'}
-              >
-                {savingSection === 'callbook-accounts' ? 'Saving...' : 'Add callbook login'}
-              </button>
-            </div>
-          </form>
-        </div>
-      </section>
     </div>
 
   {:else if activeTab === 'api-keys'}
@@ -4507,7 +3991,7 @@
             <div>
               <h2 class="card-title">Logbook sync</h2>
               <p class="card-subtitle">
-                Choose an account and sync direction for {selectedMembersLogbook.name}. Sync cadence is managed automatically by the worker.
+                Choose an account from Third-party Accounts and a sync direction for {selectedMembersLogbook.name}. Sync cadence is managed automatically by the worker.
               </p>
             </div>
             <span class="callsign">
@@ -4527,6 +4011,7 @@
                       <th>Account</th>
                       <th>Sync direction</th>
                       <th
+                        class="text-center"
                         title="Push newly logged QSOs immediately (and propagate edits/deletes where supported). Bulk imports still use scheduled sync."
                       >
                         Real-time
@@ -4602,34 +4087,29 @@
                             {/if}
                           </select>
                         </td>
-                        <td>
-                          <label
-                            class="inline-flex items-center gap-2 text-xs text-ink whitespace-nowrap"
+                        <td class="text-center">
+                          <input
+                            type="checkbox"
+                            class="accent-[var(--accent)]"
                             class:cursor-pointer={Boolean(draft.accountId)}
                             class:cursor-not-allowed={!draft.accountId}
                             class:opacity-60={!draft.accountId}
-                            title="Push newly logged QSOs immediately (and propagate edits/deletes where supported). Bulk imports still use scheduled sync."
-                          >
-                            <input
-                              type="checkbox"
-                              class="accent-[var(--accent)]"
-                              aria-label={`Real-time sync for ${spec.label}`}
-                              checked={Boolean(draft.realtimeEnabled)}
-                              disabled={!draft.accountId}
-                              onchange={(e) => {
-                                logbookSyncDrafts = {
-                                  ...logbookSyncDrafts,
-                                  [spec.value]: {
-                                    ...draft,
-                                    realtimeEnabled: e.currentTarget.checked
-                                  }
-                                };
-                              }}
-                            />
-                            <span class="text-muted">
-                              {spec.supportsEditDelete ? 'Add, edit, delete' : 'Add only'}
-                            </span>
-                          </label>
+                            aria-label={`Real-time sync for ${spec.label}`}
+                            title={spec.supportsEditDelete
+                              ? 'Push newly logged QSOs immediately and propagate edits/deletes. Bulk imports still use scheduled sync.'
+                              : 'Push newly logged QSOs immediately. Bulk imports still use scheduled sync.'}
+                            checked={Boolean(draft.realtimeEnabled)}
+                            disabled={!draft.accountId}
+                            onchange={(e) => {
+                              logbookSyncDrafts = {
+                                ...logbookSyncDrafts,
+                                [spec.value]: {
+                                  ...draft,
+                                  realtimeEnabled: e.currentTarget.checked
+                                }
+                              };
+                            }}
+                          />
                         </td>
                         <td class="mono text-xs whitespace-nowrap text-muted">
                           {formatIsoDate(sched?.last_run_at || link?.last_sync_at)}
@@ -4677,186 +4157,6 @@
                 </table>
               </div>
             {/if}
-
-            <div class="border-t border-border-muted pt-4 flex flex-col gap-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 class="text-sm font-semibold text-ink">Sync accounts</h3>
-                  <p class="text-xs text-muted mt-0.5">
-                    Encrypted credentials stored here can be reused across any logbook you manage.
-                  </p>
-                </div>
-                <StatusBadge variant="confirmed" label="Encrypted at rest" />
-              </div>
-
-              {#if reusableSyncAccounts.length === 0}
-                <p class="text-sm text-muted">
-                  No sync accounts saved yet. Add one below, then select it for any logbook above.
-                </p>
-              {:else}
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>Service</th>
-                        <th>Label</th>
-                        <th>Username / Callsign</th>
-                        <th>Status</th>
-                        <th>Secret</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {#each reusableSyncAccounts as acct (acct.id)}
-                        <tr>
-                          <td><strong>{providerLabel(acct.provider)}</strong></td>
-                          <td>{acct.label || '--'}</td>
-                          <td class="mono">{acct.username || '--'}</td>
-                          <td>
-                            <div class="flex flex-col gap-1">
-                              <div>
-                                <StatusBadge
-                                  variant={acct.disabled ? 'alert' : 'confirmed'}
-                                  label={acct.disabled ? 'Disabled' : 'Active'}
-                                />
-                              </div>
-                              {#if acct.disabled && acct.disabled_reason}
-                                <span class="text-xs text-alert max-w-xs break-words">
-                                  {acct.disabled_reason}
-                                </span>
-                              {/if}
-                              {#if acct.disabled && acct.blocked_until}
-                                <span class="text-xs text-muted mono">
-                                  {formatBlockedUntil(acct.blocked_until)}
-                                </span>
-                              {/if}
-                            </div>
-                          </td>
-                          <td>
-                            <StatusBadge
-                              variant={acct.has_secret ? 'confirmed' : 'unworked'}
-                              label={acct.has_secret ? 'Encrypted' : 'None'}
-                            />
-                          </td>
-                          <td>
-                            <div class="flex items-center gap-1.5">
-                              {#if acct.disabled}
-                                <button
-                                  type="button"
-                                  class="btn btn-sm"
-                                  disabled={reenablingAccountId === acct.id}
-                                  onclick={() => handleReenableProviderAccount(acct)}
-                                >
-                                  {reenablingAccountId === acct.id ? 'Enabling...' : 'Re-enable'}
-                                </button>
-                              {/if}
-                              <button
-                                type="button"
-                                class="btn btn-sm btn-icon-sm"
-                                title={`Edit ${acct.label || providerLabel(acct.provider)}`}
-                                aria-label={`Edit ${acct.label || providerLabel(acct.provider)}`}
-                                onclick={() => openEditProviderAccount(acct)}
-                              >
-                                <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                class="btn btn-sm btn-danger btn-icon-sm"
-                                disabled={deletingAccountId === acct.id}
-                                title={`Remove ${acct.label || providerLabel(acct.provider)}`}
-                                aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
-                                onclick={() => handleDeleteProviderAccount(acct)}
-                              >
-                                <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-
-              <form
-                class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-                onsubmit={handleCreateLogbookSyncAccount}
-                novalidate
-              >
-                <h4 class="text-sm font-semibold text-ink">Add sync account</h4>
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div class="field">
-                    <label for="sync-acct-provider">Service</label>
-                    <select id="sync-acct-provider" class="select" bind:value={newSyncProvider}>
-                      {#each visibleLogbookSyncProviders as opt}
-                        <option value={opt.value}>{opt.label}</option>
-                      {/each}
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="sync-acct-label">Label</label>
-                    <input
-                      id="sync-acct-label"
-                      type="text"
-                      class="input"
-                      bind:value={newSyncLabel}
-                      placeholder="Primary login"
-                    />
-                  </div>
-                  <div class="field">
-                    <label for="sync-acct-username">
-                      {newSyncProvider === 'clublog'
-                        ? 'Operator callsign'
-                        : newSyncProvider === 'hamqth'
-                          ? 'Username (optional for API key)'
-                          : 'Username / Callsign'}
-                    </label>
-                    <input
-                      id="sync-acct-username"
-                      type="text"
-                      class="input mono"
-                      bind:value={newSyncUsername}
-                      placeholder={newSyncProvider === 'clublog'
-                        ? 'W1AW'
-                        : newSyncProvider === 'hamqth'
-                          ? 'Leave blank for hqk_... API key'
-                          : 'W1AW'}
-                      autocomplete="username"
-                    />
-                  </div>
-                  <div class="field">
-                    <label for="sync-acct-secret">
-                      {newSyncProvider === 'clublog'
-                        ? 'ClubLog API token'
-                        : newSyncProvider === 'hamqth'
-                          ? 'API key (hqk_...) or password'
-                          : 'Password / API key'}
-                    </label>
-                    <input
-                      id="sync-acct-secret"
-                      type="password"
-                      class="input"
-                      bind:value={newSyncSecret}
-                      placeholder={newSyncProvider === 'clublog'
-                        ? 'cl_...'
-                        : newSyncProvider === 'hamqth'
-                          ? 'hqk_... or password'
-                          : 'Encrypted at rest'}
-                      autocomplete="off"
-                    />
-                  </div>
-                </div>
-                <div class="flex justify-end">
-                  <button
-                    type="submit"
-                    class="btn btn-primary"
-                    disabled={savingSection === 'logbook-sync-accounts'}
-                  >
-                    {savingSection === 'logbook-sync-accounts' ? 'Saving...' : 'Add sync account'}
-                  </button>
-                </div>
-              </form>
-            </div>
           </div>
         </section>
       {/if}
@@ -4967,7 +4267,7 @@
             {/if}
           </div>
 
-          <!-- Right: Location Editor + Credentials + Bulk Reapply -->
+          <!-- Right: Location Editor + Bulk Reapply -->
           <div class="lg:col-span-8 flex flex-col gap-4">
             <form
               class="flex flex-col gap-4"
@@ -5060,6 +4360,22 @@
                     <input id="loc-power" type="text" inputmode="numeric" class="input mono" bind:value={locPowerWatts} />
                   </div>
                 </div>
+
+                {#if hasActiveEQSLAccount}
+                  <div class="field">
+                    <label for="loc-eqsl-qth-nickname">eQSL QTH Nickname</label>
+                    <input
+                      id="loc-eqsl-qth-nickname"
+                      type="text"
+                      class="input mono"
+                      bind:value={locEQSLQTHNickname}
+                      placeholder="e.g. Home, Portable"
+                    />
+                    <span class="field-hint">
+                      Matches the QTH Nickname configured on eQSL.cc (sent on upload and used when downloading confirmations).
+                    </span>
+                  </div>
+                {/if}
 
                 {#if isEditingClubLocation}
                   <div class="flex flex-col gap-1.5 pt-2 border-t border-border-muted">
@@ -5279,7 +4595,7 @@
               {#if confirmingDeleteLocation && !creatingLocation && selectedLocationId}
                 <div class="p-3 border border-alert/40 bg-alert/10 rounded-md flex flex-wrap items-center justify-between gap-3">
                   <p class="text-xs text-ink">
-                    Delete <strong>{locName || 'this location'}</strong> and any stored location sync credentials? Existing QSOs keep their snapshotted station details.
+                    Delete <strong>{locName || 'this location'}</strong>? Existing QSOs keep their snapshotted station details.
                   </p>
                   <div class="flex items-center gap-2">
                     <button
@@ -5305,195 +4621,6 @@
             </form>
 
             {#if !creatingLocation && selectedLocationId}
-              <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-4">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 class="text-sm font-semibold text-ink">Station-location sync credentials</h3>
-                    <p class="text-xs text-muted mt-0.5">
-                      Scope QRZ Logbook API keys, HRDlog upload codes, eQSL QTH nicknames, and real-time endpoints to this location.
-                    </p>
-                  </div>
-                  <StatusBadge variant="confirmed" label="Encrypted at rest" />
-                </div>
-
-                {#if locationCredsLoading}
-                  <p class="text-sm text-muted">Loading station-location credentials...</p>
-                {:else if locationCreds.length === 0}
-                  <p class="text-sm text-muted">No provider credentials configured for this station location yet.</p>
-                {:else}
-                  <div class="table-wrap">
-                    <table class="data-table">
-                      <thead>
-                        <tr>
-                          <th>Provider</th>
-                          <th>Username / QTH</th>
-                          <th>Status</th>
-                          <th>Secret</th>
-                          <th>Real-time</th>
-                          <th>Last sync</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {#each locationCreds as cred (cred.id || cred.provider)}
-                          <tr>
-                            <td>
-                              <strong>{locationCredProviderLabel(cred.provider)}</strong>
-                              {#if cred.endpoint_url}
-                                <div class="text-xs text-muted mono">{cred.endpoint_url}</div>
-                              {/if}
-                            </td>
-                            <td class="mono">{cred.username || '-'}</td>
-                            <td>
-                              <div class="flex flex-col gap-1">
-                                <div>
-                                  <StatusBadge
-                                    variant={cred.disabled ? 'alert' : 'confirmed'}
-                                    label={cred.disabled ? 'Disabled' : 'Active'}
-                                  />
-                                </div>
-                                {#if cred.disabled && cred.disabled_reason}
-                                  <span class="text-xs text-alert max-w-xs break-words">
-                                    {cred.disabled_reason}
-                                  </span>
-                                {/if}
-                              </div>
-                            </td>
-                            <td>
-                              <StatusBadge
-                                variant={cred.has_secret ? 'confirmed' : 'unworked'}
-                                label={cred.has_secret ? 'Stored' : 'None'}
-                              />
-                            </td>
-                            <td>
-                              <StatusBadge
-                                variant={cred.realtime_enabled ? 'confirmed' : 'unworked'}
-                                label={cred.realtime_enabled ? 'Enabled' : 'Manual'}
-                              />
-                            </td>
-                            <td>
-                              {#if cred.last_sync_at || cred.last_sync_result}
-                                <div class="flex flex-col gap-0.5 max-w-xs">
-                                  {#if cred.last_sync_at}
-                                    <span class="mono text-xs whitespace-nowrap text-muted">
-                                      {formatIsoDate(cred.last_sync_at)}
-                                    </span>
-                                  {/if}
-                                  {#if cred.last_sync_result}
-                                    <span class="text-xs text-muted break-words">
-                                      {formatNumbersInText(cred.last_sync_result, displayPrefs?.units)}
-                                    </span>
-                                  {/if}
-                                </div>
-                              {:else}
-                                <span class="text-xs text-muted">--</span>
-                              {/if}
-                            </td>
-                            <td>
-                              <button
-                                type="button"
-                                class="btn btn-danger btn-sm"
-                                disabled={deletingLocCredProvider === cred.provider}
-                                onclick={() => handleDeleteLocationCredential(cred)}
-                              >
-                                {deletingLocCredProvider === cred.provider ? 'Removing...' : 'Remove'}
-                              </button>
-                            </td>
-                          </tr>
-                        {/each}
-                      </tbody>
-                    </table>
-                  </div>
-                {/if}
-
-                <form
-                  class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
-                  onsubmit={handleSaveLocationCredential}
-                  novalidate
-                >
-                  <h4 class="text-sm font-semibold text-ink">Save location credential</h4>
-                  {#if selectedLocCredSpec?.hint}
-                    <p class="field-hint">{selectedLocCredSpec.hint}</p>
-                  {/if}
-                  <div class={`grid grid-cols-1 ${selectedLocCredSpec?.hideSecret ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-3`}>
-                    <div class="field">
-                      <label for="loc-cred-provider">Provider</label>
-                      <select id="loc-cred-provider" class="select" bind:value={locCredProvider}>
-                        {#each visibleLocationCredProviders as opt}
-                          <option value={opt.value}>{opt.label}</option>
-                        {/each}
-                      </select>
-                    </div>
-                    <div class="field">
-                      <label for="loc-cred-username">{selectedLocCredSpec.userLabel}</label>
-                      <input
-                        id="loc-cred-username"
-                        type="text"
-                        class="input mono"
-                        bind:value={locCredUsername}
-                        placeholder={selectedLocCredSpec.userPlaceholder || locCallsign || activeCallsign || 'KF0ACN'}
-                        autocomplete="off"
-                      />
-                    </div>
-                    {#if !selectedLocCredSpec?.hideSecret}
-                      <div class="field">
-                        <label for="loc-cred-secret">{selectedLocCredSpec.secretLabel}</label>
-                        <div class="flex items-center gap-1.5">
-                          <input
-                            id="loc-cred-secret"
-                            type={showLocCredSecret ? 'text' : 'password'}
-                            class="input flex-1"
-                            bind:value={locCredSecret}
-                            placeholder="Encrypted at rest"
-                            autocomplete="off"
-                          />
-                          <button
-                            type="button"
-                            class="btn btn-sm shrink-0"
-                            aria-pressed={showLocCredSecret}
-                            onclick={() => {
-                              showLocCredSecret = !showLocCredSecret;
-                            }}
-                          >
-                            {showLocCredSecret ? 'Hide' : 'Show'}
-                          </button>
-                        </div>
-                      </div>
-                    {/if}
-                  </div>
-
-                  {#if selectedLocCredSpec.supportsEndpoint}
-                    <div class="field">
-                      <label for="loc-cred-endpoint">Custom endpoint URL (optional)</label>
-                      <input
-                        id="loc-cred-endpoint"
-                        type="url"
-                        class="input mono"
-                        bind:value={locCredEndpoint}
-                        placeholder="Leave blank to use default service endpoint"
-                      />
-                    </div>
-                  {/if}
-
-                  {#if selectedLocCredSpec.supportsRealtime !== false}
-                    <label class="inline-flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
-                      <input type="checkbox" class="accent-[var(--accent)]" bind:checked={locCredRealtime} />
-                      <span>Enable real-time QSO push for this location</span>
-                    </label>
-                  {/if}
-
-                  <div class="flex justify-end">
-                    <button
-                      type="submit"
-                      class="btn btn-primary"
-                      disabled={savingSection === 'location-creds'}
-                    >
-                      {savingSection === 'location-creds' ? 'Saving...' : 'Save location credential'}
-                    </button>
-                  </div>
-                </form>
-              </div>
-
               <div class="p-4 border border-border rounded-md bg-surface flex flex-col gap-3">
                 <div>
                   <h3 class="text-sm font-semibold text-ink">Reapply station location to existing QSOs</h3>
@@ -5554,6 +4681,212 @@
               </div>
             {/if}
           </div>
+        </div>
+      </section>
+    </div>
+  {:else if activeTab === 'accounts'}
+    <div
+      id="panel-accounts"
+      role="tabpanel"
+      aria-labelledby="tab-accounts"
+      class="flex flex-col gap-5"
+    >
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Third-party Accounts</h2>
+            <p class="card-subtitle">
+              Encrypted logins and API tokens used for callbook lookups, logbook sync, and external services across all logbooks you manage.
+            </p>
+          </div>
+          <StatusBadge variant="confirmed" label="Encrypted at rest" />
+        </div>
+
+        <div class="card-body flex flex-col gap-5">
+          {#if providersLoading}
+            <p class="text-sm text-muted">Loading third-party accounts...</p>
+          {:else if providersError}
+            <div class="flex flex-wrap items-center justify-between gap-2 p-3 border border-alert/40 bg-alert/10 rounded-md text-xs text-ink" role="alert">
+              <span>{providersError}</span>
+              <button type="button" class="btn btn-sm" onclick={loadProviderAccounts}>
+                Retry
+              </button>
+            </div>
+          {:else if visibleProviderAccounts.length === 0}
+            <p class="text-sm text-muted">
+              No third-party accounts saved yet. Add a callbook, logbook sync, or service credential below. Callook.info is used as a keyless fallback for US callsign lookups.
+            </p>
+          {:else}
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Service</th>
+                    <th>Label</th>
+                    <th>Username / Callsign</th>
+                    <th>Status</th>
+                    <th>Secret</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each visibleProviderAccounts as acct (acct.id)}
+                    <tr>
+                      <td><strong>{providerLabel(acct.provider)}</strong></td>
+                      <td>{acct.label || '--'}</td>
+                      <td class="mono">{acct.username || '--'}</td>
+                      <td>
+                        <div class="flex flex-col gap-1">
+                          <div>
+                            <StatusBadge
+                              variant={acct.disabled ? 'alert' : 'confirmed'}
+                              label={acct.disabled ? 'Disabled' : 'Active'}
+                            />
+                          </div>
+                          {#if acct.disabled && acct.disabled_reason}
+                            <span class="text-xs text-alert max-w-xs break-words">
+                              {acct.disabled_reason}
+                            </span>
+                          {/if}
+                          {#if acct.disabled && acct.blocked_until}
+                            <span class="text-xs text-muted mono">
+                              {formatBlockedUntil(acct.blocked_until)}
+                            </span>
+                          {/if}
+                        </div>
+                      </td>
+                      <td>
+                        <StatusBadge
+                          variant={acct.has_secret ? 'confirmed' : 'unworked'}
+                          label={acct.has_secret ? 'Encrypted' : 'None'}
+                        />
+                      </td>
+                      <td>
+                        <div class="flex items-center gap-1.5">
+                          {#if acct.disabled}
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              disabled={reenablingAccountId === acct.id}
+                              onclick={() => handleReenableProviderAccount(acct)}
+                            >
+                              {reenablingAccountId === acct.id ? 'Enabling...' : 'Re-enable'}
+                            </button>
+                          {/if}
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-icon-sm"
+                            title={`Edit ${acct.label || providerLabel(acct.provider)}`}
+                            aria-label={`Edit ${acct.label || providerLabel(acct.provider)}`}
+                            onclick={() => openEditProviderAccount(acct)}
+                          >
+                            <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-danger btn-icon-sm"
+                            disabled={deletingAccountId === acct.id}
+                            title={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                            aria-label={`Remove ${acct.label || providerLabel(acct.provider)}`}
+                            onclick={() => handleDeleteProviderAccount(acct)}
+                          >
+                            <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+
+          <form
+            class="p-4 border border-border-muted rounded-md bg-subtle flex flex-col gap-3"
+            onsubmit={handleCreateProviderAccount}
+            novalidate
+          >
+            <h3 class="text-sm font-semibold text-ink">Add third-party account</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="field">
+                <label for="provider-acct-type">Service</label>
+                <select id="provider-acct-type" class="select" bind:value={newProviderType}>
+                  {#each visibleProviderOptions as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </select>
+              </div>
+              <div class="field">
+                <label for="provider-acct-label">Label</label>
+                <input
+                  id="provider-acct-label"
+                  type="text"
+                  class="input"
+                  bind:value={newProviderLabel}
+                  placeholder="Primary login"
+                />
+              </div>
+              <div class="field">
+                <label for="provider-acct-username">
+                  {newProviderType === 'clublog'
+                    ? 'Operator callsign'
+                    : newProviderType === 'hamqth'
+                      ? 'Username (optional for API key)'
+                      : newProviderType === 'hamsat'
+                        ? 'Username (optional)'
+                        : 'Username / Callsign'}
+                </label>
+                <input
+                  id="provider-acct-username"
+                  type="text"
+                  class="input mono"
+                  bind:value={newProviderUsername}
+                  placeholder={newProviderType === 'clublog'
+                    ? 'W1AW'
+                    : newProviderType === 'hamqth'
+                      ? 'Leave blank for hqk_... API key'
+                      : newProviderType === 'hamsat'
+                        ? 'Optional'
+                        : 'W1AW'}
+                  autocomplete="username"
+                />
+              </div>
+              <div class="field">
+                <label for="provider-acct-secret">
+                  {newProviderType === 'clublog'
+                    ? 'ClubLog API token'
+                    : newProviderType === 'hamqth'
+                      ? 'API key (hqk_...) or password'
+                      : newProviderType === 'hamsat'
+                        ? 'API token'
+                        : 'Password / API key'}
+                </label>
+                <input
+                  id="provider-acct-secret"
+                  type="password"
+                  class="input"
+                  bind:value={newProviderSecret}
+                  placeholder={newProviderType === 'clublog'
+                    ? 'cl_...'
+                    : newProviderType === 'hamqth'
+                      ? 'hqk_... or password'
+                      : newProviderType === 'hamsat'
+                        ? 'Bearer token'
+                        : 'Encrypted at rest'}
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={savingSection === 'providers'}
+              >
+                {savingSection === 'providers' ? 'Saving...' : 'Add account'}
+              </button>
+            </div>
+          </form>
         </div>
       </section>
     </div>
@@ -6509,7 +5842,9 @@
                 ? 'Operator callsign'
                 : editProv === 'hamqth'
                   ? 'Username (optional for API key)'
-                  : 'Username / Callsign'}
+                  : editProv === 'hamsat'
+                    ? 'Username (optional)'
+                    : 'Username / Callsign'}
             </label>
             <input
               id="edit-provider-username"
@@ -6520,7 +5855,9 @@
                 ? 'W1AW'
                 : editProv === 'hamqth'
                   ? 'Leave blank for hqk_... API key'
-                  : ''}
+                  : editProv === 'hamsat'
+                    ? 'Optional'
+                    : ''}
               autocomplete="username"
             />
           </div>
@@ -6530,7 +5867,9 @@
                 ? 'ClubLog API token'
                 : editProv === 'hamqth'
                   ? 'API key (hqk_...) or password'
-                  : 'Password / API key'}
+                  : editProv === 'hamsat'
+                    ? 'API token'
+                    : 'Password / API key'}
             </label>
             <input
               id="edit-provider-secret"
@@ -6541,7 +5880,9 @@
                 ? 'Leave empty to keep current API token'
                 : editProv === 'hamqth'
                   ? 'Leave empty to keep current API key or password'
-                  : 'Leave empty to keep current password'}
+                  : editProv === 'hamsat'
+                    ? 'Leave empty to keep current API token'
+                    : 'Leave empty to keep current password'}
               autocomplete="new-password"
             />
           </div>

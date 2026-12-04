@@ -419,6 +419,8 @@ func mapADIFRecord(rec adif.Record, logbookID, locationID, operatorCallsign stri
 			q.MyPOTARef = val
 		case "MY_WWFF_REF":
 			q.MyWWFFRef = val
+		case "APP_EQSL_QTH_NICKNAME":
+			q.EQSLQTHNickname = val
 		case "MY_RIG":
 			q.MyRig = val
 		case "MY_ANTENNA":
@@ -651,6 +653,7 @@ func qsoToADIFFields(q model.QSO) (map[string]string, error) {
 	setStr("MY_SOTA_REF", q.MySOTARef)
 	setStr("MY_POTA_REF", q.MyPOTARef)
 	setStr("MY_WWFF_REF", q.MyWWFFRef)
+	setStr("APP_EQSL_QTH_NICKNAME", q.EQSLQTHNickname)
 	setStr("MY_RIG", q.MyRig)
 	setStr("MY_ANTENNA", q.MyAntenna)
 	if q.TXPwr > 0 {

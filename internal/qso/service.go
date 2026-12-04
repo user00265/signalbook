@@ -483,6 +483,7 @@ func (s *Service) BulkUpdate(ctx context.Context, logbookID string, qsoIDs []str
 			updates["my_sota_ref"] = strings.ToUpper(strings.TrimSpace(loc.SOTARef))
 			updates["my_pota_ref"] = strings.ToUpper(strings.TrimSpace(loc.POTARef))
 			updates["my_wwff_ref"] = strings.ToUpper(strings.TrimSpace(loc.WWFFRef))
+			updates["eqsl_qth_nickname"] = strings.TrimSpace(loc.EQSLQTHNickname)
 		}
 	}
 
@@ -570,9 +571,10 @@ func (s *Service) ReapplyStationLocation(ctx context.Context, logbookID, locatio
 		"my_county":        strings.TrimSpace(loc.County),
 		"my_iota":          strings.TrimSpace(loc.IOTA),
 		"my_sota_ref":      strings.TrimSpace(loc.SOTARef),
-		"my_pota_ref":      strings.TrimSpace(loc.POTARef),
-		"my_wwff_ref":      strings.TrimSpace(loc.WWFFRef),
-		"updated_at":       time.Now().UTC(),
+		"my_pota_ref":       strings.TrimSpace(loc.POTARef),
+		"my_wwff_ref":       strings.TrimSpace(loc.WWFFRef),
+		"eqsl_qth_nickname": strings.TrimSpace(loc.EQSLQTHNickname),
+		"updated_at":        time.Now().UTC(),
 	}
 
 	if loc.DefaultRadioID != nil {
@@ -712,6 +714,7 @@ func normalizeAndValidate(q *model.QSO) error {
 	q.SatMode = strings.ToUpper(strings.TrimSpace(q.SatMode))
 	q.Grid = strings.TrimSpace(q.Grid)
 	q.MyGridsquare = strings.TrimSpace(q.MyGridsquare)
+	q.EQSLQTHNickname = strings.TrimSpace(q.EQSLQTHNickname)
 	if q.StationCallsign != "" {
 		q.StationCallsign = callsign.ParseCallsign(q.StationCallsign).Normalized
 	}
@@ -896,6 +899,9 @@ func snapshotStationLocation(q *model.QSO, loc model.StationLocation, applyEquip
 	if q.MyWWFFRef == "" {
 		q.MyWWFFRef = strings.TrimSpace(loc.WWFFRef)
 	}
+	if q.EQSLQTHNickname == "" {
+		q.EQSLQTHNickname = strings.TrimSpace(loc.EQSLQTHNickname)
+	}
 	if applyEquipDefaults {
 		if (q.RadioID == nil || *q.RadioID == "") && q.MyRig == "" && loc.DefaultRadioID != nil {
 			if idCopy := strings.TrimSpace(*loc.DefaultRadioID); idCopy != "" {
@@ -1068,6 +1074,7 @@ func mergeQSO(dst *model.QSO, incoming model.QSO) (bool, error) {
 	mergeStr(&dst.MySOTARef, incoming.MySOTARef)
 	mergeStr(&dst.MyPOTARef, incoming.MyPOTARef)
 	mergeStr(&dst.MyWWFFRef, incoming.MyWWFFRef)
+	mergeStr(&dst.EQSLQTHNickname, incoming.EQSLQTHNickname)
 	if strings.TrimSpace(dst.MyRig) == "" {
 		mergeStrPtr(&dst.RadioID, incoming.RadioID)
 		mergeStr(&dst.MyRig, incoming.MyRig)
@@ -1231,6 +1238,7 @@ func applyPatch(dst *model.QSO, patch *model.QSO) {
 	dst.MySOTARef = patch.MySOTARef
 	dst.MyPOTARef = patch.MyPOTARef
 	dst.MyWWFFRef = patch.MyWWFFRef
+	dst.EQSLQTHNickname = patch.EQSLQTHNickname
 	dst.RadioID = patch.RadioID
 	dst.AntennaID = patch.AntennaID
 	dst.MyRig = patch.MyRig

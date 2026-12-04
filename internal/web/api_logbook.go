@@ -120,6 +120,7 @@ type locationRequest struct {
 	WWFFRef           string   `json:"wwff_ref"`
 	SIG               string   `json:"sig"`
 	SIGInfo           string   `json:"sig_info"`
+	EQSLQTHNickname   *string  `json:"eqsl_qth_nickname"`
 	PowerWatts        int      `json:"power_watts"`
 	DefaultRadioID    *string  `json:"default_radio_id"`
 	DefaultAntennaID  *string  `json:"default_antenna_id"`
@@ -1308,6 +1309,9 @@ func (s *server) handleCreateTopLevelLocation(w http.ResponseWriter, r *http.Req
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
+	if req.EQSLQTHNickname != nil {
+		loc.EQSLQTHNickname = strings.TrimSpace(*req.EQSLQTHNickname)
+	}
 
 	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&loc).Error; err != nil {
@@ -1422,6 +1426,9 @@ func (s *server) handleUpdateTopLevelLocation(w http.ResponseWriter, r *http.Req
 	loc.WWFFRef = strings.TrimSpace(req.WWFFRef)
 	loc.SIG = strings.TrimSpace(req.SIG)
 	loc.SIGInfo = strings.TrimSpace(req.SIGInfo)
+	if req.EQSLQTHNickname != nil {
+		loc.EQSLQTHNickname = strings.TrimSpace(*req.EQSLQTHNickname)
+	}
 	loc.PowerWatts = req.PowerWatts
 	loc.DefaultRadioID = defaultRadioID
 	loc.DefaultAntennaID = defaultAntennaID
@@ -2764,6 +2771,9 @@ func (s *server) handleCreateLocation(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
+	if req.EQSLQTHNickname != nil {
+		loc.EQSLQTHNickname = strings.TrimSpace(*req.EQSLQTHNickname)
+	}
 
 	err = s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&loc).Error; err != nil {
@@ -2863,6 +2873,9 @@ func (s *server) handleUpdateLocation(w http.ResponseWriter, r *http.Request) {
 	loc.WWFFRef = strings.TrimSpace(req.WWFFRef)
 	loc.SIG = strings.TrimSpace(req.SIG)
 	loc.SIGInfo = strings.TrimSpace(req.SIGInfo)
+	if req.EQSLQTHNickname != nil {
+		loc.EQSLQTHNickname = strings.TrimSpace(*req.EQSLQTHNickname)
+	}
 	loc.PowerWatts = req.PowerWatts
 	loc.DefaultRadioID = defaultRadioID
 	loc.DefaultAntennaID = defaultAntennaID

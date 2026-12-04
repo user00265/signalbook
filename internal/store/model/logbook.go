@@ -135,6 +135,7 @@ type StationLocation struct {
 	WWFFRef           string    `gorm:"type:varchar(32)" json:"wwff_ref"`
 	SIG               string    `gorm:"type:varchar(32)" json:"sig"`
 	SIGInfo           string    `gorm:"type:varchar(64)" json:"sig_info"`
+	EQSLQTHNickname   string    `gorm:"column:eqsl_qth_nickname;type:varchar(128);not null;default:''" json:"eqsl_qth_nickname"`
 	PowerWatts        int       `gorm:"" json:"power_watts"`
 	DefaultRadioID    *string   `gorm:"column:default_radio_id;type:char(36);index" json:"default_radio_id"`
 	DefaultAntennaID  *string   `gorm:"column:default_antenna_id;type:char(36);index" json:"default_antenna_id"`
@@ -220,6 +221,7 @@ type QSO struct {
 	MySOTARef           string     `gorm:"type:varchar(32)" json:"my_sota_ref"`
 	MyPOTARef           string     `gorm:"type:varchar(64)" json:"my_pota_ref"`
 	MyWWFFRef           string     `gorm:"type:varchar(32)" json:"my_wwff_ref"`
+	EQSLQTHNickname     string     `gorm:"column:eqsl_qth_nickname;type:varchar(128);not null;default:''" json:"eqsl_qth_nickname"`
 	RadioID             *string    `gorm:"column:radio_id;type:char(36);index" json:"radio_id"`
 	AntennaID           *string    `gorm:"column:antenna_id;type:char(36);index" json:"antenna_id"`
 	MyRig               string     `gorm:"column:my_rig;type:varchar(128);not null;default:''" json:"my_rig"`

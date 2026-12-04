@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2193,6 +2194,30 @@ func (s *Service) postEQSLBatch(
 	return parsed.added, skipped, notes, false, false, nil
 }
 
+func (s *Service) loadLogbookEQSLNicknames(ctx context.Context, logbookID string) (map[string]string, error) {
+	type locNick struct {
+		ID              string `gorm:"column:id"`
+		EQSLQTHNickname string `gorm:"column:eqsl_qth_nickname"`
+	}
+	var rows []locNick
+	if err := s.db.WithContext(ctx).
+		Table("station_locations").
+		Select("station_locations.id, station_locations.eqsl_qth_nickname").
+		Joins("JOIN logbook_station_locations ON logbook_station_locations.station_location_id = station_locations.id").
+		Where("logbook_station_locations.logbook_id = ? AND station_locations.eqsl_qth_nickname <> ''", logbookID).
+		Order("station_locations.id ASC").
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("syncer: load station location eQSL nicknames: %w", err)
+	}
+	nicknames := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if nick := strings.TrimSpace(r.EQSLQTHNickname); nick != "" {
+			nicknames[r.ID] = nick
+		}
+	}
+	return nicknames, nil
+}
+
 func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport, error) {
 	report := SyncReport{Provider: ProviderEQSL, Direction: "upload"}
 
@@ -2206,19 +2231,9 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		return report, ErrNoCredentials
 	}
 
-	qthCreds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredEQSLQTH)
+	locNicknames, err := s.loadLogbookEQSLNicknames(ctx, logbookID)
 	if err != nil {
 		return report, err
-	}
-	qthByLoc := make(map[string]string, len(qthCreds))
-	for _, c := range qthCreds {
-		nick := strings.TrimSpace(c.Username)
-		if nick == "" {
-			nick = strings.TrimSpace(c.Secret)
-		}
-		if nick != "" {
-			qthByLoc[c.StationLocationID] = nick
-		}
 	}
 
 	var qsos []model.QSO
@@ -2233,26 +2248,34 @@ func (s *Service) uploadEQSL(ctx context.Context, logbookID string) (SyncReport,
 		return report, nil
 	}
 
-	locOrder := make([]string, 0)
-	byLoc := make(map[string][]model.QSO)
+	nickOrder := make([]string, 0)
+	byNick := make(map[string][]model.QSO)
 	for _, q := range qsos {
-		if _, seen := byLoc[q.StationLocationID]; !seen {
-			locOrder = append(locOrder, q.StationLocationID)
+		nick := strings.TrimSpace(q.EQSLQTHNickname)
+		if nick == "" {
+			nick = locNicknames[q.StationLocationID]
 		}
-		byLoc[q.StationLocationID] = append(byLoc[q.StationLocationID], q)
+		if _, seen := byNick[nick]; !seen {
+			nickOrder = append(nickOrder, nick)
+		}
+		byNick[nick] = append(byNick[nick], q)
 	}
 
 	now := time.Now().UTC()
 	var notes []string
 
-	for _, locID := range locOrder {
+	for _, nick := range nickOrder {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 
-		group := byLoc[locID]
+		group := byNick[nick]
+		locID := ""
+		if len(group) > 0 {
+			locID = group[0].StationLocationID
+		}
 		added, skipped, batchNotes, authFail, rateLimited, batchErr := s.postEQSLBatch(
-			ctx, logbookID, locID, username, password, qthByLoc[locID], group, now,
+			ctx, logbookID, locID, username, password, nick, group, now,
 		)
 		if len(batchNotes) > 0 {
 			notes = append(notes, batchNotes...)
@@ -2313,26 +2336,40 @@ func (s *Service) downloadEQSL(ctx context.Context, logbookID string) (SyncRepor
 		return report, ErrNoCredentials
 	}
 
-	qthCreds, err := s.loadStationLocationCredentials(ctx, logbookID, locCredEQSLQTH)
+	locNicknames, err := s.loadLogbookEQSLNicknames(ctx, logbookID)
 	if err != nil {
 		return report, err
 	}
-	seenNick := make(map[string]struct{}, len(qthCreds))
-	nicknames := make([]string, 0, len(qthCreds))
-	for _, c := range qthCreds {
-		nick := strings.TrimSpace(c.Username)
+
+	var qsoNicknames []string
+	if err := s.db.WithContext(ctx).
+		Model(&model.QSO{}).
+		Distinct("eqsl_qth_nickname").
+		Where("logbook_id = ? AND eqsl_qth_nickname <> ''", logbookID).
+		Pluck("eqsl_qth_nickname", &qsoNicknames).Error; err != nil {
+		return report, fmt.Errorf("syncer: query QSO eQSL nicknames: %w", err)
+	}
+
+	seenNick := make(map[string]struct{}, len(locNicknames)+len(qsoNicknames))
+	nicknames := make([]string, 0, len(locNicknames)+len(qsoNicknames))
+	addNick := func(raw string) {
+		nick := strings.TrimSpace(raw)
 		if nick == "" {
-			nick = strings.TrimSpace(c.Secret)
-		}
-		if nick == "" {
-			continue
+			return
 		}
 		if _, dup := seenNick[nick]; dup {
-			continue
+			return
 		}
 		seenNick[nick] = struct{}{}
 		nicknames = append(nicknames, nick)
 	}
+	for _, nick := range locNicknames {
+		addNick(nick)
+	}
+	for _, nick := range qsoNicknames {
+		addNick(nick)
+	}
+	slices.Sort(nicknames)
 	if len(nicknames) == 0 {
 		nicknames = []string{""}
 	}
