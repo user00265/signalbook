@@ -29,7 +29,7 @@ services:
       retries: 10
 
   mariadb:
-    image: docker.io/library/mariadb:13.0
+    image: docker.io/library/mariadb:13.1
     environment:
       MARIADB_ROOT_PASSWORD: signalbook_root_password
       MARIADB_USER: signalbook
