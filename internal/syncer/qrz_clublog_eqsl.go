@@ -489,14 +489,25 @@ func (s *Service) downloadQRZ(ctx context.Context, logbookID string, fullReconci
 			if status != http.StatusOK {
 				return report, fmt.Errorf("syncer: QRZ fetch returned HTTP %d", status)
 			}
-			if result == "FAIL" && strings.Contains(strings.ToLower(reason), "no records") {
+			if result == "FAIL" && (strings.TrimSpace(vals["COUNT"]) == "0" ||
+				strings.Contains(strings.ToLower(reason), "no records") ||
+				(reason == "" && strings.TrimSpace(vals["ADIF"]) == "")) {
 				break
 			}
 			if result != "OK" {
 				msg := reason
 				if msg == "" {
 					msg = "RESULT=" + result
+					if cnt := strings.TrimSpace(vals["COUNT"]); cnt != "" {
+						msg += " COUNT=" + cnt
+					}
 				}
+				s.logger.WarnContext(ctx, "QRZ fetch returned non-OK result",
+					"logbook_id", logbookID,
+					"result", result,
+					"reason", reason,
+					"count", strings.TrimSpace(vals["COUNT"]),
+				)
 				target.onSyncState("QRZ fetch failed: "+msg, "", nil)
 				if result == "FAIL" {
 					return report, fmt.Errorf("%w: QRZ fetch failed: %s", ErrPermanentRejection, msg)
