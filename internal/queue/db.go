@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -79,9 +80,15 @@ func (q *DBQueue) Enqueue(ctx context.Context, taskType string, payload []byte, 
 		payload = []byte{}
 	}
 
+	queueName := strings.TrimSpace(opts.Queue)
+	if queueName == "" {
+		queueName = QueueForTaskType(taskType)
+	}
+
 	row := model.Job{
 		ID:          jobID,
 		TaskType:    taskType,
+		Queue:       queueName,
 		Payload:     payload,
 		Status:      StatusPending,
 		RunAt:       runAt,
@@ -95,7 +102,7 @@ func (q *DBQueue) Enqueue(ctx context.Context, taskType string, payload []byte, 
 		return "", fmt.Errorf("queue: insert job: %w", err)
 	}
 
-	q.logger.DebugContext(ctx, "enqueued job", "job_id", jobID, "task_type", taskType)
+	q.logger.DebugContext(ctx, "enqueued job", "job_id", jobID, "task_type", taskType, "queue", queueName)
 	return jobID, nil
 }
 
@@ -156,18 +163,29 @@ func (q *DBQueue) claimNext(ctx context.Context) (Job, bool, error) {
 	err := q.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		var row model.Job
+		var found bool
 
-		err := tx.
-			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("status = ? AND run_at <= ?", StatusPending, now).
-			Order("run_at ASC, id ASC").
-			Limit(1).
-			Take(&row).Error
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
+		for _, lane := range []string{QueueCritical, QueueDefault, QueueSync, QueueMedia} {
+			query := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+			if lane == QueueDefault {
+				query = query.Where("status = ? AND run_at <= ? AND (queue = ? OR queue = '')", StatusPending, now, lane)
+			} else {
+				query = query.Where("status = ? AND run_at <= ? AND queue = ?", StatusPending, now, lane)
 			}
-			return fmt.Errorf("queue: select pending job: %w", err)
+			err := query.
+				Order("run_at ASC, id ASC").
+				Limit(1).
+				Take(&row).Error
+			if err == nil {
+				found = true
+				break
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("queue: select pending job: %w", err)
+			}
+		}
+		if !found {
+			return nil
 		}
 
 		row.Status = StatusRunning
@@ -218,6 +236,34 @@ func (q *DBQueue) finishJob(ctx context.Context, job Job, runErr error) {
 			}).Error; err != nil {
 			q.logger.ErrorContext(finishCtx, "mark job completed failed", "job_id", job.ID, "task_type", job.TaskType, "err", err)
 		}
+		return
+	}
+
+	if delay, ok := AsDefer(runErr); ok {
+		nextRun := now.Add(delay)
+		if err := q.db.WithContext(finishCtx).
+			Model(&model.Job{}).
+			Where("id = ?", job.ID).
+			Updates(map[string]any{
+				"status":     StatusPending,
+				"run_at":     nextRun,
+				"attempts":   max(0, job.Attempts-1),
+				"locked_by":  "",
+				"locked_at":  nil,
+				"last_error": runErr.Error(),
+				"updated_at": now,
+			}).Error; err != nil {
+			q.logger.ErrorContext(finishCtx, "defer job failed", "job_id", job.ID, "task_type", job.TaskType, "err", err)
+			return
+		}
+		q.logger.DebugContext(finishCtx, "job deferred",
+			"job_id", job.ID,
+			"task_type", job.TaskType,
+			"queue", job.Queue,
+			"delay", delay,
+			"next_run_at", nextRun,
+			"error", runErr,
+		)
 		return
 	}
 
@@ -340,9 +386,14 @@ func waitPoll(ctx context.Context, d time.Duration) bool {
 }
 
 func jobFromModel(row model.Job) Job {
+	queueName := row.Queue
+	if queueName == "" {
+		queueName = QueueDefault
+	}
 	return Job{
 		ID:          row.ID,
 		TaskType:    row.TaskType,
+		Queue:       queueName,
 		Payload:     row.Payload,
 		Status:      row.Status,
 		Attempts:    row.Attempts,

@@ -93,6 +93,9 @@ func NewRuntime(q queue.Queue, leases lease.Store, opts Options, logger *slog.Lo
 	}, nil
 }
 
+// Leases returns the runtime's distributed lease store.
+func (r *Runtime) Leases() lease.Store { return r.leases }
+
 // Register binds a TaskFunc to a queue task type.
 func (r *Runtime) Register(taskType string, fn TaskFunc) {
 	if taskType == "" || fn == nil {
@@ -166,8 +169,21 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 		select {
 		case err := <-done:
-			if err != nil && r.opts.OnTaskError != nil {
-				r.opts.OnTaskError(jobCtx, job.TaskType, err)
+			if err != nil {
+				if delay, isDefer := queue.AsDefer(err); isDefer {
+					r.logger.DebugContext(
+						jobCtx,
+						"job deferred",
+						"job_id", job.ID,
+						"task_type", job.TaskType,
+						"delay", delay,
+						"reason", err,
+					)
+					return err
+				}
+				if r.opts.OnTaskError != nil {
+					r.opts.OnTaskError(jobCtx, job.TaskType, err)
+				}
 			}
 			return err
 		case <-jobCtx.Done():

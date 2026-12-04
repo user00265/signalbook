@@ -6,7 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+)
+
+// Queue lane names ordered from highest to lowest scheduling priority.
+const (
+	QueueCritical = "critical"
+	QueueDefault  = "default"
+	QueueSync     = "sync"
+	QueueMedia    = "media"
 )
 
 // Job status values shared by all queue adapters.
@@ -42,10 +51,71 @@ func NoRetry(err error) error {
 	return fmt.Errorf("%w: %w", ErrNoRetry, err)
 }
 
+// QueueForTaskType returns the default queue lane for a task type.
+func QueueForTaskType(taskType string) string {
+	switch taskType {
+	case "sync.scheduled_dispatch", "sync.realtime_qso", "sync.update_qso", "sync.delete_qso":
+		return QueueCritical
+	case "eqsl.fetch_image":
+		return QueueMedia
+	}
+	if strings.HasPrefix(taskType, "sync.") || strings.HasPrefix(taskType, "lotw.") {
+		return QueueSync
+	}
+	return QueueDefault
+}
+
+// DeferError signals that a job should be re-queued after Delay without
+// consuming a retry attempt.
+type DeferError struct {
+	Delay time.Duration
+	Err   error
+}
+
+func (e *DeferError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("queue: defer for %s: %v", e.Delay, e.Err)
+	}
+	return fmt.Sprintf("queue: defer for %s", e.Delay)
+}
+
+func (e *DeferError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// Defer wraps err in a DeferError so queue adapters reschedule the job after
+// delay without consuming a retry attempt.
+func Defer(delay time.Duration, err error) error {
+	if delay <= 0 {
+		delay = time.Second
+	}
+	return &DeferError{Delay: delay, Err: err}
+}
+
+// AsDefer reports whether err contains a DeferError and returns its delay.
+func AsDefer(err error) (time.Duration, bool) {
+	var de *DeferError
+	if !errors.As(err, &de) || de == nil {
+		return 0, false
+	}
+	delay := de.Delay
+	if delay <= 0 {
+		delay = time.Second
+	}
+	return delay, true
+}
+
 // Job represents a queued, running, completed, or failed background task.
 type Job struct {
 	ID          string
 	TaskType    string
+	Queue       string
 	Payload     []byte
 	Status      string
 	Attempts    int
@@ -59,6 +129,7 @@ type Job struct {
 
 // EnqueueOptions configures scheduling and retry limits for a newly enqueued job.
 type EnqueueOptions struct {
+	Queue       string
 	RunAt       time.Time
 	MaxAttempts int
 }

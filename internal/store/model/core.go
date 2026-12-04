@@ -21,6 +21,7 @@ func (KeyringEntry) TableName() string {
 type Job struct {
 	ID          string     `gorm:"type:char(36);primaryKey"`
 	TaskType    string     `gorm:"type:varchar(128);not null;index"`
+	Queue       string     `gorm:"type:varchar(32);not null;default:'default';index" json:"queue"`
 	Payload     []byte     `gorm:"not null"`
 	Status      string     `gorm:"type:varchar(24);not null;index:idx_jobs_claim,priority:1"`
 	RunAt       time.Time  `gorm:"not null;index:idx_jobs_claim,priority:2"`

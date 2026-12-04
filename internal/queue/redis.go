@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -14,9 +15,16 @@ import (
 	"github.com/user00265/signalbook/internal/logx"
 )
 
-const (
-	defaultRedisQueue     = "default"
-	defaultCompletedRetain = 24 * time.Hour
+const defaultCompletedRetain = 24 * time.Hour
+
+var (
+	allRedisQueues    = []string{QueueCritical, QueueDefault, QueueSync, QueueMedia}
+	redisQueueWeights = map[string]int{
+		QueueCritical: 6,
+		QueueDefault:  4,
+		QueueSync:     3,
+		QueueMedia:    1,
+	}
 )
 
 var _ Queue = (*RedisQueue)(nil)
@@ -64,10 +72,15 @@ func (q *RedisQueue) Enqueue(ctx context.Context, taskType string, payload []byt
 		maxAttempts = defaultMaxAttempts
 	}
 
+	queueName := strings.TrimSpace(opts.Queue)
+	if queueName == "" {
+		queueName = QueueForTaskType(taskType)
+	}
+
 	taskOpts := []asynq.Option{
 		asynq.TaskID(jobID),
 		asynq.MaxRetry(max(0, maxAttempts-1)),
-		asynq.Queue(defaultRedisQueue),
+		asynq.Queue(queueName),
 		asynq.Retention(defaultCompletedRetain),
 	}
 	if !opts.RunAt.IsZero() && opts.RunAt.UTC().After(time.Now().UTC()) {
@@ -80,7 +93,7 @@ func (q *RedisQueue) Enqueue(ctx context.Context, taskType string, payload []byt
 		return "", fmt.Errorf("queue: enqueue asynq task: %w", err)
 	}
 
-	q.logger.DebugContext(ctx, "enqueued job", "job_id", info.ID, "task_type", taskType)
+	q.logger.DebugContext(ctx, "enqueued job", "job_id", info.ID, "task_type", taskType, "queue", queueName)
 	return info.ID, nil
 }
 
@@ -93,6 +106,7 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 
 	srv := asynq.NewServer(q.redisOpt, asynq.Config{
 		Concurrency: q.concurrency,
+		Queues:      redisQueueWeights,
 		Logger:      &asynqLogger{logger: q.logger.With("component", "asynq")},
 		LogLevel:    asynq.DebugLevel,
 	})
@@ -101,10 +115,15 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 		taskID, _ := asynq.GetTaskID(taskCtx)
 		retried, _ := asynq.GetRetryCount(taskCtx)
 		maxRetry, _ := asynq.GetMaxRetry(taskCtx)
+		queueName, ok := asynq.GetQueueName(taskCtx)
+		if !ok || queueName == "" {
+			queueName = QueueForTaskType(task.Type())
+		}
 
 		job := Job{
 			ID:          taskID,
 			TaskType:    task.Type(),
+			Queue:       queueName,
 			Payload:     task.Payload(),
 			Status:      StatusRunning,
 			Attempts:    retried + 1,
@@ -112,6 +131,45 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 		}
 		err := handler(taskCtx, job)
 		if err != nil {
+			if delay, ok := AsDefer(err); ok {
+				newID, idErr := id.New()
+				if idErr != nil {
+					q.logger.ErrorContext(taskCtx, "generate deferred job id failed",
+						"job_id", job.ID,
+						"task_type", job.TaskType,
+						"queue", job.Queue,
+						"error", idErr,
+					)
+					return err
+				}
+				if _, enqErr := q.client.EnqueueContext(
+					context.WithoutCancel(taskCtx),
+					asynq.NewTask(task.Type(), task.Payload()),
+					asynq.TaskID(newID),
+					asynq.Queue(job.Queue),
+					asynq.MaxRetry(maxRetry),
+					asynq.ProcessIn(delay),
+					asynq.Retention(defaultCompletedRetain),
+				); enqErr != nil {
+					q.logger.ErrorContext(taskCtx, "re-enqueue deferred job failed",
+						"job_id", job.ID,
+						"task_type", job.TaskType,
+						"queue", job.Queue,
+						"delay", delay,
+						"error", enqErr,
+					)
+					return err
+				}
+				q.logger.DebugContext(taskCtx, "job deferred",
+					"job_id", job.ID,
+					"new_job_id", newID,
+					"task_type", job.TaskType,
+					"queue", job.Queue,
+					"delay", delay,
+					"error", err,
+				)
+				return nil
+			}
 			if errors.Is(err, ErrNoRetry) {
 				q.logger.ErrorContext(taskCtx, "job failed permanently",
 					"job_id", job.ID,
@@ -154,24 +212,27 @@ func (q *RedisQueue) Consume(ctx context.Context, handler Handler) error {
 	return nil
 }
 
-// Get retrieves a single task from the default asynq queue by ID.
+// Get retrieves a single task across all asynq queue lanes by ID.
 func (q *RedisQueue) Get(ctx context.Context, jobID string) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
 
-	info, err := q.inspector.GetTaskInfo(defaultRedisQueue, jobID)
-	if err != nil {
+	for _, queueName := range allRedisQueues {
+		info, err := q.inspector.GetTaskInfo(queueName, jobID)
+		if err == nil {
+			return jobFromTaskInfo(info), nil
+		}
 		if errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound) {
-			return Job{}, ErrNotFound
+			continue
 		}
 		return Job{}, fmt.Errorf("queue: get asynq task: %w", err)
 	}
 
-	return jobFromTaskInfo(info), nil
+	return Job{}, ErrNotFound
 }
 
-// List collects tasks across asynq states from the default queue up to limit.
+// List collects tasks across asynq states from all queue lanes up to limit.
 func (q *RedisQueue) List(ctx context.Context, limit int) ([]Job, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -190,24 +251,18 @@ func (q *RedisQueue) List(ctx context.Context, limit int) ([]Job, error) {
 	}
 
 	jobs := make([]Job, 0, limit)
-	for _, fn := range listFns {
-		remaining := limit - len(jobs)
-		if remaining <= 0 {
-			break
-		}
-
-		infos, err := fn(defaultRedisQueue, asynq.PageSize(remaining), asynq.Page(1))
-		if err != nil {
-			if errors.Is(err, asynq.ErrQueueNotFound) {
-				return []Job{}, nil
+	for _, queueName := range allRedisQueues {
+		for _, fn := range listFns {
+			infos, err := fn(queueName, asynq.PageSize(limit), asynq.Page(1))
+			if err != nil {
+				if errors.Is(err, asynq.ErrQueueNotFound) {
+					break
+				}
+				return nil, fmt.Errorf("queue: list asynq tasks: %w", err)
 			}
-			return nil, fmt.Errorf("queue: list asynq tasks: %w", err)
-		}
 
-		for _, info := range infos {
-			jobs = append(jobs, jobFromTaskInfo(info))
-			if len(jobs) >= limit {
-				break
+			for _, info := range infos {
+				jobs = append(jobs, jobFromTaskInfo(info))
 			}
 		}
 	}
@@ -218,6 +273,10 @@ func (q *RedisQueue) List(ctx context.Context, limit int) ([]Job, error) {
 		}
 		return jobs[i].ID > jobs[j].ID
 	})
+
+	if len(jobs) > limit {
+		jobs = jobs[:limit]
+	}
 
 	return jobs, nil
 }
@@ -272,6 +331,7 @@ func jobFromTaskInfo(info *asynq.TaskInfo) Job {
 	return Job{
 		ID:          info.ID,
 		TaskType:    info.Type,
+		Queue:       info.Queue,
 		Payload:     info.Payload,
 		Status:      mapTaskState(info.State),
 		Attempts:    attempts,

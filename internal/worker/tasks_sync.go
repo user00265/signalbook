@@ -26,6 +26,10 @@ const (
 	TaskSyncUpdateQSO   = "sync.update_qso"
 	TaskSyncDeleteQSO   = "sync.delete_qso"
 	TaskEQSLFetchImage  = "eqsl.fetch_image"
+
+	eqslImagePaceLeaseKey     = "pace:eqsl:geteqsl"
+	eqslImagePaceTTL          = 12 * time.Second
+	eqslImageRateLimitBackoff = 60 * time.Second
 )
 
 // SyncPayload carries the parameters for a background external logbook sync job.
@@ -297,8 +301,21 @@ func RegisterSyncTasks(rt *Runtime, svc *syncer.Service, lotwSvc *lotw.Service, 
 			return queue.NoRetry(fmt.Errorf("worker: decode eqsl image payload: %w", err))
 		}
 
+		if leases := rt.Leases(); leases != nil {
+			acquired, leaseErr := leases.Acquire(ctx, eqslImagePaceLeaseKey, job.ID, eqslImagePaceTTL)
+			if leaseErr == nil && !acquired {
+				return queue.Defer(eqslImagePaceTTL, errors.New("eQSL card image fetch pacing active"))
+			}
+		}
+
 		img, err := svc.FetchEQSLCardImage(ctx, payload.LogbookID, payload.QSOID)
 		if err != nil {
+			if errors.Is(err, syncer.ErrRateLimited) {
+				if leases := rt.Leases(); leases != nil {
+					_, _ = leases.Renew(ctx, eqslImagePaceLeaseKey, job.ID, eqslImageRateLimitBackoff)
+				}
+				return queue.Defer(eqslImageRateLimitBackoff, err)
+			}
 			return classifySyncError(fmt.Errorf("worker: fetch eqsl image for logbook %s qso %s: %w", payload.LogbookID, payload.QSOID, err))
 		}
 
