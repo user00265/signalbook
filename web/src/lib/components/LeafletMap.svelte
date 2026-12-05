@@ -54,8 +54,19 @@
     return Math.round(2 * r * Math.asin(Math.min(1, Math.sqrt(a))));
   }
 
-  // Computes spherical great-circle segments split cleanly at the +/-180 deg antimeridian.
-  function greatCircleSegments(lat1, lon1, lat2, lon2, steps = 32) {
+  const WORLD_OFFSETS = [-360, 0, 360];
+
+  function unwrapLonNear(lon, refLon) {
+    if (refLon === null || refLon === undefined) return lon;
+    let adjusted = lon;
+    while (adjusted - refLon > 180) adjusted -= 360;
+    while (adjusted - refLon < -180) adjusted += 360;
+    return adjusted;
+  }
+
+  // Computes a continuous spherical great-circle path starting at (lat1, lon1),
+  // unwrapping longitudes smoothly across the +/-180 deg antimeridian.
+  function greatCirclePath(lat1, lon1, lat2, lon2, steps = 48) {
     const p1 = toRad(lat1);
     const l1 = toRad(lon1);
     const p2 = toRad(lat2);
@@ -71,59 +82,37 @@
 
     const dot = Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2));
     const omega = Math.acos(dot);
+    const sinO = Math.sin(omega);
 
-    const raw = [];
+    const path = [];
+    let prevLon = lon1;
     for (let i = 0; i <= steps; i += 1) {
       const f = i / steps;
-      let x;
-      let y;
-      let z;
+      let lat;
+      let lon;
       if (omega < 1e-6) {
-        x = x1;
-        y = y1;
-        z = z1;
+        lat = lat1;
+        lon = lon1;
+      } else if (sinO < 1e-6) {
+        // Nearly antipodal: interpolate directly to avoid division by zero.
+        lat = lat1 + f * (lat2 - lat1);
+        lon = lon1 + f * (unwrapLonNear(lon2, lon1) - lon1);
       } else {
-        const sinO = Math.sin(omega);
         const a = Math.sin((1 - f) * omega) / sinO;
         const b = Math.sin(f * omega) / sinO;
-        x = a * x1 + b * x2;
-        y = a * y1 + b * y2;
-        z = a * z1 + b * z2;
+        const x = a * x1 + b * x2;
+        const y = a * y1 + b * y2;
+        const z = a * z1 + b * z2;
+        lat = toDeg(Math.atan2(z, Math.sqrt(x * x + y * y)));
+        lon = toDeg(Math.atan2(y, x));
       }
-      const lat = toDeg(Math.atan2(z, Math.sqrt(x * x + y * y)));
-      const lon = toDeg(Math.atan2(y, x));
-      raw.push([lat, lon]);
+
+      lon = i === 0 ? lon1 : unwrapLonNear(lon, prevLon);
+      prevLon = lon;
+      path.push([lat, lon]);
     }
 
-    const segments = [];
-    let current = [];
-    for (let i = 0; i < raw.length; i += 1) {
-      const pt = raw[i];
-      if (i > 0) {
-        const prev = raw[i - 1];
-        const dLon = pt[1] - prev[1];
-        if (Math.abs(dLon) > 180) {
-          // Interpolate exact crossing latitude at +/-180 deg so lines never streak across the map.
-          const edgeFrom = prev[1] >= 0 ? 180 : -180;
-          const edgeTo = -edgeFrom;
-          const unwrappedNext = pt[1] + (prev[1] >= 0 ? 360 : -360);
-          const denom = unwrappedNext - prev[1];
-          const t = denom !== 0 ? (edgeFrom - prev[1]) / denom : 0.5;
-          const crossLat = prev[0] + t * (pt[0] - prev[0]);
-          current.push([crossLat, edgeFrom]);
-          if (current.length > 1) {
-            segments.push(current);
-          }
-          current = [[crossLat, edgeTo], pt];
-          continue;
-        }
-      }
-      current.push(pt);
-    }
-    if (current.length > 1) {
-      segments.push(current);
-    }
-    return segments;
+    return path;
   }
 
   // Decode 4-character Maidenhead grid square to [[south, west], [north, east]] (2 deg lon x 1 deg lat).
@@ -285,20 +274,22 @@
 
         const isConfirmed = Boolean(pt.confirmed);
         const isSelected = Boolean(activeCall) && pt.call === activeCall;
-        const segments = greatCircleSegments(origLat, origLon, Number(pt.lat), Number(pt.lon), 32);
+        const path = greatCirclePath(origLat, origLon, Number(pt.lat), Number(pt.lon), 48);
+        const lineOpts = {
+          color: isConfirmed ? confirmedColor : workedColor,
+          weight: isSelected ? 3 : 1.8,
+          opacity: isSelected ? 0.95 : 0.72,
+          dashArray: isConfirmed ? undefined : '6 4',
+          interactive: false
+        };
 
-        for (const seg of segments) {
-          L.polyline(seg, {
-            color: isConfirmed ? confirmedColor : workedColor,
-            weight: isSelected ? 3 : 1.8,
-            opacity: isSelected ? 0.95 : 0.72,
-            dashArray: isConfirmed ? undefined : '6 4',
-            interactive: false
-          }).addTo(group);
+        for (const offset of WORLD_OFFSETS) {
+          const shifted = offset === 0 ? path : path.map(([lat, lon]) => [lat, lon + offset]);
+          L.polyline(shifted, lineOpts).addTo(group);
         }
       }
 
-      // Clickable QSO circle markers
+      // Clickable QSO circle markers (replicated across adjacent world copies)
       for (const pt of currentPoints || []) {
         if (!hasCoords(pt.lat, pt.lon)) continue;
         const isConfirmed = Boolean(pt.confirmed);
@@ -312,13 +303,13 @@
               ? greatCircleDistanceKm(homeLat, homeLon, Number(pt.lat), Number(pt.lon))
               : 0;
 
-        const marker = L.circleMarker([Number(pt.lat), Number(pt.lon)], {
+        const markerOpts = {
           radius: isSelected ? 7.5 : 5.5,
           color: surfaceColor,
           weight: isSelected ? 2.5 : 1.75,
           fillColor: color,
           fillOpacity: 0.95
-        });
+        };
 
         const statusLabel = isConfirmed ? 'Confirmed' : 'Worked';
         const bandMode = [pt.band, pt.mode].filter(Boolean).join(' ');
@@ -329,8 +320,7 @@
           ? `<div class="sb-popup-row"><span>Distance</span><span class="mono">${escapeHtml(formatDistance(distKm, distanceUnits))}</span></div>`
           : '';
 
-        marker.bindPopup(
-          `<div class="sb-popup">
+        const popupHtml = `<div class="sb-popup">
             <div class="sb-popup-head">
               <strong class="mono">${escapeHtml(pt.call || 'Station')}</strong>
               <span class="sb-popup-status ${isConfirmed ? 'is-confirmed' : 'is-worked'}">${escapeHtml(statusLabel)}</span>
@@ -338,54 +328,55 @@
             ${bandMode ? `<div class="sb-popup-row"><span>Band and mode</span><span class="mono">${escapeHtml(bandMode)}</span></div>` : ''}
             ${gridLine}
             ${distLine}
-          </div>`,
-          { maxWidth: 240 }
-        );
+          </div>`;
 
-        marker.on('click', () => {
-          if (typeof onSelectPoint === 'function') {
-            onSelectPoint(pt);
-          }
-        });
-
-        marker.addTo(group);
+        const ptLat = Number(pt.lat);
+        const ptLon = Number(pt.lon);
+        for (const offset of WORLD_OFFSETS) {
+          const marker = L.circleMarker([ptLat, ptLon + offset], markerOpts);
+          marker.bindPopup(popupHtml, { maxWidth: 240 });
+          marker.on('click', () => {
+            if (typeof onSelectPoint === 'function') {
+              onSelectPoint(pt);
+            }
+          });
+          marker.addTo(group);
+        }
       }
 
       // Home station marker (distinct outer ring + center circle)
       if (homeValid) {
         const homeCall = currentHome.callsign || currentHome.call || 'Home QTH';
         const homeGrid = currentHome.grid || '';
-
-        L.circleMarker([homeLat, homeLon], {
-          radius: 11,
-          color: accentColor,
-          weight: 2,
-          fillColor: accentColor,
-          fillOpacity: 0.16,
-          interactive: false
-        }).addTo(group);
-
-        const homeMarker = L.circleMarker([homeLat, homeLon], {
-          radius: 6,
-          color: surfaceColor,
-          weight: 2,
-          fillColor: homeFill,
-          fillOpacity: 1
-        });
-
-        homeMarker.bindPopup(
-          `<div class="sb-popup">
+        const homePopupHtml = `<div class="sb-popup">
             <div class="sb-popup-head">
               <strong class="mono">${escapeHtml(homeCall)}</strong>
               <span class="sb-popup-status is-home">Station QTH</span>
             </div>
             ${homeGrid ? `<div class="sb-popup-row"><span>Grid</span><span class="mono">${escapeHtml(homeGrid)}</span></div>` : ''}
             <div class="sb-popup-row"><span>Coordinates</span><span class="mono">${homeLat.toFixed(2)}, ${homeLon.toFixed(2)}</span></div>
-          </div>`,
-          { maxWidth: 240 }
-        );
+          </div>`;
 
-        homeMarker.addTo(group);
+        for (const offset of WORLD_OFFSETS) {
+          L.circleMarker([homeLat, homeLon + offset], {
+            radius: 11,
+            color: accentColor,
+            weight: 2,
+            fillColor: accentColor,
+            fillOpacity: 0.16,
+            interactive: false
+          }).addTo(group);
+
+          const homeMarker = L.circleMarker([homeLat, homeLon + offset], {
+            radius: 6,
+            color: surfaceColor,
+            weight: 2,
+            fillColor: homeFill,
+            fillOpacity: 1
+          });
+          homeMarker.bindPopup(homePopupHtml, { maxWidth: 240 });
+          homeMarker.addTo(group);
+        }
       }
     } else {
       // Maidenhead 4-character grid square overlays
@@ -399,32 +390,39 @@
         const isSelected = Boolean(activeGrid) && item.grid === activeGrid;
         const color = isConfirmed ? confirmedColor : workedColor;
 
-        const rect = L.rectangle(bounds, {
+        const rectOpts = {
           color,
           weight: isSelected ? 2.5 : 1.5,
           dashArray: isConfirmed ? undefined : '4 3',
           fillColor: color,
           fillOpacity: isConfirmed ? 0.36 : 0.28
-        });
+        };
 
         const statusLabel = isConfirmed ? 'Confirmed' : 'Worked';
         const qsoWord = count === 1 ? 'QSO' : 'QSOs';
-        rect.bindTooltip(
-          `<div class="sb-tooltip">
+        const tooltipHtml = `<div class="sb-tooltip">
             <strong class="mono">${escapeHtml(item.grid)}</strong>
             <span>${escapeHtml(formatNumber(count, distanceUnits))} ${qsoWord}</span>
             <span>${escapeHtml(statusLabel)}</span>
-          </div>`,
-          { sticky: true, direction: 'top', offset: [0, -6] }
-        );
+          </div>`;
 
-        rect.on('click', () => {
-          if (typeof onSelectGrid === 'function') {
-            onSelectGrid(item);
-          }
-        });
-
-        rect.addTo(group);
+        const [[south, west], [north, east]] = bounds;
+        for (const offset of WORLD_OFFSETS) {
+          const rect = L.rectangle(
+            [
+              [south, west + offset],
+              [north, east + offset]
+            ],
+            rectOpts
+          );
+          rect.bindTooltip(tooltipHtml, { sticky: true, direction: 'top', offset: [0, -6] });
+          rect.on('click', () => {
+            if (typeof onSelectGrid === 'function') {
+              onSelectGrid(item);
+            }
+          });
+          rect.addTo(group);
+        }
       }
     }
   });
@@ -434,21 +432,25 @@
     if (!map) return;
 
     const coords = [];
-    if (home && hasCoords(home.lat, home.lon)) {
-      coords.push([Number(home.lat), Number(home.lon)]);
+    const hasHome = home && hasCoords(home.lat, home.lon);
+    const refLon = hasHome ? Number(home.lon) : null;
+    if (hasHome) {
+      coords.push([Number(home.lat), refLon]);
     }
 
     if (mode === 'qso') {
       for (const pt of points || []) {
         if (hasCoords(pt.lat, pt.lon)) {
-          coords.push([Number(pt.lat), Number(pt.lon)]);
+          coords.push([Number(pt.lat), unwrapLonNear(Number(pt.lon), refLon)]);
         }
       }
     } else {
       for (const item of grids || []) {
         const bounds = maidenheadBounds(item.grid);
         if (bounds) {
-          coords.push(bounds[0], bounds[1]);
+          const [[south, west], [north, east]] = bounds;
+          const shift = unwrapLonNear(west + 1, refLon) - (west + 1);
+          coords.push([south, west + shift], [north, east + shift]);
         }
       }
     }
