@@ -5,7 +5,6 @@
   import FlagIcon from '../lib/components/FlagIcon.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
-  import TabBar from '../lib/components/TabBar.svelte';
 
   let {
     activeLogbook = null,
@@ -19,10 +18,13 @@
     return formatNumber(val, displayPrefs?.units);
   }
 
-  const AWARD_ORDER = [
-    'DXCC', 'WAS', 'VUCC', 'IOTA', 'SOTA', 'POTA',
-    'WAZ', 'WPX', 'DOK', 'WWFF', 'CQ', 'RDA', 'AMSAT_ROVER'
+  const AWARD_GROUPS = [
+    { id: 'core', label: 'Core', codes: ['DXCC', 'WAS', 'VUCC', 'WAZ', 'WPX'] },
+    { id: 'portable-islands', label: 'Portable & islands', codes: ['POTA', 'SOTA', 'WWFF', 'IOTA'] },
+    { id: 'regional-satellite', label: 'Regional & satellite', codes: ['DOK', 'CQ', 'RDA', 'AMSAT_ROVER'] }
   ];
+
+  const AWARD_ORDER = AWARD_GROUPS.flatMap((group) => group.codes);
 
   const AWARD_ADIF_INFO = {
     DXCC: {
@@ -139,7 +141,10 @@
 
   $effect(() => {
     const _n = navigationNonce;
-    if (initialProgram && AWARD_ORDER.includes(initialProgram)) {
+    if (
+      initialProgram &&
+      (AWARD_ORDER.includes(initialProgram) || cards.some((c) => c.code === initialProgram))
+    ) {
       activeAwardCode = initialProgram;
     }
   });
@@ -176,17 +181,31 @@
   let cards = $derived.by(() => {
     const list = awardsData?.cards || [];
     const byCode = new Map(list.map((c) => [c.code, c]));
-    return AWARD_ORDER.map((code) => byCode.get(code)).filter(Boolean);
+    const known = new Set(AWARD_ORDER);
+    const ordered = AWARD_ORDER.map((code) => byCode.get(code)).filter(Boolean);
+    const extras = list.filter((c) => c?.code && !known.has(c.code));
+    return [...ordered, ...extras];
   });
 
-  let awardTabs = $derived(
-    cards.map((card) => ({
-      id: card.code,
-      label: awardTabLabel(card.code),
-      count: `${card.confirmed}/${card.target}`,
-      title: `${card.name}: ${card.confirmed} confirmed of ${card.target}`
-    }))
-  );
+  let groupedAwardCards = $derived.by(() => {
+    const byCode = new Map(cards.map((c) => [c.code, c]));
+    const known = new Set();
+    const groups = AWARD_GROUPS.map((group) => {
+      const items = group.codes
+        .map((code) => {
+          known.add(code);
+          return byCode.get(code);
+        })
+        .filter(Boolean);
+      return { id: group.id, label: group.label, items };
+    }).filter((group) => group.items.length > 0);
+
+    const extras = cards.filter((c) => !known.has(c.code));
+    if (extras.length > 0) {
+      groups.push({ id: 'other', label: 'Other programs', items: extras });
+    }
+    return groups;
+  });
 
   let activeCard = $derived(
     cards.find((c) => c.code === activeAwardCode) || cards[0] || null
@@ -406,14 +425,42 @@
     />
   {:else}
     <section class="card overflow-hidden" aria-label="Award progress">
-      <div class="px-4 pt-2 bg-surface">
-        <TabBar
-          tabs={awardTabs}
-          active={activeAwardCode}
-          ariaLabel="Award programs"
-          compact={true}
-          onSelect={(id) => (activeAwardCode = id)}
-        />
+      <div
+        class="px-4 py-3 border-b border-border bg-subtle/40 flex flex-wrap items-start gap-x-6 gap-y-3"
+        role="tablist"
+        aria-label="Award programs"
+      >
+        {#each groupedAwardCards as group (group.id)}
+          <div class="flex flex-col gap-1.5 min-w-0">
+            <span class="text-xs font-semibold text-muted">{group.label}</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#each group.items as card (card.code)}
+                {@const isActive = card.code === activeAwardCode}
+                <button
+                  type="button"
+                  role="tab"
+                  id={`tab-${card.code}`}
+                  aria-selected={isActive}
+                  aria-controls={`panel-${card.code}`}
+                  title={`${card.name}: ${card.confirmed} confirmed of ${card.target}`}
+                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs whitespace-nowrap transition-colors cursor-pointer {isActive
+                    ? 'bg-confirmed-bg border-confirmed/40 text-confirmed font-semibold'
+                    : 'bg-surface border-border text-ink font-medium hover:bg-subtle'}"
+                  onclick={() => (activeAwardCode = card.code)}
+                >
+                  <span>{awardTabLabel(card.code)}</span>
+                  <span
+                    class="inline-flex items-center justify-center px-1.5 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-medium leading-none {isActive
+                      ? 'bg-surface/80 text-confirmed'
+                      : 'bg-subtle text-muted'}"
+                  >
+                    {card.confirmed}/{card.target}
+                  </span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
       </div>
 
       {#if activeCard}

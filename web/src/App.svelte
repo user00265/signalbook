@@ -2242,17 +2242,18 @@
           {displayPrefs}
         />
       {:else if currentRoute === 'satellites'}
-        <Satellites {activeLogbook} demoMode={isDemoMode} />
+        <Satellites {activeLogbook} demoMode={isDemoMode} onNavigate={navigateToRoute} />
       {:else if currentRoute === 'dxpeditions'}
-        <DXpeditions {displayPrefs} />
+        <DXpeditions {displayPrefs} onNavigate={navigateToRoute} />
       {:else if currentRoute === 'contests'}
-        <Contests {displayPrefs} />
+        <Contests {displayPrefs} onNavigate={navigateToRoute} />
       {:else if currentRoute === 'zone-checker'}
         <ZoneChecker
           {logbooks}
           {activeLogbook}
           locations={stationLocations}
           {displayPrefs}
+          onNavigate={navigateToRoute}
         />
       {:else if currentRoute === 'import-export'}
         <ImportExport
@@ -2263,6 +2264,7 @@
           initialTab={importInitialTab}
           navigationNonce={navNonce}
           {displayPrefs}
+          onNavigate={navigateToRoute}
         />
       {:else if currentRoute === 'settings'}
         <Settings

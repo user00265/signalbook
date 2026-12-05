@@ -5,7 +5,18 @@
   import StatusBadge from '../lib/components/StatusBadge.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
 
-  let { activeLogbook = null, demoMode = false } = $props();
+  let { activeLogbook = null, demoMode = false, onNavigate = null } = $props();
+
+  const ON_AIR_TABS = [
+    { id: 'satellites', label: 'Satellites & passes' },
+    { id: 'dxpeditions', label: 'DXpeditions' },
+    { id: 'contests', label: 'Contests' }
+  ];
+
+  function handleOnAirNav(id) {
+    if (id === 'satellites') return;
+    onNavigate?.(id);
+  }
 
   const PASS_PRESET_KEY = 'signalbook.satellites.passPreset';
   const HOURS_24 = Array.from({ length: 24 }, (_, idx) => idx);
@@ -346,6 +357,14 @@
 </script>
 
 <div class="flex flex-col gap-4">
+  <TabBar
+    tabs={ON_AIR_TABS}
+    active="satellites"
+    ariaLabel="On-Air tools"
+    compact={true}
+    onSelect={handleOnAirNav}
+  />
+
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-xl font-semibold tracking-tight text-ink">Satellites</h1>
   </div>

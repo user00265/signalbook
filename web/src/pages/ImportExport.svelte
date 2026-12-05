@@ -11,13 +11,15 @@
     logbooks = [],
     initialTab = 'adif',
     navigationNonce = 0,
-    displayPrefs = null
+    displayPrefs = null,
+    onNavigate = null
   } = $props();
 
   const MAIN_TABS = [
     { id: 'adif', label: 'ADIF import' },
     { id: 'simplefle', label: 'SimpleFLE import' },
-    { id: 'export', label: 'Export' }
+    { id: 'export', label: 'Export' },
+    { id: 'zone-checker', label: 'Zone Checker' }
   ];
 
   const EXPORT_FORMATS = [
@@ -170,6 +172,10 @@
   }
 
   function selectTab(nextTab) {
+    if (nextTab === 'zone-checker') {
+      onNavigate?.('zone-checker');
+      return;
+    }
     activeTab = nextTab;
     importError = '';
     exportError = '';

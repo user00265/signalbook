@@ -4,10 +4,23 @@
   import { formatDateTime, formatNumber } from '../lib/format.js';
   import StateBox from '../lib/components/StateBox.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import TabBar from '../lib/components/TabBar.svelte';
 
   let {
-    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC' }
+    displayPrefs = { units: 'km', dateFormat: 'YYYY-MM-DD', timezone: 'UTC' },
+    onNavigate = null
   } = $props();
+
+  const ON_AIR_TABS = [
+    { id: 'satellites', label: 'Satellites & passes' },
+    { id: 'dxpeditions', label: 'DXpeditions' },
+    { id: 'contests', label: 'Contests' }
+  ];
+
+  function handleOnAirNav(id) {
+    if (id === 'contests') return;
+    onNavigate?.(id);
+  }
 
   let status = $state('loading'); // 'loading' | 'ready' | 'error'
   let errorMessage = $state('');
@@ -66,6 +79,14 @@
 </script>
 
 <div class="flex flex-col gap-4">
+  <TabBar
+    tabs={ON_AIR_TABS}
+    active="contests"
+    ariaLabel="On-Air tools"
+    compact={true}
+    onSelect={handleOnAirNav}
+  />
+
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="flex flex-wrap items-baseline gap-2.5 min-w-0">
       <h1 class="text-xl font-semibold tracking-tight text-ink">Contests</h1>
