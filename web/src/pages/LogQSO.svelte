@@ -420,7 +420,7 @@
 
   const initialUtc = utcParts();
 
-  let activeTab = $state('qso');
+  let activeTab = $state('awards');
   let callInputEl = $state(null);
 
   let liveUtc = $state(true);
@@ -699,16 +699,8 @@
 
   let entryTabs = $derived([
     {
-      id: 'qso',
-      label: 'QSO',
-      dotVariant: fieldErrors.call || fieldErrors.band || fieldErrors.mode || fieldErrors.freqMHz || fieldErrors.qsoTime
-        ? 'alert'
-        : undefined
-    },
-    { id: 'station', label: 'Station' },
-    {
       id: 'awards',
-      label: 'Awards',
+      label: 'Awards & refs',
       count: [stateCode, county, iota, sotaRef, potaRef, wwffRef, dok, sig].filter((v) => v.trim()).length || undefined
     },
     {
@@ -717,19 +709,18 @@
       dotVariant: fieldErrors.satName || fieldErrors.rxFreqMHz ? 'alert' : propMode === 'SAT' ? 'queued' : undefined
     },
     {
-      id: 'qsl',
-      label: 'QSL',
+      id: 'qsl-notes',
+      label: 'QSL & notes',
       dotVariant:
         qslSent === 'Q' || lotwQslSent === 'Q' || eqslQslSent === 'Q'
           ? 'queued'
-          : qslSent === 'Y' || qslSent === 'R' || qslMsgSent.trim()
+          : qslSent === 'Y' || qslSent === 'R' || qslMsgSent.trim() || comment.trim() || notes.trim()
             ? 'worked'
             : undefined
     },
     {
-      id: 'notes',
-      label: 'Notes',
-      dotVariant: comment.trim() || notes.trim() ? 'worked' : undefined
+      id: 'station',
+      label: 'Station override'
     }
   ]);
 
@@ -810,7 +801,13 @@
   }
 
   let anyPinned = $derived(
-    pinnedFields.pota || pinnedFields.sota || pinnedFields.iota || pinnedFields.wwff
+    pinnedFields.station ||
+      pinnedFields.pota ||
+      pinnedFields.sota ||
+      pinnedFields.iota ||
+      pinnedFields.wwff ||
+      pinnedFields.dok ||
+      pinnedFields.sig
   );
 
   // Focus callsign input on initial mount.
@@ -1352,9 +1349,6 @@
   }
 
   async function focusCallsignInput() {
-    if (activeTab !== 'qso') {
-      activeTab = 'qso';
-    }
     await tick();
     callInputEl?.focus();
   }
@@ -1367,8 +1361,20 @@
     const { valid, parsedHz, parsedRxHz } = validateForm();
     if (!valid) {
       submitError = 'Fix the highlighted fields before saving the contact.';
-      if (fieldErrors.call || fieldErrors.band || fieldErrors.mode || fieldErrors.freqMHz || fieldErrors.qsoTime) {
-        activeTab = 'qso';
+      if (fieldErrors.call) {
+        await focusCallsignInput();
+      } else if (fieldErrors.qsoTime) {
+        await tick();
+        document.getElementById('qso-time')?.focus();
+      } else if (fieldErrors.freqMHz) {
+        await tick();
+        document.getElementById('qso-freq')?.focus();
+      } else if (fieldErrors.band) {
+        await tick();
+        document.getElementById('qso-band')?.focus();
+      } else if (fieldErrors.mode) {
+        await tick();
+        document.getElementById('qso-mode')?.focus();
       } else if (fieldErrors.satName || fieldErrors.rxFreqMHz) {
         activeTab = 'satellite';
       }
@@ -1651,25 +1657,19 @@
 
   <!-- 5/7 Wavelog-style responsive workbench -->
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-    <!-- Left column (5/12): Tabbed QSO Entry Card -->
+    <!-- Left column (5/12): Pinned Core QSO + Sub-tabbed Secondary Details -->
     <form
       class="card xl:col-span-5 flex flex-col"
       onsubmit={handleSubmit}
       novalidate
       aria-label="Log a new QSO"
     >
-      <div class="px-4 pt-2 bg-subtle border-b border-border-muted rounded-t-[10px] flex items-end gap-2">
-        <div class="min-w-0 flex-1">
-          <TabBar
-            tabs={entryTabs}
-            active={activeTab}
-            compact={true}
-            ariaLabel="QSO entry sections"
-            onSelect={(id) => (activeTab = id)}
-          />
+      <div class="px-4 py-2 bg-subtle border-b border-border-muted rounded-t-[10px] flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <h2 class="text-sm font-semibold text-ink m-0 truncate">Contact entry</h2>
         </div>
 
-        <div bind:this={presetsPopoverEl} class="relative ml-auto shrink-0 pb-1.5">
+        <div bind:this={presetsPopoverEl} class="relative ml-auto shrink-0">
           <button
             type="button"
             class="btn btn-sm inline-flex items-center gap-1"
@@ -1751,123 +1751,130 @@
         </div>
       </div>
 
+      <!-- Pinned core QSO fields (always visible regardless of active sub-tab) -->
       <div class="p-4 flex flex-col gap-3">
-        {#if activeTab === 'qso'}
-          <div id="panel-qso" role="tabpanel" aria-labelledby="tab-qso" class="flex flex-col gap-3">
-            <!-- Callsign + inline Lookup + Auto -->
-            <div class="field">
-              <div class="flex items-center justify-between gap-2">
-                <label for="qso-call">Callsign</label>
-                <label class="inline-flex items-center gap-1.5 text-xs font-medium text-muted cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    class="accent-[var(--accent)]"
-                    bind:checked={autoLookup}
-                  />
-                  <span>Auto</span>
-                </label>
-              </div>
-              <div class="flex items-stretch gap-2">
-                <input
-                  bind:this={callInputEl}
-                  id="qso-call"
-                  name="call"
-                  type="text"
-                  list="qso-call-scp"
-                  class="input mono text-lg font-bold tracking-wider uppercase flex-1 min-w-0"
-                  placeholder="VK2BKM"
-                  autocomplete="off"
-                  spellcheck="false"
-                  value={call}
-                  oninput={handleCallInput}
-                  aria-invalid={fieldErrors.call ? 'true' : undefined}
-                  aria-describedby={fieldErrors.call ? 'qso-call-err' : 'qso-call-feedback'}
-                  required
-                />
-                <datalist id="qso-call-scp">
-                  {#each scpSuggestions as suggestion (suggestion)}
-                    <option value={suggestion}></option>
-                  {/each}
-                </datalist>
-                <button
-                  type="button"
-                  class="btn shrink-0"
-                  onclick={() => lookupCallbook(call, { populate: true })}
-                  disabled={cleanTypedCall.length < 3 || callbookLoading}
-                >
-                  {callbookLoading ? 'Looking up...' : 'Lookup'}
-                </button>
-              </div>
-              {#if fieldErrors.call}
-                <span id="qso-call-err" class="field-error">{fieldErrors.call}</span>
-              {/if}
+        <!-- Callsign + inline Lookup + Auto -->
+        <div class="field">
+          <div class="flex items-center justify-between gap-2">
+            <label for="qso-call">Callsign</label>
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-muted cursor-pointer select-none">
+              <input
+                type="checkbox"
+                class="accent-[var(--accent)]"
+                bind:checked={autoLookup}
+              />
+              <span>Auto</span>
+            </label>
+          </div>
+          <div class="flex items-stretch gap-2">
+            <input
+              bind:this={callInputEl}
+              id="qso-call"
+              name="call"
+              type="text"
+              list="qso-call-scp"
+              class="input mono text-lg font-bold tracking-wider uppercase flex-1 min-w-0"
+              placeholder="VK2BKM"
+              autocomplete="off"
+              spellcheck="false"
+              value={call}
+              oninput={handleCallInput}
+              aria-invalid={fieldErrors.call ? 'true' : undefined}
+              aria-describedby={fieldErrors.call ? 'qso-call-err' : 'qso-call-feedback'}
+              required
+            />
+            <datalist id="qso-call-scp">
+              {#each scpSuggestions as suggestion (suggestion)}
+                <option value={suggestion}></option>
+              {/each}
+            </datalist>
+            <button
+              type="button"
+              class="btn shrink-0"
+              onclick={() => lookupCallbook(call, { populate: true })}
+              disabled={cleanTypedCall.length < 3 || callbookLoading}
+            >
+              {callbookLoading ? 'Looking up...' : 'Lookup'}
+            </button>
+          </div>
+          {#if fieldErrors.call}
+            <span id="qso-call-err" class="field-error">{fieldErrors.call}</span>
+          {/if}
 
-              <!-- Fixed-height micro-feedback strip (zero layout shift) -->
-              <div
-                id="qso-call-feedback"
-                aria-live="polite"
-                class="min-h-[32px] px-2.5 py-1 rounded-md border border-border-muted bg-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                {#if cleanTypedCall.length >= 3}
-                  <div class="inline-flex items-center gap-1.5 min-w-0">
-                    {#if callbookPreview}
-                      <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
-                      <span class="font-medium text-ink truncate">
-                        {callbookPreview.country || 'Unknown entity'}
-                      </span>
-                    {:else}
-                      <span class="font-medium text-muted truncate">
-                        {callbookLoading ? 'Looking up callbook...' : cleanTypedCall}
-                      </span>
-                    {/if}
-                    {#if exactWorkedRows.length > 0}
-                      <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/30 font-semibold whitespace-nowrap">
-                        Worked {exactWorkedRows.length}x
-                      </span>
-                    {:else}
-                      <span class="px-1.5 py-0.5 rounded bg-confirmed-bg text-confirmed border border-confirmed/30 font-semibold whitespace-nowrap">
-                        New call
-                      </span>
-                    {/if}
-                  </div>
-                  <div class="inline-flex items-center gap-1.5 shrink-0">
-                    <ActivityIndicator service="LoTW" lastSeen={activityForCall.lotw_last_upload} />
-                    <ActivityIndicator service="eQSL" lastSeen={activityForCall.eqsl_last_upload} ag={Boolean(activityForCall.eqsl_ag)} />
-                  </div>
+          <!-- Fixed-height micro-feedback strip (zero layout shift) -->
+          <div
+            id="qso-call-feedback"
+            aria-live="polite"
+            class="min-h-[32px] px-2.5 py-1 rounded-md border border-border-muted bg-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            {#if cleanTypedCall.length >= 3}
+              {@const shownDxcc = Number(dxcc) || callbookPreview?.dxcc || 0}
+              {@const shownCq = Number(cqZone) || callbookPreview?.cq_zone || 0}
+              {@const shownItu = Number(ituZone) || callbookPreview?.itu_zone || 0}
+              <div class="inline-flex flex-wrap items-center gap-1.5 min-w-0">
+                {#if callbookPreview}
+                  <FlagIcon code={callbookPreview.country_code} name={callbookPreview.country} />
+                  <span class="font-medium text-ink truncate">
+                    {callbookPreview.country || 'Unknown entity'}
+                  </span>
                 {:else}
-                  <span class="text-muted">
-                    Enter callsign for DXCC entity, worked history, and QSL activity.
+                  <span class="font-medium text-muted truncate">
+                    {callbookLoading ? 'Looking up callbook...' : cleanTypedCall}
+                  </span>
+                {/if}
+                {#if shownDxcc || shownCq || shownItu}
+                  <span class="mono text-[11px] text-muted whitespace-nowrap">
+                    {#if shownDxcc}DXCC {shownDxcc}{/if}{#if shownCq}{shownDxcc ? ' / ' : ''}CQ {shownCq}{/if}{#if shownItu}{shownDxcc || shownCq ? ' / ' : ''}ITU {shownItu}{/if}
+                  </span>
+                {/if}
+                {#if exactWorkedRows.length > 0}
+                  <span class="px-1.5 py-0.5 rounded bg-worked-bg text-worked border border-worked/30 font-semibold whitespace-nowrap">
+                    Worked {exactWorkedRows.length}x
+                  </span>
+                {:else}
+                  <span class="px-1.5 py-0.5 rounded bg-confirmed-bg text-confirmed border border-confirmed/30 font-semibold whitespace-nowrap">
+                    New call
                   </span>
                 {/if}
               </div>
+              <div class="inline-flex items-center gap-1.5 shrink-0">
+                <ActivityIndicator service="LoTW" lastSeen={activityForCall.lotw_last_upload} />
+                <ActivityIndicator service="eQSL" lastSeen={activityForCall.eqsl_last_upload} ag={Boolean(activityForCall.eqsl_ag)} />
+              </div>
+            {:else}
+              <span class="text-muted">
+                Enter callsign for DXCC entity, worked history, and QSL activity.
+              </span>
+            {/if}
+          </div>
 
-              {#if hamsOfNote.length > 0}
-                <div
-                  class="px-2.5 py-1.5 rounded-md border border-confirmed/35 bg-confirmed-bg/50 flex flex-col gap-1 text-xs"
-                  role="status"
-                  aria-live="polite"
-                >
-                  {#each hamsOfNote as note (`${note.call}|${note.description}`)}
-                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span class="px-1.5 py-0.5 rounded bg-confirmed-bg text-confirmed border border-confirmed/30 font-semibold whitespace-nowrap">
-                        Ham of note
-                      </span>
-                      <span class="text-ink">{note.description}</span>
-                      {#if note.link_url}
-                        <a
-                          href={note.link_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="text-accent hover:underline"
-                        >
-                          {note.link_name || 'Details'}
-                        </a>
-                      {/if}
-                    </div>
-                  {/each}
+          {#if hamsOfNote.length > 0}
+            <div
+              class="px-2.5 py-1.5 rounded-md border border-confirmed/35 bg-confirmed-bg/50 flex flex-col gap-1 text-xs"
+              role="status"
+              aria-live="polite"
+            >
+              {#each hamsOfNote as note (`${note.call}|${note.description}`)}
+                <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span class="px-1.5 py-0.5 rounded bg-confirmed-bg text-confirmed border border-confirmed/30 font-semibold whitespace-nowrap">
+                    Ham of note
+                  </span>
+                  <span class="text-ink">{note.description}</span>
+                  {#if note.link_url}
+                    <a
+                      href={note.link_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-accent hover:underline"
+                    >
+                      {note.link_name || 'Details'}
+                    </a>
+                  {/if}
                 </div>
-              {/if}
+              {/each}
             </div>
+          {/if}
+        </div>
 
             <!-- UTC Date, Start Time, and optional End Time -->
             <div class="grid {liveUtc ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'} gap-2.5">
@@ -2229,8 +2236,21 @@
                 </div>
               {/if}
             </div>
-          </div>
-        {:else if activeTab === 'station'}
+      </div>
+
+      <!-- Secondary sub-tabs below pinned core QSO fields -->
+      <div class="px-4 pt-2 bg-subtle border-t border-border-muted">
+        <TabBar
+          tabs={entryTabs}
+          active={activeTab}
+          compact={true}
+          ariaLabel="Additional QSO details"
+          onSelect={(id) => (activeTab = id)}
+        />
+      </div>
+
+      <div class="p-4 flex flex-col gap-3">
+        {#if activeTab === 'station'}
           <div id="panel-station" role="tabpanel" aria-labelledby="tab-station" class="flex flex-col gap-3">
             <div class="field">
               <label for="qso-station-loc">Station location</label>
@@ -2496,30 +2516,16 @@
           </div>
         {:else if activeTab === 'awards'}
           <div id="panel-awards" role="tabpanel" aria-labelledby="tab-awards" class="flex flex-col gap-3">
-            <div class="grid grid-cols-2 gap-2.5">
-              <div class="field">
-                <label for="qso-qth">QTH</label>
-                <input
-                  id="qso-qth"
-                  name="qth"
-                  type="text"
-                  class="input"
-                  placeholder="City or town"
-                  bind:value={qth}
-                />
-              </div>
-
-              <div class="field">
-                <label for="qso-country">Country</label>
-                <input
-                  id="qso-country"
-                  name="country"
-                  type="text"
-                  class="input"
-                  placeholder="Australia"
-                  bind:value={country}
-                />
-              </div>
+            <div class="field">
+              <label for="qso-country">Country</label>
+              <input
+                id="qso-country"
+                name="country"
+                type="text"
+                class="input"
+                placeholder="Australia"
+                bind:value={country}
+              />
             </div>
 
             <div class="grid grid-cols-2 gap-2.5">
@@ -2804,8 +2810,8 @@
               </div>
             </div>
           </div>
-        {:else if activeTab === 'qsl'}
-          <div id="panel-qsl" role="tabpanel" aria-labelledby="tab-qsl" class="flex flex-col gap-3">
+        {:else}
+          <div id="panel-qsl-notes" role="tabpanel" aria-labelledby="tab-qsl-notes" class="flex flex-col gap-3">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div class="field">
                 <label for="qso-qsl-sent">Paper QSL sent</label>
@@ -2874,29 +2880,29 @@
                 </select>
               </div>
             </div>
-          </div>
-        {:else}
-          <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="flex flex-col gap-3">
-            <div class="field">
-              <label for="qso-comment">Comment (exported to ADIF)</label>
-              <textarea
-                id="qso-comment"
-                name="comment"
-                class="textarea"
-                placeholder="Rig, antenna, power, or QSO remarks"
-                bind:value={comment}
-              ></textarea>
-            </div>
 
-            <div class="field">
-              <label for="qso-notes">Private notes</label>
-              <textarea
-                id="qso-notes"
-                name="notes"
-                class="textarea"
-                placeholder="Private logbook notes"
-                bind:value={notes}
-              ></textarea>
+            <div class="pt-3 border-t border-border-muted flex flex-col gap-3">
+              <div class="field">
+                <label for="qso-comment">Comment (exported to ADIF)</label>
+                <textarea
+                  id="qso-comment"
+                  name="comment"
+                  class="textarea"
+                  placeholder="Rig, antenna, power, or QSO remarks"
+                  bind:value={comment}
+                ></textarea>
+              </div>
+
+              <div class="field">
+                <label for="qso-notes">Private notes</label>
+                <textarea
+                  id="qso-notes"
+                  name="notes"
+                  class="textarea"
+                  placeholder="Private logbook notes"
+                  bind:value={notes}
+                ></textarea>
+              </div>
             </div>
           </div>
         {/if}

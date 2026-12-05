@@ -24,6 +24,13 @@
     { id: 'year', label: 'This year' }
   ];
 
+  const VIEW_FILTER_PILLS = [
+    { id: 'all', label: 'All QSOs' },
+    { id: 'confirmed', label: 'Confirmed' },
+    { id: 'paper', label: 'QSL cards' },
+    { id: 'queued', label: 'Pending sync' }
+  ];
+
   const ROW_QSL_SERVICES = [
     { key: 'paper', short: 'P', label: 'Paper QSL' },
     { key: 'lotw', short: 'L', label: 'LoTW' },
@@ -187,7 +194,7 @@
   let searchQuery = $state('');
   let bandFilter = $state('');
   let modeFilter = $state('');
-  let qslFilter = $state('all'); // 'all' | 'confirmed' | 'unconfirmed' | 'queued'
+  let qslFilter = $state('all'); // 'all' | 'confirmed' | 'paper' | 'queued' | 'unconfirmed'
   let datePreset = $state('all'); // 'all' | 'today' | 'yesterday' | 'last7' | 'last30' | 'month' | 'year'
 
   // Row selection & bulk actions state
@@ -341,6 +348,17 @@
         }
       }
       if (qslFilter === 'all' || qslFilter === 'confirmed') return true;
+      if (qslFilter === 'paper') {
+        const paper = normalizeQslSet(qso).paper;
+        return (
+          paper.sent === 'Y' ||
+          paper.sent === 'R' ||
+          paper.sent === 'Q' ||
+          paper.rcvd === 'Y' ||
+          paper.rcvd === 'R' ||
+          paper.rcvd === 'V'
+        );
+      }
       const summary = summarizeQsl(qso);
       if (qslFilter === 'queued') return summary.variant === 'queued';
       if (qslFilter === 'unconfirmed') return summary.variant !== 'confirmed';
@@ -2308,6 +2326,26 @@
   <section class="card overflow-hidden" aria-label="Search and filter contacts">
     <div class="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
       <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <div
+          class="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-md border border-border bg-subtle"
+          role="group"
+          aria-label="Logbook views"
+        >
+          {#each VIEW_FILTER_PILLS as pill (pill.id)}
+            {@const isActive = qslFilter === pill.id}
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded text-xs font-medium cursor-pointer border-0 transition-colors whitespace-nowrap {isActive
+                ? 'bg-accent text-accent-contrast shadow-[var(--shadow-sm)]'
+                : 'bg-transparent text-muted hover:text-ink'}"
+              aria-pressed={isActive}
+              onclick={() => (qslFilter = pill.id)}
+            >
+              {pill.label}
+            </button>
+          {/each}
+        </div>
+
         <button
           type="button"
           class="btn btn-sm inline-flex items-center gap-1.5 {hasActiveFilters
@@ -2344,8 +2382,8 @@
             {#if modeFilter}
               <span class="px-2 py-0.5 rounded bg-subtle border border-border mono text-ink">{modeFilter}</span>
             {/if}
-            {#if qslFilter !== 'all'}
-              <span class="px-2 py-0.5 rounded bg-subtle border border-border text-ink capitalize">{qslFilter}</span>
+            {#if qslFilter === 'unconfirmed'}
+              <span class="px-2 py-0.5 rounded bg-subtle border border-border text-ink">Unconfirmed</span>
             {/if}
           </div>
         {/if}
@@ -2412,10 +2450,11 @@
           <div class="field w-40">
             <label for="logbook-qsl">QSL status</label>
             <select id="logbook-qsl" class="select" bind:value={qslFilter}>
-              <option value="all">All contacts</option>
+              <option value="all">All QSOs</option>
               <option value="confirmed">Confirmed</option>
+              <option value="paper">QSL cards</option>
+              <option value="queued">Pending sync</option>
               <option value="unconfirmed">Unconfirmed</option>
-              <option value="queued">Queued</option>
             </select>
           </div>
         </div>
