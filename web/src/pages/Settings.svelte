@@ -8,8 +8,8 @@
   import BandCheckboxMatrix from '../lib/components/BandCheckboxMatrix.svelte';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
   import DxccSelect from '../lib/components/DxccSelect.svelte';
+  import SectionSidebar from '../lib/components/SectionSidebar.svelte';
   import StatusBadge from '../lib/components/StatusBadge.svelte';
-  import TabBar from '../lib/components/TabBar.svelte';
 
   let {
     bootstrap = null,
@@ -20,16 +20,34 @@
     displayPrefs = null
   } = $props();
 
-  const MAIN_TABS = [
-    { id: 'profile', label: 'Profile & Callsigns' },
-    { id: 'preferences', label: 'Preferences' },
-    { id: 'logbooks', label: 'Logbooks' },
-    { id: 'locations', label: 'Station Locations' },
-    { id: 'accounts', label: 'Third-party Accounts' },
-    { id: 'radios', label: 'Radios' },
-    { id: 'antennas', label: 'Antennas' },
-    { id: 'lotw-certs', label: 'LoTW Certificates' },
-    { id: 'api-keys', label: 'API Keys' }
+  const SETTINGS_GROUPS = [
+    {
+      label: 'Operator',
+      items: [
+        { id: 'profile', label: 'Profile & Callsigns' },
+        { id: 'preferences', label: 'Preferences' }
+      ]
+    },
+    {
+      label: 'Station & equipment',
+      items: [
+        { id: 'locations', label: 'Station Locations' },
+        { id: 'radios', label: 'Radios' },
+        { id: 'antennas', label: 'Antennas' }
+      ]
+    },
+    {
+      label: 'Logbooks & sync',
+      items: [
+        { id: 'logbooks', label: 'Logbooks & Sync' },
+        { id: 'accounts', label: 'Third-party Accounts' },
+        { id: 'lotw-certs', label: 'LoTW Certificates' }
+      ]
+    },
+    {
+      label: 'Developer',
+      items: [{ id: 'api-keys', label: 'API Keys' }]
+    }
   ];
 
   const TIMEZONES = [
@@ -2911,16 +2929,16 @@
     {/if}
   </div>
 
-  <div class="bg-surface border border-border rounded-lg px-3 pt-1">
-    <TabBar
-      tabs={MAIN_TABS}
+  <div class="flex flex-col lg:flex-row gap-5 items-start">
+    <SectionSidebar
+      groups={SETTINGS_GROUPS}
       active={activeTab}
       ariaLabel="Settings sections"
       onSelect={switchTab}
     />
-  </div>
 
-  {#if sectionError || sectionMessage}
+    <div class="flex-1 min-w-0 w-full flex flex-col gap-5">
+      {#if sectionError || sectionMessage}
     <div class="sticky top-16 z-20 flex flex-col gap-2">
       {#if sectionError}
         <div
@@ -5817,6 +5835,8 @@
           </section>
         </div>
   {/if}
+    </div>
+  </div>
 
   {#if editingProviderAccount}
     {@const editProv = String(editingProviderAccount.provider || '').toLowerCase()}

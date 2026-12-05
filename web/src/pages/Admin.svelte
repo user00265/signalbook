@@ -3,8 +3,8 @@
   import { api, ApiError } from '../lib/api.js';
   import { PALETTE_OPTIONS } from '../lib/palettes.js';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
+  import SectionSidebar from '../lib/components/SectionSidebar.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
-  import TabBar from '../lib/components/TabBar.svelte';
   import SystemTasks from './SystemTasks.svelte';
 
   let {
@@ -15,16 +15,34 @@
     displayPrefs = null
   } = $props();
 
-  const ADMIN_TABS = [
-    { id: 'general', label: 'General & security' },
-    { id: 'appearance', label: 'Appearance' },
-    { id: 'email', label: 'Email' },
-    { id: 'dxcluster', label: 'DXCluster' },
-    { id: 'hon', label: 'Hams of Note' },
-    { id: 'users', label: 'Users' },
-    { id: 'modes-contests', label: 'Modes & contests' },
-    { id: 'tasks', label: 'System tasks' }
+  const ADMIN_GROUPS = [
+    {
+      label: 'Instance',
+      items: [
+        { id: 'general', label: 'General & security' },
+        { id: 'appearance', label: 'Appearance' },
+        { id: 'email', label: 'Email' }
+      ]
+    },
+    {
+      label: 'Access',
+      items: [{ id: 'users', label: 'Users' }]
+    },
+    {
+      label: 'Feeds & reference',
+      items: [
+        { id: 'dxcluster', label: 'DXCluster' },
+        { id: 'hon', label: 'Hams of Note' },
+        { id: 'modes-contests', label: 'Modes & contests' }
+      ]
+    },
+    {
+      label: 'Operations',
+      items: [{ id: 'tasks', label: 'System tasks' }]
+    }
   ];
+
+  const ADMIN_TAB_IDS = ADMIN_GROUPS.flatMap((g) => g.items.map((item) => item.id));
 
   const CONTINENTS = ['NA', 'SA', 'EU', 'AF', 'AS', 'OC', 'AN'];
 
@@ -160,7 +178,7 @@
 
   $effect(() => {
     void navNonce;
-    if (initialTab && ADMIN_TABS.some((t) => t.id === initialTab)) {
+    if (initialTab && ADMIN_TAB_IDS.includes(initialTab)) {
       activeTab = initialTab;
     }
   });
@@ -444,9 +462,19 @@
     </div>
   {/if}
 
-  <TabBar tabs={ADMIN_TABS} active={activeTab} onSelect={(id) => { activeTab = id; clearFeedback(); }} />
+  <div class="flex flex-col lg:flex-row gap-5 items-start">
+    <SectionSidebar
+      groups={ADMIN_GROUPS}
+      active={activeTab}
+      ariaLabel="Admin sections"
+      onSelect={(id) => {
+        activeTab = id;
+        clearFeedback();
+      }}
+    />
 
-  {#if notice}
+    <div class="flex-1 min-w-0 w-full flex flex-col gap-5">
+      {#if notice}
     <div class="alert alert-success" role="status">{notice}</div>
   {/if}
   {#if errorMsg}
@@ -916,6 +944,8 @@
   {:else if activeTab === 'tasks'}
     <SystemTasks {displayPrefs} />
   {/if}
+    </div>
+  </div>
 </div>
 
 <dialog
