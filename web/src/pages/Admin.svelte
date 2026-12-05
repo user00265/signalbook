@@ -1,6 +1,7 @@
 <script>
   import { LockOpen, Pencil, Send, Trash2 } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
+  import { PALETTE_OPTIONS } from '../lib/palettes.js';
   import CallbookOrderList from '../lib/components/CallbookOrderList.svelte';
   import StateBox from '../lib/components/StateBox.svelte';
   import TabBar from '../lib/components/TabBar.svelte';
@@ -23,33 +24,6 @@
     { id: 'users', label: 'Users' },
     { id: 'modes-contests', label: 'Modes & contests' },
     { id: 'tasks', label: 'System tasks' }
-  ];
-
-  const PALETTE_OPTIONS = [
-    {
-      id: 'primer',
-      name: 'Primer',
-      summary: 'GitHub neutral paper and blue accent.',
-      swatches: ['#F6F8FA', '#1F2328', '#0969DA', '#9A6700']
-    },
-    {
-      id: 'slate',
-      name: 'Slate',
-      summary: 'Cool maritime steel surfaces with cobalt accent.',
-      swatches: ['#F1F5F9', '#0F172A', '#1D4ED8', '#475569']
-    },
-    {
-      id: 'amber',
-      name: 'Amber',
-      summary: 'Warm neutral canvas with shack-lamp amber accent.',
-      swatches: ['#F8F7F4', '#1C1917', '#B45309', '#57534E']
-    },
-    {
-      id: 'high-contrast',
-      name: 'High contrast',
-      summary: 'WCAG AAA contrast ratios with crisp borders.',
-      swatches: ['#FFFFFF', '#000000', '#0033CC', '#A4000F']
-    }
   ];
 
   const CONTINENTS = ['NA', 'SA', 'EU', 'AF', 'AS', 'OC', 'AN'];
@@ -578,7 +552,7 @@
         <h2 class="text-sm font-semibold">Instance appearance & color palettes</h2>
       </div>
       <div class="card-body space-y-5">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {#each PALETTE_OPTIONS as p}
             <button
               type="button"

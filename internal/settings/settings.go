@@ -223,6 +223,19 @@ func (s *Service) SMTPPassword(ctx context.Context) (string, error) {
 	return sec.Value, nil
 }
 
+// NormalizePalette trims, lowercases, and validates a color palette identifier.
+func NormalizePalette(raw string) (string, bool) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "primer", "slate", "amber", "high-contrast",
+		"forest", "phosphor", "nord", "night-red",
+		"solarized", "dracula", "evergreen", "oceanic":
+		return p, true
+	default:
+		return "", false
+	}
+}
+
 // Validate normalizes and checks an AppSettings value.
 func Validate(cfg *AppSettings) error {
 	if cfg.MaxLoginAttempts < 0 || cfg.MaxLoginAttempts > 100 {
@@ -244,12 +257,11 @@ func Validate(cfg *AppSettings) error {
 	if cfg.CallbookCacheTTLSec < 0 || cfg.CallbookCacheTTLSec > 30*86400 {
 		return errors.New("callbook_cache_ttl_sec must be between 0 and 2592000")
 	}
-	cfg.DefaultPalette = strings.ToLower(strings.TrimSpace(cfg.DefaultPalette))
-	switch cfg.DefaultPalette {
-	case "primer", "slate", "amber", "high-contrast":
-	default:
-		return fmt.Errorf("invalid default_palette %q", cfg.DefaultPalette)
+	palette, ok := NormalizePalette(cfg.DefaultPalette)
+	if !ok {
+		return fmt.Errorf("invalid default_palette %q", strings.ToLower(strings.TrimSpace(cfg.DefaultPalette)))
 	}
+	cfg.DefaultPalette = palette
 	if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
 		return errors.New("smtp_port must be between 1 and 65535")
 	}

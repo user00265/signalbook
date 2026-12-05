@@ -2,6 +2,7 @@
   import { AlertTriangle, Copy, Pencil, Plus, RefreshCw, Save, Star, Trash2, X } from '@lucide/svelte';
   import { api, ApiError } from '../lib/api.js';
   import { formatNumber, formatNumbersInText } from '../lib/format.js';
+  import { PALETTE_OPTIONS } from '../lib/palettes.js';
   import { lookupGrid } from '../lib/refdata.js';
   import AwardRefInput from '../lib/components/AwardRefInput.svelte';
   import BandCheckboxMatrix from '../lib/components/BandCheckboxMatrix.svelte';
@@ -3240,11 +3241,12 @@
           <div class="field">
             <label for="pref-palette">Color palette</label>
             <select id="pref-palette" class="select" bind:value={prefPalette}>
-              <option value="">Instance default ({instanceDefaults.default_palette || 'primer'})</option>
-              <option value="primer">Primer</option>
-              <option value="slate">Slate</option>
-              <option value="amber">Amber</option>
-              <option value="high-contrast">High contrast (WCAG AAA)</option>
+              <option value="">
+                Instance default ({PALETTE_OPTIONS.find((p) => p.id === (instanceDefaults.default_palette || 'primer'))?.name || instanceDefaults.default_palette || 'Primer'})
+              </option>
+              {#each PALETTE_OPTIONS as p}
+                <option value={p.id}>{p.name}</option>
+              {/each}
             </select>
           </div>
           <div class="field">
