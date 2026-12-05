@@ -1,5 +1,5 @@
 <script>
-  import { ChevronDown, Menu, Moon, Search, Sun, User, X } from '@lucide/svelte';
+  import { ChevronDown, Menu, Moon, Plus, Radio, Search, Sun, User, X } from '@lucide/svelte';
   import { api, ApiError, subscribeProxyWarning, subscribeUnauthorized } from './lib/api.js';
   import { resolveDisplayPrefs } from './lib/format.js';
   import ProxyWarningBanner from './lib/components/ProxyWarningBanner.svelte';
@@ -39,31 +39,31 @@
     { id: 'system-tasks', path: '/system-tasks', label: 'System tasks', description: 'Live frontend and worker instances, schedules, and background jobs.' }
   ];
 
-  const AWARD_PROGRAMS = [
+  const CORE_AWARD_SHORTCUTS = [
     { code: 'DXCC', label: 'DXCC' },
     { code: 'WAS', label: 'WAS' },
     { code: 'VUCC', label: 'VUCC' },
-    { code: 'IOTA', label: 'IOTA' },
-    { code: 'SOTA', label: 'SOTA' },
     { code: 'POTA', label: 'POTA' },
-    { code: 'WAZ', label: 'WAZ' },
-    { code: 'WPX', label: 'WPX' },
-    { code: 'DOK', label: 'DOK' },
-    { code: 'WWFF', label: 'WWFF' },
-    { code: 'CQ', label: 'CQ' },
-    { code: 'RDA', label: 'RDA' },
-    { code: 'AMSAT_ROVER', label: 'AMSAT Rover' }
+    { code: 'SOTA', label: 'SOTA' },
+    { code: 'IOTA', label: 'IOTA' }
   ];
 
-  const OPERATOR_MENU_ITEMS = [
-    { tab: 'profile', label: 'Profile & Callsigns' },
-    { tab: 'preferences', label: 'Preferences' },
-    { tab: 'logbooks', label: 'Logbooks' },
-    { tab: 'locations', label: 'Station Locations' },
-    { tab: 'radios', label: 'Radios' },
-    { tab: 'antennas', label: 'Antennas' },
-    { tab: 'lotw-certs', label: 'LoTW Certificates' },
-    { tab: 'api-keys', label: 'API Keys' }
+  const OPERATOR_MENU_GROUPS = [
+    [
+      { tab: 'profile', label: 'Profile & Callsigns' },
+      { tab: 'preferences', label: 'Preferences' }
+    ],
+    [
+      { tab: 'locations', label: 'Station Locations' },
+      { tab: 'radios', label: 'Radios' },
+      { tab: 'antennas', label: 'Antennas' }
+    ],
+    [
+      { tab: 'logbooks', label: 'Logbooks & Sync' },
+      { tab: 'accounts', label: 'Third-party Accounts' },
+      { tab: 'lotw-certs', label: 'LoTW Certificates' },
+      { tab: 'api-keys', label: 'API Keys' }
+    ]
   ];
 
   const THEME_STORAGE_KEY = 'signalbook-theme';
@@ -140,7 +140,7 @@
   let theme = $state(initialTheme());
   let publicOQRS = $state(typeof window !== 'undefined' ? parsePublicOQRSPath(window.location.pathname) : null);
   let currentRoute = $state(typeof window !== 'undefined' ? routeFromPath(window.location.pathname) : 'dashboard');
-  let openMenu = $state(''); // '' | 'logbook' | 'qso' | 'analytics' | 'awards' | 'tools' | 'operator'
+  let openMenu = $state(''); // '' | 'qsl-sync' | 'analytics' | 'on-air' | 'station' | 'operator'
   let mobileNavOpen = $state(false);
   let utcNow = $state(formatUtcNow(new Date()));
   let headerEl = $state(null);
@@ -312,6 +312,18 @@
       'Operator'
   );
 
+  let stationContextCallsign = $derived(
+    activeLocation?.station_callsign || activeLogbook?.callsign || operatorCallsign
+  );
+
+  let stationContextLocation = $derived(
+    activeLocation
+      ? activeLocation.name
+      : activeLocationId === ALL_STATIONS_SENTINEL
+        ? 'All stations'
+        : activeLogbook?.name || ''
+  );
+
   let mapTileUrl = $derived(bootstrap?.map_tile_url || '');
   let mapAttribution = $derived(bootstrap?.map_attribution || '');
   let mapSubdomains = $derived(bootstrap?.map_subdomains || '');
@@ -334,18 +346,26 @@
   );
 
   function isNavGroupActive(groupId) {
-    if (groupId === 'logbook') return currentRoute === 'logbook';
-    if (groupId === 'oqrs') return currentRoute === 'oqrs-manage';
-    if (groupId === 'qso') return currentRoute === 'log-qso' || (currentRoute === 'import-export' && importInitialTab === 'simplefle');
-    if (groupId === 'analytics') return currentRoute === 'statistics' || currentRoute === 'maps';
-    if (groupId === 'awards') return currentRoute === 'awards';
-    if (groupId === 'tools') {
+    if (groupId === 'log-qso') return currentRoute === 'log-qso';
+    if (groupId === 'logbook') {
+      return currentRoute === 'logbook' && logbookInitialQslFilter !== 'confirmed';
+    }
+    if (groupId === 'qsl-sync') {
+      return (
+        (currentRoute === 'logbook' && logbookInitialQslFilter === 'confirmed') ||
+        currentRoute === 'oqrs-manage' ||
+        currentRoute === 'import-export' ||
+        currentRoute === 'zone-checker'
+      );
+    }
+    if (groupId === 'analytics') {
+      return currentRoute === 'statistics' || currentRoute === 'maps' || currentRoute === 'awards';
+    }
+    if (groupId === 'on-air') {
       return (
         currentRoute === 'satellites' ||
         currentRoute === 'dxpeditions' ||
-        currentRoute === 'contests' ||
-        currentRoute === 'zone-checker' ||
-        currentRoute === 'import-export'
+        currentRoute === 'contests'
       );
     }
     if (groupId === 'admin') return currentRoute === 'admin' || currentRoute === 'system-tasks';
@@ -1525,69 +1545,90 @@
             <span class="whitespace-nowrap">Signal Book</span>
           </button>
 
-          <nav class="hidden lg:flex items-center gap-0.5 ml-2" aria-label="Primary navigation">
-            <!-- Logbook Dropdown -->
+          <nav class="hidden lg:flex items-center gap-1 ml-2" aria-label="Primary navigation">
+            <!-- Primary CTA: + Log QSO -->
+            <button
+              type="button"
+              class="btn btn-primary btn-sm whitespace-nowrap shrink-0 {isNavGroupActive('log-qso')
+                ? 'ring-2 ring-accent/35'
+                : ''}"
+              aria-current={currentRoute === 'log-qso' ? 'page' : undefined}
+              onclick={() => navigateToRoute('log-qso')}
+            >
+              <Plus class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Log QSO</span>
+            </button>
+
+            <!-- Logbook Direct Link -->
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 whitespace-nowrap {isNavGroupActive('logbook')
+                ? 'bg-confirmed-bg text-confirmed font-semibold'
+                : 'bg-transparent text-ink hover:bg-subtle'}"
+              aria-current={isNavGroupActive('logbook') ? 'page' : undefined}
+              onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}
+            >
+              Logbook
+            </button>
+
+            <!-- QSL & Sync Dropdown -->
             <div class="relative">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('logbook')
+                class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 whitespace-nowrap {isNavGroupActive('qsl-sync')
                   ? 'bg-confirmed-bg text-confirmed font-semibold'
                   : 'bg-transparent text-ink hover:bg-subtle'}"
-                aria-expanded={openMenu === 'logbook'}
+                aria-expanded={openMenu === 'qsl-sync'}
                 aria-haspopup="true"
-                onclick={() => toggleMenu('logbook')}
+                onclick={() => toggleMenu('qsl-sync')}
               >
-                <span>Logbook</span>
+                <span>QSL &amp; Sync</span>
+                {#if canManageOQRS && oqrsOpenCount > 0}
+                  <span
+                    class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] mono font-semibold tabular-nums bg-worked-bg text-worked border border-worked/30"
+                    title={`${oqrsOpenCount} open or Not in log OQRS request(s)`}
+                  >
+                    {oqrsOpenCount}
+                  </span>
+                {/if}
                 <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
-              {#if openMenu === 'logbook'}
+              {#if openMenu === 'qsl-sync'}
                 <div
-                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                  class="absolute left-0 top-full mt-1.5 w-60 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
                 >
-                  <button
-                    type="button"
-                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                    onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}
-                  >
-                    Logbook overview
-                  </button>
                   <button
                     type="button"
                     class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
                     onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'confirmed' })}
                   >
-                    QSL cards
+                    QSL cards &amp; gallery
                   </button>
-                </div>
-              {/if}
-            </div>
-
-            <!-- QSO Dropdown -->
-            <div class="relative">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('qso')
-                  ? 'bg-confirmed-bg text-confirmed font-semibold'
-                  : 'bg-transparent text-ink hover:bg-subtle'}"
-                aria-expanded={openMenu === 'qso'}
-                aria-haspopup="true"
-                onclick={() => toggleMenu('qso')}
-              >
-                <span>QSO</span>
-                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
-              </button>
-
-              {#if openMenu === 'qso'}
-                <div
-                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
-                >
+                  {#if canManageOQRS}
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors inline-flex items-center justify-between gap-2"
+                      onclick={() => navigateToRoute('oqrs-manage')}
+                    >
+                      <span>OQRS requests</span>
+                      {#if oqrsOpenCount > 0}
+                        <span
+                          class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] mono font-semibold tabular-nums bg-worked-bg text-worked border border-worked/30"
+                          title={`${oqrsOpenCount} open or Not in log OQRS request(s)`}
+                        >
+                          {oqrsOpenCount}
+                        </span>
+                      {/if}
+                    </button>
+                  {/if}
+                  <div class="my-1 h-px bg-border-muted" role="separator"></div>
                   <button
                     type="button"
                     class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                    onclick={() => navigateToRoute('log-qso')}
+                    onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}
                   >
-                    Log QSO (live / post)
+                    ADIF import &amp; export
                   </button>
                   <button
                     type="button"
@@ -1595,6 +1636,13 @@
                     onclick={() => navigateToRoute('import-export', { importTab: 'simplefle' })}
                   >
                     SimpleFLE import
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('zone-checker')}
+                  >
+                    Zone Checker
                   </button>
                 </div>
               {/if}
@@ -1604,7 +1652,7 @@
             <div class="relative">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('analytics')
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 whitespace-nowrap {isNavGroupActive('analytics')
                   ? 'bg-confirmed-bg text-confirmed font-semibold'
                   : 'bg-transparent text-ink hover:bg-subtle'}"
                 aria-expanded={openMenu === 'analytics'}
@@ -1617,7 +1665,7 @@
 
               {#if openMenu === 'analytics'}
                 <div
-                  class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+                  class="absolute left-0 top-full mt-1.5 w-60 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
                 >
                   <button
                     type="button"
@@ -1640,60 +1688,47 @@
                   >
                     Gridsquare map
                   </button>
+                  <div class="my-1 h-px bg-border-muted" role="separator"></div>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm font-medium text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
+                    onclick={() => navigateToRoute('awards', { awardProgram: 'DXCC' })}
+                  >
+                    Awards overview
+                  </button>
+                  <div class="grid grid-cols-2 gap-0.5 pt-0.5">
+                    {#each CORE_AWARD_SHORTCUTS as program (program.code)}
+                      <button
+                        type="button"
+                        class="w-full text-left px-2.5 py-1 rounded-md text-xs cursor-pointer border-0 transition-colors {currentRoute === 'awards' && awardsInitialProgram === program.code
+                          ? 'bg-confirmed-bg text-confirmed font-semibold'
+                          : 'bg-transparent text-muted hover:text-ink hover:bg-subtle'}"
+                        onclick={() => navigateToRoute('awards', { awardProgram: program.code })}
+                      >
+                        {program.label}
+                      </button>
+                    {/each}
+                  </div>
                 </div>
               {/if}
             </div>
 
-            <!-- Awards Dropdown -->
+            <!-- On-Air Dropdown -->
             <div class="relative">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('awards')
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 whitespace-nowrap {isNavGroupActive('on-air')
                   ? 'bg-confirmed-bg text-confirmed font-semibold'
                   : 'bg-transparent text-ink hover:bg-subtle'}"
-                aria-expanded={openMenu === 'awards'}
+                aria-expanded={openMenu === 'on-air'}
                 aria-haspopup="true"
-                onclick={() => toggleMenu('awards')}
+                onclick={() => toggleMenu('on-air')}
               >
-                <span>Awards</span>
+                <span>On-Air</span>
                 <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
               </button>
 
-              {#if openMenu === 'awards'}
-                <div
-                  class="absolute left-0 top-full mt-1.5 w-72 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 grid grid-cols-2 gap-0.5"
-                >
-                  {#each AWARD_PROGRAMS as program}
-                    <button
-                      type="button"
-                      class="w-full text-left px-2.5 py-1.5 rounded-md text-sm cursor-pointer border-0 transition-colors {currentRoute === 'awards' && awardsInitialProgram === program.code
-                        ? 'bg-confirmed-bg text-confirmed font-semibold'
-                        : 'bg-transparent text-ink hover:bg-subtle'}"
-                      onclick={() => navigateToRoute('awards', { awardProgram: program.code })}
-                    >
-                      {program.label}
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-
-            <!-- Tools Dropdown -->
-            <div class="relative">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('tools')
-                  ? 'bg-confirmed-bg text-confirmed font-semibold'
-                  : 'bg-transparent text-ink hover:bg-subtle'}"
-                aria-expanded={openMenu === 'tools'}
-                aria-haspopup="true"
-                onclick={() => toggleMenu('tools')}
-              >
-                <span>Tools</span>
-                <ChevronDown class="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
-              </button>
-
-              {#if openMenu === 'tools'}
+              {#if openMenu === 'on-air'}
                 <div
                   class="absolute left-0 top-full mt-1.5 w-52 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
                 >
@@ -1702,7 +1737,7 @@
                     class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
                     onclick={() => navigateToRoute('satellites')}
                   >
-                    Satellites & passes
+                    Satellites &amp; passes
                   </button>
                   <button
                     type="button"
@@ -1718,50 +1753,17 @@
                   >
                     Contests
                   </button>
-                  <button
-                    type="button"
-                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                    onclick={() => navigateToRoute('zone-checker')}
-                  >
-                    Zone Checker
-                  </button>
-                  <button
-                    type="button"
-                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                    onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}
-                  >
-                    Import & export
-                  </button>
                 </div>
               {/if}
             </div>
 
-            {#if canManageOQRS}
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('oqrs')
-                  ? 'bg-confirmed-bg text-confirmed font-semibold'
-                  : 'bg-transparent text-ink hover:bg-subtle'}"
-                onclick={() => navigateToRoute('oqrs-manage')}
-              >
-                <span>OQRS</span>
-                {#if oqrsOpenCount > 0}
-                  <span
-                    class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] mono font-semibold tabular-nums bg-worked-bg text-worked border border-worked/30"
-                    title={`${oqrsOpenCount} open or Not in log OQRS request(s)`}
-                  >
-                    {oqrsOpenCount}
-                  </span>
-                {/if}
-              </button>
-            {/if}
-
             {#if currentUser?.is_admin}
               <button
                 type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 {isNavGroupActive('admin')
+                class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer border-0 whitespace-nowrap {isNavGroupActive('admin')
                   ? 'bg-confirmed-bg text-confirmed font-semibold'
                   : 'bg-transparent text-ink hover:bg-subtle'}"
+                aria-current={isNavGroupActive('admin') ? 'page' : undefined}
                 onclick={() => {
                   adminInitialTab = 'general';
                   navigateToRoute('admin');
@@ -1773,83 +1775,46 @@
           </nav>
         </div>
 
-        <!-- Right: Callsign quick-search, UTC clock, theme toggle, operator menu -->
+        <!-- Right: Station context pill, callsign quick-search, UTC clock, theme toggle, operator menu -->
         <div class="flex items-center gap-2 min-w-0">
-          <!-- Compact callsign quick-search -->
-          <form class="hidden md:flex items-center" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
-            <label for="nav-callsign-search" class="sr-only">Search callsign in logbook</label>
-            <div class="relative flex items-center">
-              <Search class="w-3.5 h-3.5 text-muted absolute left-2.5 pointer-events-none" aria-hidden="true" />
-              <input
-                id="nav-callsign-search"
-                type="search"
-                class="w-32 xl:w-40 h-8 pl-7 pr-2 rounded-md border border-border bg-canvas text-xs mono uppercase text-ink placeholder:normal-case placeholder:font-sans placeholder:text-muted focus:border-accent focus:bg-surface transition-colors"
-                placeholder="Callsign..."
-                bind:value={quickSearchInput}
-              />
-            </div>
-          </form>
-
-          <!-- Live UTC clock -->
-          <div
-            class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-subtle text-xs mono tabular-nums whitespace-nowrap"
-            aria-label="Current UTC time"
-            title={utcNow.date}
-          >
-            <span class="hidden 2xl:inline text-muted">{utcNow.date}</span>
-            <span class="font-medium text-ink">{utcNow.time}</span>
-          </div>
-
-          <!-- Theme toggle button -->
-          <button
-            type="button"
-            class="inline-flex items-center justify-center w-8 h-8 rounded-md border border-border bg-surface hover:bg-subtle text-ink cursor-pointer transition-colors shrink-0"
-            onclick={toggleTheme}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          >
-            {#if theme === 'dark'}
-              <Sun class="w-4 h-4" aria-hidden="true" />
-            {:else}
-              <Moon class="w-4 h-4" aria-hidden="true" />
-            {/if}
-          </button>
-
-          <!-- Operator menu -->
-          <div class="relative hidden lg:block">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
-                ? 'bg-confirmed-bg border-confirmed text-confirmed font-semibold'
-                : 'bg-surface hover:bg-subtle text-ink'}"
-              aria-expanded={openMenu === 'operator'}
-              aria-haspopup="true"
-              aria-label="Operator account and active station menu"
-              title={`${operatorDisplayName}${operatorDisplayName !== operatorCallsign ? ` (${operatorCallsign})` : ''}`}
-              onclick={() => toggleMenu('operator')}
-            >
-              <User class="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span class="mono font-semibold whitespace-nowrap">
-                {activeLocation?.station_callsign || activeLogbook?.callsign || operatorCallsign}
-              </span>
-              <ChevronDown class="w-3.5 h-3.5 opacity-70 shrink-0" aria-hidden="true" />
-            </button>
-
-            {#if openMenu === 'operator'}
-              <div
-                class="absolute right-0 top-full mt-1.5 w-80 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+          <!-- Dedicated Station Context pill -->
+          {#if logbooks.length > 0}
+            <div class="relative hidden lg:block">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs cursor-pointer transition-colors {openMenu === 'station'
+                  ? 'bg-confirmed-bg border-confirmed text-confirmed'
+                  : 'border-border bg-subtle hover:bg-surface text-ink'}"
+                aria-expanded={openMenu === 'station'}
+                aria-haspopup="true"
+                aria-label="Active station context"
+                title={stationContextLocation
+                  ? `${stationContextCallsign} — ${stationContextLocation}`
+                  : stationContextCallsign}
+                onclick={() => toggleMenu('station')}
               >
-                <div class="px-2.5 py-1.5 border-b border-border-muted">
-                  <div class="font-semibold text-sm text-ink truncate">{operatorDisplayName}</div>
-                  {#if operatorDisplayName !== operatorCallsign}
-                    <div class="mono text-xs text-muted">{operatorCallsign}</div>
-                  {/if}
-                  {#if appVersion}
-                    <div class="text-xs text-muted mono">Version {appVersion}</div>
-                  {/if}
-                </div>
+                <Radio class="w-3.5 h-3.5 text-confirmed shrink-0" aria-hidden="true" />
+                <span class="mono font-semibold whitespace-nowrap">{stationContextCallsign}</span>
+                {#if stationContextLocation}
+                  <span class="hidden xl:inline-block w-px h-3.5 bg-border" aria-hidden="true"></span>
+                  <span class="hidden xl:inline max-w-[8.5rem] truncate text-muted font-normal">
+                    {stationContextLocation}
+                  </span>
+                {/if}
+                <ChevronDown class="w-3.5 h-3.5 opacity-70 shrink-0" aria-hidden="true" />
+              </button>
 
-                <div class="px-2.5 py-2.5 border-b border-border-muted mb-1 flex flex-col gap-2.5">
+              {#if openMenu === 'station'}
+                <div
+                  class="absolute right-0 top-full mt-1.5 w-80 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-3 z-50 flex flex-col gap-3"
+                >
+                  <div class="pb-2 border-b border-border-muted">
+                    <div class="text-sm font-semibold text-ink">Active station context</div>
+                    <div class="text-xs text-muted mt-0.5">
+                      Choose the logbook, station location, and radio used for logging and views.
+                    </div>
+                  </div>
+
                   <div class="field">
                     <label for="ctx-active-logbook" class="text-xs font-medium text-muted">Active logbook</label>
                     <select
@@ -1900,17 +1865,97 @@
                     </select>
                   </div>
                 </div>
+              {/if}
+            </div>
+          {/if}
 
-                {#each OPERATOR_MENU_ITEMS as item}
-                  <button
-                    type="button"
-                    class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
-                    onclick={() => navigateToRoute('settings', { settingsTab: item.tab })}
-                  >
-                    {item.label}
-                  </button>
+          <!-- Compact callsign quick-search -->
+          <form class="hidden md:flex items-center" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
+            <label for="nav-callsign-search" class="sr-only">Search callsign in logbook</label>
+            <div class="relative flex items-center">
+              <Search class="w-3.5 h-3.5 text-muted absolute left-2.5 pointer-events-none" aria-hidden="true" />
+              <input
+                id="nav-callsign-search"
+                type="search"
+                class="w-32 xl:w-40 h-8 pl-7 pr-2 rounded-md border border-border bg-canvas text-xs mono uppercase text-ink placeholder:normal-case placeholder:font-sans placeholder:text-muted focus:border-accent focus:bg-surface transition-colors"
+                placeholder="Callsign..."
+                bind:value={quickSearchInput}
+              />
+            </div>
+          </form>
+
+          <!-- Live UTC clock -->
+          <div
+            class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border bg-subtle text-xs mono tabular-nums whitespace-nowrap"
+            aria-label="Current UTC time"
+            title={utcNow.date}
+          >
+            <span class="hidden 2xl:inline text-muted">{utcNow.date}</span>
+            <span class="font-medium text-ink">{utcNow.time}</span>
+          </div>
+
+          <!-- Theme toggle button -->
+          <button
+            type="button"
+            class="inline-flex items-center justify-center w-8 h-8 rounded-md border border-border bg-surface hover:bg-subtle text-ink cursor-pointer transition-colors shrink-0"
+            onclick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {#if theme === 'dark'}
+              <Sun class="w-4 h-4" aria-hidden="true" />
+            {:else}
+              <Moon class="w-4 h-4" aria-hidden="true" />
+            {/if}
+          </button>
+
+          <!-- Operator menu -->
+          <div class="relative hidden lg:block">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs cursor-pointer transition-colors {isNavGroupActive('operator')
+                ? 'bg-confirmed-bg border-confirmed text-confirmed font-semibold'
+                : 'bg-surface hover:bg-subtle text-ink'}"
+              aria-expanded={openMenu === 'operator'}
+              aria-haspopup="true"
+              aria-label="Operator account and settings menu"
+              title={`${operatorDisplayName}${operatorDisplayName !== operatorCallsign ? ` (${operatorCallsign})` : ''}`}
+              onclick={() => toggleMenu('operator')}
+            >
+              <User class="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span class="mono font-semibold whitespace-nowrap">{operatorCallsign}</span>
+              <ChevronDown class="w-3.5 h-3.5 opacity-70 shrink-0" aria-hidden="true" />
+            </button>
+
+            {#if openMenu === 'operator'}
+              <div
+                class="absolute right-0 top-full mt-1.5 w-64 rounded-lg border border-border bg-surface shadow-[var(--shadow-md)] p-1.5 z-50 flex flex-col gap-0.5"
+              >
+                <div class="px-2.5 py-1.5 border-b border-border-muted mb-1">
+                  <div class="font-semibold text-sm text-ink truncate">{operatorDisplayName}</div>
+                  {#if operatorDisplayName !== operatorCallsign}
+                    <div class="mono text-xs text-muted">{operatorCallsign}</div>
+                  {/if}
+                  {#if appVersion}
+                    <div class="text-xs text-muted mono">Version {appVersion}</div>
+                  {/if}
+                </div>
+
+                {#each OPERATOR_MENU_GROUPS as group, idx (idx)}
+                  {#if idx > 0}
+                    <div class="my-1 h-px bg-border-muted" role="separator"></div>
+                  {/if}
+                  {#each group as item (item.tab)}
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-ink hover:bg-subtle cursor-pointer border-0 bg-transparent transition-colors"
+                      onclick={() => navigateToRoute('settings', { settingsTab: item.tab })}
+                    >
+                      {item.label}
+                    </button>
+                  {/each}
                 {/each}
-                <div class="my-1 h-px bg-border-muted"></div>
+                <div class="my-1 h-px bg-border-muted" role="separator"></div>
                 <button
                   type="button"
                   class="w-full text-left px-2.5 py-1.5 rounded-md text-sm text-alert hover:bg-alert-bg cursor-pointer border-0 bg-transparent transition-colors"
@@ -1948,6 +1993,24 @@
           class="lg:hidden border-t border-border bg-surface max-h-[calc(100vh-3.5rem)] overflow-y-auto px-4 py-4 flex flex-col gap-4"
           aria-label="Mobile navigation"
         >
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm flex-1"
+              onclick={() => navigateToRoute('log-qso')}
+            >
+              <Plus class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Log QSO</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm flex-1"
+              onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}
+            >
+              Logbook
+            </button>
+          </div>
+
           <form class="flex items-center gap-2" onsubmit={handleQuickSearch} role="search" aria-label="Quick callsign lookup">
             <label for="mobile-callsign-search" class="sr-only">Search callsign in logbook</label>
             <input
@@ -2014,12 +2077,11 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="flex flex-col gap-1">
-              <div class="px-2 text-xs font-semibold text-muted">Logbook</div>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'all' })}>Logbook overview</button>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'confirmed' })}>QSL cards</button>
+              <div class="px-2 text-xs font-semibold text-muted">QSL &amp; Sync</div>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('logbook', { search: '', qslFilter: 'confirmed' })}>QSL cards &amp; gallery</button>
               {#if canManageOQRS}
                 <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer inline-flex items-center justify-between gap-2" onclick={() => navigateToRoute('oqrs-manage')}>
-                  <span>OQRS</span>
+                  <span>OQRS requests</span>
                   {#if oqrsOpenCount > 0}
                     <span class="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] mono font-semibold tabular-nums bg-worked-bg text-worked border border-worked/30">
                       {oqrsOpenCount}
@@ -2027,12 +2089,9 @@
                   {/if}
                 </button>
               {/if}
-            </div>
-
-            <div class="flex flex-col gap-1">
-              <div class="px-2 text-xs font-semibold text-muted">QSO</div>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('log-qso')}>Log QSO (live / post)</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}>ADIF import &amp; export</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'simplefle' })}>SimpleFLE import</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('zone-checker')}>Zone Checker</button>
             </div>
 
             <div class="flex flex-col gap-1">
@@ -2040,17 +2099,30 @@
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('statistics')}>Statistics</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('maps', { mapMode: 'qso' })}>QSO map</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('maps', { mapMode: 'grid' })}>Gridsquare map</button>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm font-medium text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('awards', { awardProgram: 'DXCC' })}>Awards overview</button>
+              <div class="grid grid-cols-3 gap-1 pt-0.5">
+                {#each CORE_AWARD_SHORTCUTS as program (program.code)}
+                  <button
+                    type="button"
+                    class="text-left px-2 py-1 rounded-md text-xs text-muted hover:text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer"
+                    onclick={() => navigateToRoute('awards', { awardProgram: program.code })}
+                  >
+                    {program.label}
+                  </button>
+                {/each}
+              </div>
             </div>
 
             <div class="flex flex-col gap-1">
-              <div class="px-2 text-xs font-semibold text-muted">Tools</div>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('satellites')}>Satellites & passes</button>
+              <div class="px-2 text-xs font-semibold text-muted">On-Air</div>
+              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('satellites')}>Satellites &amp; passes</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('dxpeditions')}>DXpeditions</button>
               <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('contests')}>Contests</button>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('zone-checker')}>Zone Checker</button>
-              <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('import-export', { importTab: 'adif' })}>Import & export</button>
-              {#if currentUser?.is_admin}
-                <button type="button" class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer" onclick={() => navigateToRoute('system-tasks')}>System tasks</button>
+            </div>
+
+            {#if currentUser?.is_admin}
+              <div class="flex flex-col gap-1">
+                <div class="px-2 text-xs font-semibold text-muted">Admin</div>
                 <button
                   type="button"
                   class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer"
@@ -2059,25 +2131,17 @@
                     navigateToRoute('admin');
                   }}
                 >
-                  Admin
+                  Application settings
                 </button>
-              {/if}
-            </div>
-          </div>
-
-          <div class="flex flex-col gap-1.5 pt-2 border-t border-border-muted">
-            <div class="px-2 text-xs font-semibold text-muted">Awards</div>
-            <div class="grid grid-cols-3 sm:grid-cols-4 gap-1">
-              {#each AWARD_PROGRAMS as program}
                 <button
                   type="button"
-                  class="text-left px-2 py-1.5 rounded-md text-xs text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer"
-                  onclick={() => navigateToRoute('awards', { awardProgram: program.code })}
+                  class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer"
+                  onclick={() => navigateToRoute('system-tasks')}
                 >
-                  {program.label}
+                  System tasks
                 </button>
-              {/each}
-            </div>
+              </div>
+            {/if}
           </div>
 
           <div class="flex flex-col gap-1 pt-2 border-t border-border-muted">
@@ -2088,7 +2152,7 @@
               {/if}
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
-              {#each OPERATOR_MENU_ITEMS as item}
+              {#each OPERATOR_MENU_GROUPS.flat() as item (item.tab)}
                 <button
                   type="button"
                   class="text-left px-2 py-1.5 rounded-md text-sm text-ink hover:bg-subtle border-0 bg-transparent cursor-pointer"
