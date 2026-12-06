@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/queue"
 )
@@ -16,15 +18,21 @@ const TaskMaintenancePruneBlobs = "maintenance.prune_blobs"
 // TaskMaintenancePruneJobs is the task type identifier for periodic queue job pruning.
 const TaskMaintenancePruneJobs = "maintenance.prune_jobs"
 
+// TaskMaintenancePruneOrphanedSchedules is the task type identifier for periodic
+// cleanup of sync_schedules rows whose backing credentials or logbooks were removed.
+const TaskMaintenancePruneOrphanedSchedules = "maintenance.prune_orphaned_schedules"
+
 const (
-	pruneBlobsInterval = 6 * time.Hour
-	pruneBlobsLeaseTTL = 5 * time.Hour
-	pruneJobsInterval  = time.Hour
-	pruneJobsLeaseTTL  = 50 * time.Minute
+	pruneBlobsInterval             = 6 * time.Hour
+	pruneBlobsLeaseTTL             = 5 * time.Hour
+	pruneJobsInterval              = time.Hour
+	pruneJobsLeaseTTL              = 50 * time.Minute
+	pruneOrphanedSchedulesInterval = time.Hour
+	pruneOrphanedSchedulesLeaseTTL = 50 * time.Minute
 )
 
 // RegisterMaintenanceTasks registers periodic maintenance handlers and schedules on rt.
-func RegisterMaintenanceTasks(rt *Runtime, blobs blobstore.Store, logger *slog.Logger) {
+func RegisterMaintenanceTasks(rt *Runtime, db *gorm.DB, blobs blobstore.Store, logger *slog.Logger) {
 	if rt == nil {
 		return
 	}
@@ -84,6 +92,37 @@ func RegisterMaintenanceTasks(rt *Runtime, blobs blobstore.Store, logger *slog.L
 			TaskType: TaskMaintenancePruneJobs,
 			Interval: pruneJobsInterval,
 			LeaseTTL: pruneJobsLeaseTTL,
+		})
+	}
+
+	if db != nil {
+		rt.Register(TaskMaintenancePruneOrphanedSchedules, func(ctx context.Context, job queue.Job) error {
+			deleted, err := PruneOrphanedSyncSchedules(ctx, db, "", "")
+			if err != nil {
+				return err
+			}
+			if deleted > 0 {
+				logger.InfoContext(
+					ctx,
+					"pruned orphaned sync schedules",
+					"job_id", job.ID,
+					"deleted", deleted,
+				)
+			} else {
+				logger.DebugContext(
+					ctx,
+					"orphaned sync schedule prune found nothing to delete",
+					"job_id", job.ID,
+				)
+			}
+			return nil
+		})
+
+		rt.RegisterSchedule(ScheduledTask{
+			Name:     TaskMaintenancePruneOrphanedSchedules,
+			TaskType: TaskMaintenancePruneOrphanedSchedules,
+			Interval: pruneOrphanedSchedulesInterval,
+			LeaseTTL: pruneOrphanedSchedulesLeaseTTL,
 		})
 	}
 }

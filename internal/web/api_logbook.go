@@ -21,6 +21,7 @@ import (
 	"github.com/user00265/signalbook/internal/id"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/store/model"
+	"github.com/user00265/signalbook/internal/worker"
 )
 
 type updateMeRequest struct {
@@ -1516,6 +1517,12 @@ func (s *server) handleDeleteTopLevelLocation(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var linkedLogbookIDs []string
+		if err := tx.Model(&model.LogbookStationLocation{}).
+			Where("station_location_id = ?", locID).
+			Pluck("logbook_id", &linkedLogbookIDs).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("station_location_id = ?", locID).
 			Delete(&model.StationLocationCredential{}).Error; err != nil {
 			return err
@@ -1524,7 +1531,15 @@ func (s *server) handleDeleteTopLevelLocation(w http.ResponseWriter, r *http.Req
 			Delete(&model.LogbookStationLocation{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("id = ?", locID).Delete(&model.StationLocation{}).Error
+		if err := tx.Where("id = ?", locID).Delete(&model.StationLocation{}).Error; err != nil {
+			return err
+		}
+		for _, lbID := range linkedLogbookIDs {
+			if _, err := worker.PruneOrphanedSyncSchedules(r.Context(), tx, lbID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to delete station location", "location_id", locID, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to delete station location")

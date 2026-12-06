@@ -368,7 +368,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: initialize worker runtime: %w", err)
 	}
 	worker.RegisterADIFTasks(rt, qsoSvc, a.Blobs, Version, logger)
-	worker.RegisterMaintenanceTasks(rt, a.Blobs, logger)
+	worker.RegisterMaintenanceTasks(rt, gormDB, a.Blobs, logger)
 	worker.RegisterRefDataTasks(rt, refDataSvc, logger)
 	worker.RegisterLoTWTasks(rt, lotwSvc, logger)
 	worker.RegisterSyncTasks(rt, syncerSvc, lotwSvc, gormDB, mailerSvc, logger)

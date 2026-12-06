@@ -24,6 +24,7 @@
     'adif.export': 'ADIF Export',
     'maintenance.prune_blobs': 'Prune Expired Blobs',
     'maintenance.prune_jobs': 'Prune Completed & Failed Jobs',
+    'maintenance.prune_orphaned_schedules': 'Prune Orphaned Sync Schedules',
     'lotw.upload': 'LoTW QSO Upload',
     'lotw.download': 'LoTW Download Confirmations',
     'lotw.download_confirmations': 'LoTW Download Confirmations',

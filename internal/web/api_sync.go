@@ -385,6 +385,15 @@ func (s *server) handleDeleteLocationCredential(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	if _, err := worker.PruneOrphanedSyncSchedules(
+		r.Context(),
+		s.deps.DB,
+		logbookID,
+		worker.ScheduleProviderFromLocationProvider(provider),
+	); err != nil {
+		s.deps.Logger.WarnContext(r.Context(), "failed to prune orphaned sync schedules after location credential delete", "logbook_id", logbookID, "location_id", locID, "provider", provider, "error", err)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"station_location_id": locID,
 		"provider":            provider,

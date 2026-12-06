@@ -569,7 +569,11 @@ func (s *server) handleDeleteProviderAccount(w http.ResponseWriter, r *http.Requ
 		if err := tx.Where("provider_account_id = ?", accountID).Delete(&model.LogbookProviderLink{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("id = ?", accountID).Delete(&model.ProviderAccount{}).Error
+		if err := tx.Where("id = ?", accountID).Delete(&model.ProviderAccount{}).Error; err != nil {
+			return err
+		}
+		_, err := worker.PruneOrphanedSyncSchedules(r.Context(), tx, "", acct.Provider)
+		return err
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to delete provider account", "account_id", accountID, "error", err)
@@ -648,9 +652,14 @@ func (s *server) handleUnlinkLogbookProvider(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := s.deps.DB.WithContext(r.Context()).
-		Where("logbook_id = ? AND provider = ?", logbookID, provider).
-		Delete(&model.LogbookProviderLink{}).Error; err != nil {
+	if err := s.deps.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("logbook_id = ? AND provider = ?", logbookID, provider).
+			Delete(&model.LogbookProviderLink{}).Error; err != nil {
+			return err
+		}
+		_, err := worker.PruneOrphanedSyncSchedules(r.Context(), tx, logbookID, provider)
+		return err
+	}); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to unlink logbook provider", "logbook_id", logbookID, "provider", provider, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to unlink provider account")
 		return
@@ -1145,6 +1154,10 @@ func (s *server) handleDeleteLoTWCert(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to delete LoTW certificate")
 		}
 		return
+	}
+
+	if _, err := worker.PruneOrphanedSyncSchedules(r.Context(), s.deps.DB, "", "lotw"); err != nil {
+		s.deps.Logger.WarnContext(r.Context(), "failed to prune orphaned LoTW sync schedules after cert delete", "user_id", userID, "cert_id", certID, "error", err)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
