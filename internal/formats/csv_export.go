@@ -54,15 +54,14 @@ var standardCSVHeader = []string{
 	"comment",
 }
 
-// ExportCSV streams QSOs from logbookIDs in keyset batches and writes CSV rows
+// ExportCSV streams QSOs matching scope in keyset batches and writes CSV rows
 // to w. Supported variants are "standard" (default when empty) and "sota"
-// (SOTA CSV v2). The [start, end) time range is half-open: start is inclusive
-// and end is exclusive.
+// (SOTA CSV v2). The [Start, End) time range is half-open: Start is inclusive
+// and End is exclusive.
 func ExportCSV(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	variant string,
 	w io.Writer,
 ) (int, error) {
@@ -85,7 +84,7 @@ func ExportCSV(
 		}
 	}
 
-	count, err := forEachQSO(ctx, db, logbookIDs, start, end, nil, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, scope, nil, func(q model.QSO) error {
 		var row []string
 		if v == "sota" {
 			row = formatSOTACSVRow(q)
@@ -205,23 +204,25 @@ func normalizeLogbookIDs(logbookIDs []string) []string {
 	return clean
 }
 
-// forEachQSO streams QSOs in keyset order (qso_start ASC, id ASC) over the
-// half-open [start, end) time range, calling fn for each row.
+// forEachQSO streams QSOs matching scope in keyset order (qso_start ASC, id ASC)
+// over the half-open [Start, End) time range, calling fn for each row.
 func forEachQSO(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	extraWhere func(*gorm.DB) *gorm.DB,
 	fn func(model.QSO) error,
 ) (int, error) {
 	if db == nil {
 		return 0, fmt.Errorf("%w: nil database", ErrInvalidExportInput)
 	}
-	cleanIDs := normalizeLogbookIDs(logbookIDs)
+	cleanIDs := normalizeLogbookIDs(scope.LogbookIDs)
 	if len(cleanIDs) == 0 {
 		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidExportInput)
 	}
+
+	locID := strings.TrimSpace(scope.StationLocationID)
+	stationCall := strings.ToUpper(strings.TrimSpace(scope.StationCallsign))
 
 	var (
 		processed  int
@@ -235,16 +236,22 @@ func forEachQSO(
 		}
 
 		query := db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id IN ?", cleanIDs)
+		if locID != "" {
+			query = query.Where("station_location_id = ?", locID)
+		}
+		if stationCall != "" {
+			query = query.Where("UPPER(station_callsign) = ?", stationCall)
+		}
 		if extraWhere != nil {
 			query = extraWhere(query)
 		}
-		if start != nil {
+		if scope.Start != nil {
 			// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
-			query = query.Where("qso_start >= ?", start.UTC())
+			query = query.Where("qso_start >= ?", scope.Start.UTC())
 		}
-		if end != nil {
+		if scope.End != nil {
 			// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
-			query = query.Where("qso_start < ?", end.UTC())
+			query = query.Where("qso_start < ?", scope.End.UTC())
 		}
 		if cursorTime != nil && cursorID != "" {
 			query = query.Where("(qso_start > ?) OR (qso_start = ? AND id > ?)", *cursorTime, *cursorTime, cursorID)

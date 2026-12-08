@@ -13,6 +13,7 @@ import (
 	"github.com/user00265/signalbook/internal/blobstore"
 	"github.com/user00265/signalbook/internal/qso"
 	"github.com/user00265/signalbook/internal/queue"
+	"github.com/user00265/signalbook/internal/store/model"
 )
 
 // Task type identifiers for background ADIF import and export jobs.
@@ -41,11 +42,13 @@ type ADIFImportPayload struct {
 
 // ADIFExportPayload carries the parameters for a background ADIF export job.
 type ADIFExportPayload struct {
-	LogbookID  string     `json:"logbook_id,omitempty"`
-	LogbookIDs []string   `json:"logbook_ids,omitempty"`
-	ExportKey  string     `json:"export_key"`
-	Start      *time.Time `json:"start,omitempty"`
-	End        *time.Time `json:"end,omitempty"`
+	LogbookID         string     `json:"logbook_id,omitempty"`
+	LogbookIDs        []string   `json:"logbook_ids,omitempty"`
+	StationLocationID string     `json:"station_location_id,omitempty"`
+	StationCallsign   string     `json:"station_callsign,omitempty"`
+	ExportKey         string     `json:"export_key"`
+	Start             *time.Time `json:"start,omitempty"`
+	End               *time.Time `json:"end,omitempty"`
 }
 
 // RegisterADIFTasks registers the ADIF import and export job handlers on rt.
@@ -144,7 +147,13 @@ func RegisterADIFTasks(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			exported, exportErr = qsos.ExportADIF(ctx, logbookIDs, payload.Start, payload.End, pw, version)
+			exported, exportErr = qsos.ExportADIF(ctx, model.QSOScope{
+				LogbookIDs:        logbookIDs,
+				StationLocationID: payload.StationLocationID,
+				StationCallsign:   payload.StationCallsign,
+				Start:             payload.Start,
+				End:               payload.End,
+			}, pw, version)
 			_ = pw.CloseWithError(exportErr)
 		}()
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -36,13 +35,12 @@ type CabrilloOptions struct {
 	Soapbox             string
 }
 
-// ExportCabrillo streams QSOs from logbookIDs in keyset order over the half-open
-// [start, end) UTC time range and writes a Cabrillo 3.0 log to w.
+// ExportCabrillo streams QSOs matching scope in keyset order over the half-open
+// [Start, End) UTC time range and writes a Cabrillo 3.0 log to w.
 func ExportCabrillo(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	opts CabrilloOptions,
 	w io.Writer,
 ) (int, error) {
@@ -52,12 +50,16 @@ func ExportCabrillo(
 	if db == nil {
 		return 0, fmt.Errorf("%w: nil database", ErrInvalidExportInput)
 	}
-	cleanIDs := normalizeLogbookIDs(logbookIDs)
+	cleanIDs := normalizeLogbookIDs(scope.LogbookIDs)
 	if len(cleanIDs) == 0 {
 		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidExportInput)
 	}
+	scope.LogbookIDs = cleanIDs
 
 	callsign := strings.ToUpper(sanitizeCabrilloValue(opts.Callsign))
+	if callsign == "" {
+		callsign = strings.ToUpper(sanitizeCabrilloValue(scope.StationCallsign))
+	}
 	if callsign == "" {
 		var lb model.Logbook
 		err := db.WithContext(ctx).Select("callsign").Where("id = ?", cleanIDs[0]).First(&lb).Error
@@ -72,7 +74,7 @@ func ExportCabrillo(
 		return 0, fmt.Errorf("formats: write cabrillo header: %w", err)
 	}
 
-	count, err := forEachQSO(ctx, db, cleanIDs, start, end, nil, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, scope, nil, func(q model.QSO) error {
 		line := formatCabrilloQSO(q, callsign)
 		if _, writeErr := bw.WriteString(line + "\n"); writeErr != nil {
 			return fmt.Errorf("formats: write cabrillo qso %s: %w", q.ID, writeErr)

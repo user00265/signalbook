@@ -566,6 +566,26 @@ func (s *server) handleDemoStats(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handleDemoMap(w http.ResponseWriter, r *http.Request) {
 	tileCfg := s.mapTileConfig(r.Context())
+	stationCall := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("station_callsign")))
+	allPaths := []map[string]any{
+		{"call": "DL1ABC", "band": "40m", "mode": "CW", "grid": "JO62", "lat": 52.52, "lon": 13.405, "station_callsign": "KF0ACN", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": true, "qso_start": "2026-11-28T03:12:00Z"},
+		{"call": "JA1YVT", "band": "15m", "mode": "FT4", "grid": "PM95", "lat": 35.6762, "lon": 139.6503, "station_callsign": "KF0ACN", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-27T22:18:00Z"},
+		{"call": "G3PQA", "band": "20m", "mode": "SSB", "grid": "IO91", "lat": 51.5072, "lon": -0.1276, "station_callsign": "KF0ACN", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": true, "confirmed_lotw": false, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-27T18:45:00Z"},
+		{"call": "PY2EX", "band": "20m", "mode": "SSB", "grid": "GG66", "lat": -23.5505, "lon": -46.6333, "station_callsign": "KF0ACN", "my_gridsquare": "EN34", "confirmed": false, "confirmed_paper": false, "confirmed_lotw": false, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-26T20:15:00Z"},
+		{"call": "VK2BKM", "band": "20m", "mode": "FT8", "grid": "QF56", "lat": -33.8688, "lon": 151.2093, "station_callsign": "KF0ACN", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": false, "confirmed_clublog": true, "qso_start": "2026-11-27T11:42:00Z"},
+		{"call": "KP4JRS", "band": "15m", "mode": "FT8", "grid": "FK68", "lat": 18.4655, "lon": -66.1057, "station_callsign": "KF0ACN", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-26T15:20:00Z"},
+		{"call": "VE3VIG", "band": "40m", "mode": "CW", "grid": "FN03", "lat": 43.6532, "lon": -79.3832, "station_callsign": "W0NE", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-25T23:40:00Z"},
+		{"call": "K1JT", "band": "6m", "mode": "MSK144", "grid": "FN20", "lat": 40.3573, "lon": -74.6672, "station_callsign": "W0NE", "my_gridsquare": "EN34", "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-25T13:05:00Z"},
+	}
+	paths := allPaths
+	if stationCall != "" {
+		paths = make([]map[string]any, 0, len(allPaths))
+		for _, p := range allPaths {
+			if sc, _ := p["station_callsign"].(string); strings.EqualFold(sc, stationCall) {
+				paths = append(paths, p)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"station": map[string]any{
 			"call": "KF0ACN",
@@ -577,16 +597,7 @@ func (s *server) handleDemoMap(w http.ResponseWriter, r *http.Request) {
 		"map_attribution": tileCfg.Attribution,
 		"map_subdomains":  tileCfg.Subdomains,
 		"tile_config":     tileCfg,
-		"paths": []map[string]any{
-			{"call": "DL1ABC", "band": "40m", "mode": "CW", "grid": "JO62", "lat": 52.52, "lon": 13.405, "confirmed": true, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": true, "qso_start": "2026-11-28T03:12:00Z"},
-			{"call": "JA1YVT", "band": "15m", "mode": "FT4", "grid": "PM95", "lat": 35.6762, "lon": 139.6503, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-27T22:18:00Z"},
-			{"call": "G3PQA", "band": "20m", "mode": "SSB", "grid": "IO91", "lat": 51.5072, "lon": -0.1276, "confirmed": true, "confirmed_paper": true, "confirmed_lotw": false, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-27T18:45:00Z"},
-			{"call": "PY2EX", "band": "20m", "mode": "SSB", "grid": "GG66", "lat": -23.5505, "lon": -46.6333, "confirmed": false, "confirmed_paper": false, "confirmed_lotw": false, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-26T20:15:00Z"},
-			{"call": "VK2BKM", "band": "20m", "mode": "FT8", "grid": "QF56", "lat": -33.8688, "lon": 151.2093, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": false, "confirmed_clublog": true, "qso_start": "2026-11-27T11:42:00Z"},
-			{"call": "KP4JRS", "band": "15m", "mode": "FT8", "grid": "FK68", "lat": 18.4655, "lon": -66.1057, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": true, "confirmed_clublog": false, "qso_start": "2026-11-26T15:20:00Z"},
-			{"call": "VE3VIG", "band": "40m", "mode": "CW", "grid": "FN03", "lat": 43.6532, "lon": -79.3832, "confirmed": true, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-25T23:40:00Z"},
-			{"call": "K1JT", "band": "6m", "mode": "MSK144", "grid": "FN20", "lat": 40.3573, "lon": -74.6672, "confirmed": true, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": false, "confirmed_qrz": false, "confirmed_clublog": false, "qso_start": "2026-11-25T13:05:00Z"},
-		},
+		"paths":           paths,
 		"grids": []map[string]any{
 			{"grid": "EN34", "status": "confirmed", "qsos": 148, "confirmed_paper": true, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": true, "last_qso": "2026-11-28T12:00:00Z"},
 			{"grid": "FN31", "status": "confirmed", "qsos": 96, "confirmed_paper": false, "confirmed_lotw": true, "confirmed_eqsl": true, "confirmed_qrz": true, "confirmed_clublog": false, "last_qso": "2026-11-27T14:20:00Z"},

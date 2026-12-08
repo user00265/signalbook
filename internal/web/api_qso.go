@@ -1024,6 +1024,25 @@ func (s *server) resolveExportLogbookIDs(w http.ResponseWriter, r *http.Request,
 	return ids, true
 }
 
+func (s *server) parseExportScope(w http.ResponseWriter, r *http.Request, logbookID string) (model.QSOScope, bool) {
+	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	if !ok {
+		return model.QSOScope{}, false
+	}
+	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+	if !ok {
+		return model.QSOScope{}, false
+	}
+	q := r.URL.Query()
+	return model.QSOScope{
+		LogbookIDs:        logbookIDs,
+		StationLocationID: strings.TrimSpace(q.Get("station_location_id")),
+		StationCallsign:   strings.ToUpper(strings.TrimSpace(q.Get("station_callsign"))),
+		Start:             startPtr,
+		End:               endPtr,
+	}, true
+}
+
 func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
 	logbookID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if s.deps.DB == nil {
@@ -1033,7 +1052,7 @@ func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
 		s.handleDemoLogbookExportADIF(w, r, logbookID)
 		return
 	}
-	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	scope, ok := s.parseExportScope(w, r, logbookID)
 	if !ok {
 		return
 	}
@@ -1041,16 +1060,11 @@ func (s *server) handleExportADIF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
-	if !ok {
-		return
-	}
-
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.adi"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := s.deps.QSOs.ExportADIF(r.Context(), logbookIDs, startPtr, endPtr, w, s.deps.Version); err != nil {
+	if _, err := s.deps.QSOs.ExportADIF(r.Context(), scope, w, s.deps.Version); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream ADIF export", "logbook_id", logbookID, "error", err)
 	}
 }
@@ -1061,7 +1075,7 @@ func (s *server) handleEnqueueADIFExport(w http.ResponseWriter, r *http.Request)
 		s.handleDemoExport(w, r)
 		return
 	}
-	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	scope, ok := s.parseExportScope(w, r, logbookID)
 	if !ok {
 		return
 	}
@@ -1070,11 +1084,6 @@ func (s *server) handleEnqueueADIFExport(w http.ResponseWriter, r *http.Request)
 	}
 	if s.deps.Blobs == nil || s.deps.Queue == nil {
 		writeError(w, http.StatusServiceUnavailable, "background export queue or blob storage is not configured")
-		return
-	}
-
-	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
-	if !ok {
 		return
 	}
 
@@ -1087,11 +1096,13 @@ func (s *server) handleEnqueueADIFExport(w http.ResponseWriter, r *http.Request)
 
 	exportKey := fmt.Sprintf("adif/%s/%s.adi", logbookID, exportID)
 	payloadBytes, err := json.Marshal(worker.ADIFExportPayload{
-		LogbookID:  logbookID,
-		LogbookIDs: logbookIDs,
-		ExportKey:  exportKey,
-		Start:      startPtr,
-		End:        endPtr,
+		LogbookID:         logbookID,
+		LogbookIDs:        scope.LogbookIDs,
+		StationLocationID: scope.StationLocationID,
+		StationCallsign:   scope.StationCallsign,
+		ExportKey:         exportKey,
+		Start:             scope.Start,
+		End:               scope.End,
 	})
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to encode ADIF export job payload", "error", err)
@@ -1369,15 +1380,19 @@ func (s *server) handleDemoLogbookExportADIF(w http.ResponseWriter, r *http.Requ
 		endPtr = &t
 	}
 
+	stationCall := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("station_callsign")))
 	all := demoQSOFixtures()
 	records := make([]demoQSO, 0, len(all))
 	for _, item := range all {
 		if logbookID != "" && item.LogbookID != logbookID {
 			continue
 		}
+		if stationCall != "" && !strings.EqualFold(item.StationCallsign, stationCall) {
+			continue
+		}
 		records = append(records, item)
 	}
-	if len(records) == 0 {
+	if len(records) == 0 && stationCall == "" {
 		records = all
 	}
 

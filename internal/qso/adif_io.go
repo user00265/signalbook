@@ -128,19 +128,18 @@ func applyMarkUploaded(q *model.QSO, services []string) {
 	}
 }
 
-// ExportADIF streams QSOs from logbookIDs in keyset batches and writes ADIF 3.1.8
-// records to w. The optional [start, end) time range is half-open: start is
-// inclusive and end is exclusive.
+// ExportADIF streams QSOs matching scope in keyset batches and writes ADIF 3.1.8
+// records to w. The optional [Start, End) time range is half-open: Start is
+// inclusive and End is exclusive.
 func (s *Service) ExportADIF(
 	ctx context.Context,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	w io.Writer,
 	programVersion string,
 ) (int, error) {
-	cleanIDs := make([]string, 0, len(logbookIDs))
-	seen := make(map[string]struct{}, len(logbookIDs))
-	for _, raw := range logbookIDs {
+	cleanIDs := make([]string, 0, len(scope.LogbookIDs))
+	seen := make(map[string]struct{}, len(scope.LogbookIDs))
+	for _, raw := range scope.LogbookIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" {
 			continue
@@ -154,6 +153,9 @@ func (s *Service) ExportADIF(
 	if len(cleanIDs) == 0 {
 		return 0, fmt.Errorf("%w: logbook_id is required", ErrInvalidInput)
 	}
+
+	locID := strings.TrimSpace(scope.StationLocationID)
+	stationCall := strings.ToUpper(strings.TrimSpace(scope.StationCallsign))
 
 	writer := adif.NewWriter(w)
 	if err := writer.WriteHeader(adifProgramID, programVersion); err != nil {
@@ -170,13 +172,19 @@ func (s *Service) ExportADIF(
 		}
 
 		query := s.db.WithContext(ctx).Model(&model.QSO{}).Where("logbook_id IN ?", cleanIDs)
-		if start != nil {
-			// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
-			query = query.Where("qso_start >= ?", start.UTC())
+		if locID != "" {
+			query = query.Where("station_location_id = ?", locID)
 		}
-		if end != nil {
+		if stationCall != "" {
+			query = query.Where("UPPER(station_callsign) = ?", stationCall)
+		}
+		if scope.Start != nil {
 			// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
-			query = query.Where("qso_start < ?", end.UTC())
+			query = query.Where("qso_start >= ?", scope.Start.UTC())
+		}
+		if scope.End != nil {
+			// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
+			query = query.Where("qso_start < ?", scope.End.UTC())
 		}
 		if cursorTime != nil && cursorID != "" {
 			query = query.Where("(qso_start > ?) OR (qso_start = ? AND id > ?)", *cursorTime, *cursorTime, cursorID)

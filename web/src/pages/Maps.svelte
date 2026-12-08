@@ -34,6 +34,9 @@
   let {
     activeLogbook = null,
     activeLocation = null,
+    logbooks = [],
+    stationLocations = [],
+    stationCallsigns = [],
     tileUrl: configTileUrl = '',
     attribution: configAttribution = '',
     subdomains: configSubdomains = '',
@@ -52,6 +55,10 @@
   });
 
   let filtersOpen = $state(false);
+  let scopeTouched = $state(false);
+  let selectedLogbookScope = $state(''); // 'all_personal' | logbook.id
+  let selectedStationLocationId = $state('');
+  let selectedStationCallsign = $state('');
   let datePreset = $state('all');
   let dateFrom = $state('');
   let dateTo = $state('');
@@ -59,6 +66,126 @@
   let bandFilter = $state('all');
   let statusFilter = $state('all');
   let selectedQslSources = $state([]);
+
+  let availableLogbooks = $derived(
+    Array.isArray(logbooks) && logbooks.length > 0
+      ? logbooks
+      : activeLogbook
+        ? [activeLogbook]
+        : []
+  );
+
+  $effect(() => {
+    if (!scopeTouched) {
+      selectedLogbookScope = activeLogbook?.id ? String(activeLogbook.id) : 'all_personal';
+      selectedStationLocationId = activeLocation?.id ? String(activeLocation.id) : '';
+    }
+  });
+
+  let availableLocations = $derived.by(() => {
+    const dedupe = (list) => {
+      const seen = new Map();
+      for (const loc of list || []) {
+        if (!loc || !loc.id) continue;
+        const key = String(loc.id);
+        if (!seen.has(key)) seen.set(key, loc);
+      }
+      return Array.from(seen.values());
+    };
+
+    if (selectedLogbookScope === 'all_personal') {
+      const personalLbs = availableLogbooks.filter((lb) => !lb.is_club);
+      const fromPersonalLbs = personalLbs.flatMap((lb) => (Array.isArray(lb.locations) ? lb.locations : []));
+      if (fromPersonalLbs.length > 0) return dedupe(fromPersonalLbs);
+      const personalIds = new Set(personalLbs.map((lb) => String(lb.id)));
+      return dedupe(
+        (stationLocations || []).filter((loc) => {
+          if (loc.owner_type === 'logbook') return false;
+          if (Array.isArray(loc.logbook_ids) && loc.logbook_ids.length > 0) {
+            return loc.logbook_ids.some((id) => personalIds.has(String(id)));
+          }
+          return !loc.logbook_id || personalIds.has(String(loc.logbook_id));
+        })
+      );
+    }
+
+    const targetLb = availableLogbooks.find((lb) => String(lb.id) === String(selectedLogbookScope));
+    if (!targetLb) return [];
+    if (Array.isArray(targetLb.locations) && targetLb.locations.length > 0) {
+      return dedupe(targetLb.locations);
+    }
+    const targetId = String(targetLb.id);
+    return dedupe(
+      (stationLocations || []).filter((loc) => {
+        if (Array.isArray(loc.logbook_ids) && loc.logbook_ids.length > 0) {
+          return loc.logbook_ids.some((id) => String(id) === targetId);
+        }
+        return String(loc.logbook_id) === targetId;
+      })
+    );
+  });
+
+  $effect(() => {
+    if (
+      selectedStationLocationId &&
+      !availableLocations.some((loc) => String(loc.id) === String(selectedStationLocationId))
+    ) {
+      selectedStationLocationId = '';
+    }
+  });
+
+  let selectedLogbookObj = $derived(
+    selectedLogbookScope === 'all_personal'
+      ? null
+      : availableLogbooks.find((lb) => String(lb.id) === String(selectedLogbookScope)) || null
+  );
+
+  let selectedLocationObj = $derived(
+    selectedStationLocationId
+      ? availableLocations.find((loc) => String(loc.id) === String(selectedStationLocationId)) || null
+      : null
+  );
+
+  let availableStationCallsigns = $derived.by(() => {
+    const seen = new Set();
+    const add = (val) => {
+      const c = String(val || '').trim().toUpperCase();
+      if (c) seen.add(c);
+    };
+    for (const c of Array.isArray(stationCallsigns) ? stationCallsigns : []) add(c);
+    for (const lb of availableLogbooks) {
+      add(lb?.callsign);
+      add(lb?.station_callsign);
+    }
+    for (const loc of availableLocations) {
+      add(loc?.station_callsign);
+    }
+    for (const pt of mapData?.paths || []) {
+      add(pt?.station_callsign);
+    }
+    return Array.from(seen).sort();
+  });
+
+  function handleLogbookScopeChange(event) {
+    scopeTouched = true;
+    selectedLogbookScope = event.currentTarget.value;
+    selectedPathKey = '';
+    selectedGridCode = '';
+  }
+
+  function handleStationLocationChange(event) {
+    scopeTouched = true;
+    selectedStationLocationId = event.currentTarget.value;
+    selectedPathKey = '';
+    selectedGridCode = '';
+  }
+
+  function handleStationCallsignChange(event) {
+    scopeTouched = true;
+    selectedStationCallsign = event.currentTarget.value;
+    selectedPathKey = '';
+    selectedGridCode = '';
+  }
 
   let loading = $state(true);
   let error = $state('');
@@ -146,6 +273,8 @@
     bandFilter = 'all';
     statusFilter = 'all';
     selectedQslSources = [];
+    selectedStationCallsign = '';
+    scopeTouched = false;
   }
 
   function toRad(deg) {
@@ -232,8 +361,19 @@
     error = '';
     try {
       const query = {};
-      if (activeLogbook?.id) query.logbook_id = activeLogbook.id;
-      if (activeLocation?.id) query.station_location_id = activeLocation.id;
+      if (selectedLogbookScope === 'all_personal') {
+        query.personal_scope = 'true';
+      } else if (selectedLogbookScope) {
+        query.logbook_id = selectedLogbookScope;
+      } else if (activeLogbook?.id) {
+        query.logbook_id = activeLogbook.id;
+      }
+      if (selectedStationLocationId) {
+        query.station_location_id = selectedStationLocationId;
+      }
+      if (selectedStationCallsign) {
+        query.station_callsign = selectedStationCallsign;
+      }
       if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
         query.start = `${dateFrom}T00:00:00Z`;
       }
@@ -261,8 +401,9 @@
   }
 
   $effect(() => {
-    const _lb = activeLogbook?.id;
-    const _loc = activeLocation?.id;
+    const _lbScope = selectedLogbookScope;
+    const _loc = selectedStationLocationId;
+    const _call = selectedStationCallsign;
     const _from = dateFrom;
     const _to = dateTo;
     const controller = new AbortController();
@@ -504,24 +645,29 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="flex flex-wrap items-baseline gap-2.5 min-w-0">
       <h1 class="text-xl font-semibold tracking-tight text-ink">Maps</h1>
-      {#if activeLogbook}
-        <span class="text-sm text-muted">
-          Station <span class="mono font-medium text-ink">{activeLocation?.station_callsign || station?.call || activeLogbook.callsign}</span>{#if activeLocation?.name}{' '}({activeLocation.name}){/if}
-          <span class="mx-1">/</span>
+      <span class="text-sm text-muted">
+        {#if selectedLogbookScope === 'all_personal'}
+          <span class="font-medium text-ink">All personal logbooks</span>
+        {:else if selectedLogbookObj}
+          Logbook <span class="font-medium text-ink">{selectedLogbookObj.name}</span>
+        {:else if activeLogbook}
           Logbook <span class="font-medium text-ink">{activeLogbook.name}</span>
-          {#if station?.grid}
-            <span class="grid-ref text-ink ml-1.5">{station.grid}</span>
-          {/if}
-        </span>
-      {:else if station}
-        <span class="text-sm text-muted">
-          Station QTH <span class="callsign text-ink">{station.call}</span>
-          {#if station.grid}
-            <span class="grid-ref text-ink ml-1">{station.grid}</span>
-          {/if}
-          <span class="mono ml-1">{formatCoord(station.lat, station.lon)}</span>
-        </span>
-      {/if}
+        {/if}
+        {#if selectedLocationObj}
+          <span class="mx-1">/</span>
+          Station <span class="font-medium text-ink">{selectedLocationObj.name}</span>
+        {/if}
+        {#if selectedStationCallsign}
+          <span class="mx-1">/</span>
+          Callsign <span class="mono font-medium text-ink">{selectedStationCallsign}</span>
+        {:else if station?.call && !selectedLocationObj && selectedLogbookScope !== 'all_personal'}
+          <span class="mx-1">/</span>
+          <span class="mono font-medium text-ink">{station.call}</span>
+        {/if}
+        {#if station?.grid}
+          <span class="grid-ref text-ink ml-1.5">{station.grid}</span>
+        {/if}
+      </span>
     </div>
 
     {#if mapData}
@@ -587,11 +733,71 @@
             {/if}
           </button>
 
-          {#if activeFilterCount > 0}
+          {#if activeFilterCount > 0 || scopeTouched}
             <button type="button" class="btn btn-sm btn-ghost" onclick={resetFilters}>
               Clear
             </button>
           {/if}
+        </div>
+      </div>
+
+      <div
+        class="px-5 py-3 border-t border-border-muted bg-subtle/40 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+        aria-label="Map scope"
+      >
+        <div class="flex flex-col gap-1">
+          <label for="map-logbook-scope" class="text-xs font-medium text-muted">Logbook</label>
+          <select
+            id="map-logbook-scope"
+            class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
+            value={selectedLogbookScope}
+            onchange={handleLogbookScopeChange}
+          >
+            <option value="all_personal">All personal logbooks</option>
+            {#each availableLogbooks as lb (lb.id)}
+              <option value={String(lb.id)}>
+                {lb.name} ({lb.station_callsign || lb.callsign}{lb.is_club ? ', club' : ''})
+              </option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label for="map-station-location" class="text-xs font-medium text-muted">
+            Station location
+          </label>
+          <select
+            id="map-station-location"
+            class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px]"
+            value={selectedStationLocationId}
+            onchange={handleStationLocationChange}
+            disabled={availableLocations.length === 0}
+          >
+            <option value="">All stations</option>
+            {#each availableLocations as loc (loc.id)}
+              {@const locGrid = loc.gridsquare || loc.my_gridsquare}
+              <option value={String(loc.id)}>
+                {loc.name}{loc.station_callsign ? ` — ${loc.station_callsign}` : ''}{locGrid ? ` (${locGrid})` : ''}
+              </option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label for="map-station-callsign" class="text-xs font-medium text-muted">
+            Station callsign
+          </label>
+          <select
+            id="map-station-callsign"
+            class="select !h-8 !min-h-8 !py-0 !pl-2.5 !pr-7 text-[13px] mono"
+            value={selectedStationCallsign}
+            onchange={handleStationCallsignChange}
+          >
+            <option value="">All station callsigns</option>
+            {#each availableStationCallsigns as call (call)}
+              <option value={call}>{call}</option>
+            {/each}
+          </select>
         </div>
       </div>
 
@@ -645,7 +851,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
             <div class="flex flex-col gap-1">
               <label for="map-callsign-filter" class="text-xs font-medium text-muted">
-                Callsign or grid
+                Worked callsign or grid
               </label>
               <input
                 id="map-callsign-filter"
@@ -764,7 +970,7 @@
             <button
               type="button"
               class="btn btn-sm"
-              disabled={activeFilterCount === 0}
+              disabled={activeFilterCount === 0 && !scopeTouched}
               onclick={resetFilters}
             >
               Reset filters
@@ -845,6 +1051,14 @@
               {#if selectedPath}
                 <div class="text-xl font-bold mb-3 callsign text-ink">{selectedPath.call}</div>
                 <dl class="m-0 grid gap-2 text-sm">
+                  {#if selectedPath.station_callsign}
+                    <div class="flex items-baseline justify-between gap-3 pb-2 border-b border-border-muted">
+                      <dt class="text-muted">Station</dt>
+                      <dd class="m-0 font-medium text-right mono">
+                        {selectedPath.station_callsign}{#if selectedPath.my_gridsquare}{' '}({selectedPath.my_gridsquare}){/if}
+                      </dd>
+                    </div>
+                  {/if}
                   <div class="flex items-baseline justify-between gap-3 pb-2 border-b border-border-muted">
                     <dt class="text-muted">Grid square</dt>
                     <dd class="m-0 font-medium text-right mono">{selectedPath.grid || '--'}</dd>

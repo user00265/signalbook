@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -302,6 +303,54 @@ func (s *server) loadAccessibleLogbooks(r *http.Request, userID string) ([]logbo
 	return result, nil
 }
 
+func (s *server) loadAccessibleStationCallsigns(
+	ctx context.Context,
+	callsigns []model.UserCallsign,
+	logbooks []logbookWithRole,
+) ([]string, error) {
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		c := strings.ToUpper(strings.TrimSpace(raw))
+		if c != "" {
+			seen[c] = struct{}{}
+		}
+	}
+
+	for _, uc := range callsigns {
+		add(uc.Callsign)
+	}
+
+	lbIDs := make([]string, 0, len(logbooks))
+	for _, entry := range logbooks {
+		lbIDs = append(lbIDs, entry.Logbook.ID)
+		add(entry.Logbook.Callsign)
+		for _, loc := range entry.Locations {
+			add(loc.StationCallsign)
+		}
+	}
+
+	if len(lbIDs) > 0 {
+		var distinctCalls []string
+		if err := s.deps.DB.WithContext(ctx).
+			Model(&model.QSO{}).
+			Distinct("station_callsign").
+			Where("logbook_id IN ? AND station_callsign <> ''", lbIDs).
+			Pluck("station_callsign", &distinctCalls).Error; err != nil {
+			return nil, err
+		}
+		for _, c := range distinctCalls {
+			add(c)
+		}
+	}
+
+	out := make([]string, 0, len(seen))
+	for c := range seen {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	appCfg, _ := s.settingsService().Load(r.Context())
 	contests, _ := s.settingsService().ListContests(r.Context())
@@ -354,6 +403,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			"enabled_modes":           enabledModes,
 			"contests":                contests,
 			"callsigns":               demoCallsigns(),
+			"station_callsigns":       []string{"KF0ACN", "W0NE"},
 			"logbooks":                demoLogbooksWithLocations(),
 			"station_locations":       demoStationLocations(),
 			"active_logbook_id":       demoActiveLogbookID,
@@ -403,6 +453,12 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	stationCallsigns, err := s.loadAccessibleStationCallsigns(r.Context(), callsigns, logbooks)
+	if err != nil {
+		s.deps.Logger.WarnContext(r.Context(), "failed to load distinct station callsigns", "user_id", userID, "error", err)
+		stationCallsigns = make([]string, 0)
+	}
+
 	warning := s.proxyGuard.UntrustedProxySeen() || UntrustedProxyWarning(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":                    toUserProfile(user),
@@ -411,6 +467,7 @@ func (s *server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"enabled_modes":           enabledModes,
 		"contests":                contests,
 		"callsigns":               callsigns,
+		"station_callsigns":       stationCallsigns,
 		"logbooks":                logbooks,
 		"untrusted_proxy_warning": warning,
 		"docs_url":                reverseProxyDocsPath,

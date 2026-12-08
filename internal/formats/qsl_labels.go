@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -38,21 +37,20 @@ var qslLabelCSVHeader = []string{
 }
 
 // ExportQSLLabelsCSV exports QSOs marked qsl_sent IN ('Q', 'R') (or all QSOs in
-// the selected range if none are queued/requested) as a mail-merge CSV for QSL
-// label or postcard printing. The [start, end) time range is half-open: start
-// is inclusive and end is exclusive.
+// the selected scope if none are queued/requested) as a mail-merge CSV for QSL
+// label or postcard printing. The [Start, End) time range is half-open: Start
+// is inclusive and End is exclusive.
 func ExportQSLLabelsCSV(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	w io.Writer,
 ) (int, error) {
 	if w == nil {
 		return 0, fmt.Errorf("%w: nil writer", ErrInvalidExportInput)
 	}
 
-	extraWhere, err := qslLabelFilter(ctx, db, logbookIDs, start, end)
+	extraWhere, err := qslLabelFilter(ctx, db, scope)
 	if err != nil {
 		return 0, err
 	}
@@ -62,7 +60,7 @@ func ExportQSLLabelsCSV(
 		return 0, fmt.Errorf("formats: write qsl label csv header: %w", err)
 	}
 
-	count, err := forEachQSO(ctx, db, logbookIDs, start, end, extraWhere, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, scope, extraWhere, func(q model.QSO) error {
 		t := q.QSOStart.UTC()
 		freq := ""
 		if q.FreqHz > 0 {
@@ -108,19 +106,18 @@ func ExportQSLLabelsCSV(
 // ExportQSLLabelsPDF generates a printable 3x8 PDF 1.4 QSL label sheet using
 // built-in Type1 Helvetica and Courier fonts with zero external dependencies.
 // It exports QSOs marked qsl_sent IN ('Q', 'R'), falling back to all QSOs in
-// the half-open [start, end) range when none are marked queued or requested.
+// the selected scope when none are marked queued or requested.
 func ExportQSLLabelsPDF(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	w io.Writer,
 ) (int, error) {
 	if w == nil {
 		return 0, fmt.Errorf("%w: nil writer", ErrInvalidExportInput)
 	}
 
-	extraWhere, err := qslLabelFilter(ctx, db, logbookIDs, start, end)
+	extraWhere, err := qslLabelFilter(ctx, db, scope)
 	if err != nil {
 		return 0, err
 	}
@@ -143,7 +140,7 @@ func ExportQSLLabelsPDF(
 		inPage  int
 	)
 
-	count, err := forEachQSO(ctx, db, logbookIDs, start, end, extraWhere, func(q model.QSO) error {
+	count, err := forEachQSO(ctx, db, scope, extraWhere, func(q model.QSO) error {
 		col := inPage % cols
 		row := inPage / cols
 
@@ -180,30 +177,35 @@ func ExportQSLLabelsPDF(
 }
 
 // qslLabelFilter returns a GORM filter for qsl_sent IN ('Q', 'R') when any
-// matching QSOs exist in the range, or nil to include all QSOs in range.
+// matching QSOs exist in scope, or nil to include all QSOs in scope.
 func qslLabelFilter(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 ) (func(*gorm.DB) *gorm.DB, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidExportInput)
 	}
-	cleanIDs := normalizeLogbookIDs(logbookIDs)
+	cleanIDs := normalizeLogbookIDs(scope.LogbookIDs)
 	if len(cleanIDs) == 0 {
 		return nil, fmt.Errorf("%w: logbook_id is required", ErrInvalidExportInput)
 	}
 
 	query := db.WithContext(ctx).Model(&model.QSO{}).
 		Where("logbook_id IN ? AND qsl_sent IN (?, ?)", cleanIDs, adif.QSLSentQueued, adif.QSLSentRequested)
-	if start != nil {
-		// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
-		query = query.Where("qso_start >= ?", start.UTC())
+	if locID := strings.TrimSpace(scope.StationLocationID); locID != "" {
+		query = query.Where("station_location_id = ?", locID)
 	}
-	if end != nil {
+	if stationCall := strings.ToUpper(strings.TrimSpace(scope.StationCallsign)); stationCall != "" {
+		query = query.Where("UPPER(station_callsign) = ?", stationCall)
+	}
+	if scope.Start != nil {
 		// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
-		query = query.Where("qso_start < ?", end.UTC())
+		query = query.Where("qso_start >= ?", scope.Start.UTC())
+	}
+	if scope.End != nil {
+		// Half-open time range: start is inclusive (qso_start >= start), end is exclusive (qso_start < end).
+		query = query.Where("qso_start < ?", scope.End.UTC())
 	}
 
 	var queued int64

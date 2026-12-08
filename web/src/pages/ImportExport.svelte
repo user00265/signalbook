@@ -8,6 +8,8 @@
     activeLogbook = null,
     activeLocation = null,
     stationLocations = [],
+    allStationLocations = [],
+    stationCallsigns = [],
     logbooks = [],
     initialTab = 'adif',
     navigationNonce = 0,
@@ -113,6 +115,8 @@
   let cabrilloCategoryPower = $state('LOW');
   let cabrilloCategoryMode = $state('MIXED');
   let exportScope = $state('active'); // 'active' | 'all_personal' | logbook.id
+  let exportStationLocationId = $state('');
+  let exportStationCallsign = $state('');
   let exportStartUtc = $state('');
   let exportEndUtc = $state('');
   let exportSubmitting = $state(false);
@@ -134,6 +138,86 @@
         ? [activeLogbook]
         : []
   );
+
+  let exportAvailableLocations = $derived.by(() => {
+    const dedupe = (list) => {
+      const seen = new Map();
+      for (const loc of list || []) {
+        if (!loc || !loc.id) continue;
+        const key = String(loc.id);
+        if (!seen.has(key)) seen.set(key, loc);
+      }
+      return Array.from(seen.values());
+    };
+
+    if (exportScope === 'all_personal') {
+      const personalLbs = availableLogbooks.filter((lb) => !lb.is_club);
+      const fromPersonalLbs = personalLbs.flatMap((lb) => (Array.isArray(lb.locations) ? lb.locations : []));
+      if (fromPersonalLbs.length > 0) {
+        return dedupe(fromPersonalLbs);
+      }
+      const personalIds = new Set(personalLbs.map((lb) => String(lb.id)));
+      const pool = Array.isArray(allStationLocations) && allStationLocations.length > 0
+        ? allStationLocations
+        : stationLocations;
+      return dedupe(
+        (pool || []).filter((loc) => {
+          if (loc.owner_type === 'logbook') return false;
+          if (Array.isArray(loc.logbook_ids) && loc.logbook_ids.length > 0) {
+            return loc.logbook_ids.some((id) => personalIds.has(String(id)));
+          }
+          return !loc.logbook_id || personalIds.has(String(loc.logbook_id));
+        })
+      );
+    }
+
+    const targetLb =
+      exportScope === 'active'
+        ? activeLogbook
+        : availableLogbooks.find((lb) => String(lb.id) === String(exportScope)) || activeLogbook;
+    if (!targetLb) return [];
+    if (Array.isArray(targetLb.locations) && targetLb.locations.length > 0) {
+      return dedupe(targetLb.locations);
+    }
+    const targetId = String(targetLb.id);
+    const pool = Array.isArray(allStationLocations) && allStationLocations.length > 0
+      ? allStationLocations
+      : stationLocations;
+    return dedupe(
+      (pool || []).filter((loc) => {
+        if (Array.isArray(loc.logbook_ids) && loc.logbook_ids.length > 0) {
+          return loc.logbook_ids.some((id) => String(id) === targetId);
+        }
+        return String(loc.logbook_id) === targetId;
+      })
+    );
+  });
+
+  $effect(() => {
+    if (
+      exportStationLocationId &&
+      !exportAvailableLocations.some((loc) => String(loc.id) === String(exportStationLocationId))
+    ) {
+      exportStationLocationId = '';
+    }
+  });
+
+  let exportAvailableCallsigns = $derived.by(() => {
+    const seen = new Set();
+    const add = (val) => {
+      const c = String(val || '').trim().toUpperCase();
+      if (c) seen.add(c);
+    };
+    for (const c of Array.isArray(stationCallsigns) ? stationCallsigns : []) add(c);
+    for (const lb of availableLogbooks) {
+      add(lb?.callsign);
+      add(lb?.station_callsign);
+    }
+    for (const loc of exportAvailableLocations) {
+      add(loc?.station_callsign);
+    }
+    return Array.from(seen).sort();
+  });
 
   $effect(() => {
     const locations = Array.isArray(stationLocations) ? stationLocations : [];
@@ -594,12 +678,19 @@
         params.set('scope', scopeParam);
         params.set('personal_scope', 'true');
       }
+      if (exportStationLocationId) {
+        params.set('station_location_id', exportStationLocationId);
+      }
+      if (exportStationCallsign) {
+        params.set('station_callsign', exportStationCallsign);
+      }
 
       const base = `/api/logbooks/${encodeURIComponent(targetLogbook.id)}/export`;
       const callPrefix =
-        scopeParam === 'all_personal'
+        exportStationCallsign ||
+        (scopeParam === 'all_personal'
           ? 'personal-logbooks'
-          : targetLogbook.station_callsign || targetLogbook.callsign || activeCallsign || 'signalbook';
+          : targetLogbook.station_callsign || targetLogbook.callsign || activeCallsign || 'signalbook');
 
       if (exportFormat === 'adif') {
         const qs = params.toString();
@@ -1153,21 +1244,63 @@
             </div>
           {/if}
 
-          <div class="field">
-            <label for="export-logbook-scope">Logbook scope</label>
-            <select id="export-logbook-scope" class="select" bind:value={exportScope}>
-              <option value="active">Active logbook ({activeLogbookName}, {activeCallsign})</option>
-              {#if availableLogbooks.length > 1}
-                {#each availableLogbooks as lb (lb.id)}
-                  {#if String(lb.id) !== String(activeLogbook?.id)}
-                    <option value={String(lb.id)}>
-                      {lb.name} ({lb.station_callsign || lb.callsign})
-                    </option>
+          <div class="flex flex-col gap-3">
+            <span class="text-sm font-medium text-ink">Export scope</span>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div class="field">
+                <label for="export-logbook-scope">Logbook</label>
+                <select id="export-logbook-scope" class="select" bind:value={exportScope}>
+                  <option value="active">
+                    Active logbook ({activeLogbookName}, {activeCallsign}{activeLogbook?.is_club ? ', club' : ''})
+                  </option>
+                  {#if availableLogbooks.length > 1}
+                    {#each availableLogbooks as lb (lb.id)}
+                      {#if String(lb.id) !== String(activeLogbook?.id)}
+                        <option value={String(lb.id)}>
+                          {lb.name} ({lb.station_callsign || lb.callsign}{lb.is_club ? ', club' : ''})
+                        </option>
+                      {/if}
+                    {/each}
                   {/if}
-                {/each}
-              {/if}
-              <option value="all_personal">All personal logbooks (excludes club stations)</option>
-            </select>
+                  <option value="all_personal">All personal logbooks</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="export-station-location">Station location</label>
+                <select
+                  id="export-station-location"
+                  class="select"
+                  bind:value={exportStationLocationId}
+                  disabled={exportAvailableLocations.length === 0}
+                >
+                  <option value="">All stations</option>
+                  {#each exportAvailableLocations as loc (loc.id)}
+                    {@const locGrid = loc.gridsquare || loc.my_gridsquare}
+                    <option value={String(loc.id)}>
+                      {loc.name}{loc.station_callsign ? ` — ${loc.station_callsign}` : ''}{locGrid ? ` (${locGrid})` : ''}
+                    </option>
+                  {/each}
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="export-station-callsign">Station callsign</label>
+                <select
+                  id="export-station-callsign"
+                  class="select mono"
+                  bind:value={exportStationCallsign}
+                >
+                  <option value="">All station callsigns</option>
+                  {#each exportAvailableCallsigns as call (call)}
+                    <option value={call}>{call}</option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+            <p class="field-hint">
+              Combine any logbook, station location, and station callsign. All personal logbooks excludes club stations; select a club logbook individually to export it.
+            </p>
           </div>
 
           <div class="flex flex-col gap-3">

@@ -507,11 +507,6 @@ func (s *server) handleExportCabrillo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
-	if !ok {
-		return
-	}
-
 	q := r.URL.Query()
 	opts := formats.CabrilloOptions{
 		Contest:             strings.TrimSpace(q.Get("contest")),
@@ -531,6 +526,10 @@ func (s *server) handleExportCabrillo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.deps.DB == nil {
+		startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+		if !ok {
+			return
+		}
 		if isAllPersonalExportScope(r) {
 			logbookID = ""
 		}
@@ -538,7 +537,7 @@ func (s *server) handleExportCabrillo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	scope, ok := s.parseExportScope(w, r, logbookID)
 	if !ok {
 		return
 	}
@@ -547,7 +546,7 @@ func (s *server) handleExportCabrillo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.cbr"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := formats.ExportCabrillo(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, opts, w); err != nil {
+	if _, err := formats.ExportCabrillo(r.Context(), s.deps.DB, scope, opts, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream Cabrillo export", "logbook_id", logbookID, "error", err)
 	}
 }
@@ -559,7 +558,7 @@ func (s *server) handleDemoExportCabrillo(
 	startPtr, endPtr *time.Time,
 	opts formats.CabrilloOptions,
 ) {
-	records := filterDemoQSOsForExport(logbookID, startPtr, endPtr)
+	records := filterDemoQSOsForExport(r, logbookID, startPtr, endPtr)
 
 	callsign := strings.ToUpper(strings.TrimSpace(opts.Callsign))
 	if callsign == "" && len(records) > 0 {

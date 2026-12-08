@@ -269,3 +269,13 @@ type QSO struct {
 func (QSO) TableName() string {
 	return "qsos"
 }
+
+// QSOScope defines shared filter criteria for QSO exports and analysis views.
+// Time bounds are half-open: Start is inclusive and End is exclusive.
+type QSOScope struct {
+	LogbookIDs        []string
+	StationLocationID string
+	StationCallsign   string
+	Start             *time.Time
+	End               *time.Time
+}

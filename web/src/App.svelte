@@ -169,6 +169,7 @@
   let bootstrap = $state(null);
   let logbooks = $state([]);
   let stationLocations = $state([]);
+  let stationCallsigns = $state([]);
   let activeLogbookId = $state(readStorage(ACTIVE_LOGBOOK_STORAGE_KEY));
   let activeLocationId = $state(readStorage(ACTIVE_LOCATION_STORAGE_KEY));
   let activeRadioId = $state(readStorage(ACTIVE_RADIO_STORAGE_KEY));
@@ -410,6 +411,7 @@
       bootstrap = null;
       logbooks = [];
       stationLocations = [];
+      stationCallsigns = [];
       activeLogbookId = '';
       openMenu = '';
       mobileNavOpen = false;
@@ -530,18 +532,55 @@
     };
   }
 
+  function dedupeLocationsById(rawLocations) {
+    const byId = new Map();
+    for (const loc of rawLocations || []) {
+      if (!loc || !loc.id) continue;
+      const key = String(loc.id);
+      if (!byId.has(key)) {
+        byId.set(key, loc);
+      }
+    }
+    return Array.from(byId.values());
+  }
+
+  function deriveStationCallsigns(rawFromApi, callsigns, normalizedLogbooks, allLocations) {
+    const seen = new Set();
+    const add = (val) => {
+      const c = String(val || '').trim().toUpperCase();
+      if (c) seen.add(c);
+    };
+    for (const c of Array.isArray(rawFromApi) ? rawFromApi : []) add(c);
+    for (const uc of Array.isArray(callsigns) ? callsigns : []) add(uc?.callsign);
+    for (const lb of Array.isArray(normalizedLogbooks) ? normalizedLogbooks : []) {
+      add(lb?.callsign);
+      add(lb?.station_callsign);
+    }
+    for (const loc of Array.isArray(allLocations) ? allLocations : []) {
+      add(loc?.station_callsign);
+    }
+    return Array.from(seen).sort();
+  }
+
   function applyMe(data) {
     if (!data || typeof data !== 'object') return;
     isDemoMode = false;
     const rawLogbooks = Array.isArray(data.logbooks) ? data.logbooks : [];
     const normalizedLogbooks = rawLogbooks.map(normalizeLogbookEntry).filter(Boolean);
-    const allLocations = normalizedLogbooks.flatMap((lb) => lb.locations || []);
+    const allLocations = dedupeLocationsById(normalizedLogbooks.flatMap((lb) => lb.locations || []));
     const user = data.user || null;
     const callsigns = Array.isArray(data.callsigns) ? data.callsigns : [];
+    const allStationCallsigns = deriveStationCallsigns(
+      data.station_callsigns,
+      callsigns,
+      normalizedLogbooks,
+      allLocations
+    );
 
     bootstrap = {
       user,
       callsigns,
+      station_callsigns: allStationCallsigns,
       logbooks: normalizedLogbooks,
       locations: allLocations,
       station_locations: allLocations,
@@ -558,6 +597,7 @@
     currentUser = user;
     logbooks = normalizedLogbooks;
     stationLocations = allLocations;
+    stationCallsigns = allStationCallsigns;
 
     if (
       normalizedLogbooks.length > 0 &&
@@ -579,17 +619,27 @@
     isDemoMode = true;
     const rawLogbooks = Array.isArray(data.logbooks) ? data.logbooks : [];
     const normalizedLogbooks = rawLogbooks.map(normalizeLogbookEntry).filter(Boolean);
-    const allLocations = Array.isArray(data.station_locations)
-      ? data.station_locations
-      : Array.isArray(data.locations)
-        ? data.locations
-        : [];
+    const allLocations = dedupeLocationsById(
+      Array.isArray(data.station_locations)
+        ? data.station_locations
+        : Array.isArray(data.locations)
+          ? data.locations
+          : []
+    );
     const user = data.user || data.operator || null;
+    const callsigns = Array.isArray(data.callsigns) ? data.callsigns : [];
+    const allStationCallsigns = deriveStationCallsigns(
+      data.station_callsigns,
+      callsigns,
+      normalizedLogbooks,
+      allLocations
+    );
 
     bootstrap = {
       ...data,
       user,
-      callsigns: Array.isArray(data.callsigns) ? data.callsigns : [],
+      callsigns,
+      station_callsigns: allStationCallsigns,
       logbooks: normalizedLogbooks,
       locations: allLocations,
       station_locations: allLocations
@@ -602,6 +652,7 @@
     }
     logbooks = normalizedLogbooks;
     stationLocations = allLocations;
+    stationCallsigns = allStationCallsigns;
     if (data.active_logbook_id && !activeLogbookId) {
       activeLogbookId = String(data.active_logbook_id);
     } else if (normalizedLogbooks.length > 0 && !activeLogbookId) {
@@ -941,6 +992,7 @@
     bootstrap = null;
     logbooks = [];
     stationLocations = [];
+    stationCallsigns = [];
     activeLogbookId = '';
     authStatus = 'unauthenticated';
     authNotice = 'You have been signed out.';
@@ -2224,6 +2276,9 @@
         <Maps
           {activeLogbook}
           {activeLocation}
+          {logbooks}
+          stationLocations={stationLocations}
+          {stationCallsigns}
           tileUrl={mapTileUrl}
           attribution={mapAttribution}
           subdomains={mapSubdomains}
@@ -2260,6 +2315,8 @@
           {activeLogbook}
           {activeLocation}
           stationLocations={activeStationLocations}
+          allStationLocations={stationLocations}
+          {stationCallsigns}
           {logbooks}
           initialTab={importInitialTab}
           navigationNonce={navNonce}

@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -43,12 +42,11 @@ const kmlFooter = `</Document>
 
 // ExportKML streams valid Google Earth KML 2.2 XML containing Placemarks for
 // worked stations and great-circle LineString paths from my_gridsquare to grid.
-// The [start, end) time range is half-open: start is inclusive and end is exclusive.
+// The [Start, End) time range is half-open: Start is inclusive and End is exclusive.
 func ExportKML(
 	ctx context.Context,
 	db *gorm.DB,
-	logbookIDs []string,
-	start, end *time.Time,
+	scope model.QSOScope,
 	w io.Writer,
 ) (int, error) {
 	if w == nil {
@@ -61,7 +59,7 @@ func ExportKML(
 	}
 
 	exported := 0
-	_, err := forEachQSO(ctx, db, logbookIDs, start, end, nil, func(q model.QSO) error {
+	_, err := forEachQSO(ctx, db, scope, nil, func(q model.QSO) error {
 		dstLat, dstLon, ok := geo.GridToLatLon(q.Grid)
 		if !ok {
 			return nil

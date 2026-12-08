@@ -138,9 +138,16 @@ func (s *server) handleMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	band := strings.TrimSpace(r.URL.Query().Get("band"))
-	stationLocationID := strings.TrimSpace(r.URL.Query().Get("station_location_id"))
-	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, stationLocationID, band, startPtr, endPtr)
+	q := r.URL.Query()
+	band := strings.TrimSpace(q.Get("band"))
+	scope := model.QSOScope{
+		LogbookIDs:        logbookIDs,
+		StationLocationID: strings.TrimSpace(q.Get("station_location_id")),
+		StationCallsign:   strings.ToUpper(strings.TrimSpace(q.Get("station_callsign"))),
+		Start:             startPtr,
+		End:               endPtr,
+	}
+	resp, err := s.deps.Analysis.MapData(r.Context(), scope, band)
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to compute map data", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load map data")
@@ -206,7 +213,11 @@ func (s *server) handlePublicMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.deps.Analysis.MapData(r.Context(), logbookIDs, "", band, startPtr, endPtr)
+	resp, err := s.deps.Analysis.MapData(r.Context(), model.QSOScope{
+		LogbookIDs: logbookIDs,
+		Start:      startPtr,
+		End:        endPtr,
+	}, band)
 	if err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to compute public map data", "station", station, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load public map")
@@ -722,12 +733,11 @@ func (s *server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
-	if !ok {
-		return
-	}
-
 	if s.deps.DB == nil {
+		startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+		if !ok {
+			return
+		}
 		if isAllPersonalExportScope(r) {
 			logbookID = ""
 		}
@@ -735,7 +745,7 @@ func (s *server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	scope, ok := s.parseExportScope(w, r, logbookID)
 	if !ok {
 		return
 	}
@@ -744,7 +754,7 @@ func (s *server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.csv"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := formats.ExportCSV(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, variant, w); err != nil {
+	if _, err := formats.ExportCSV(r.Context(), s.deps.DB, scope, variant, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream CSV export", "logbook_id", logbookID, "variant", variant, "error", err)
 	}
 }
@@ -756,12 +766,11 @@ func (s *server) handleExportKML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
-	if !ok {
-		return
-	}
-
 	if s.deps.DB == nil {
+		startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+		if !ok {
+			return
+		}
 		if isAllPersonalExportScope(r) {
 			logbookID = ""
 		}
@@ -769,7 +778,7 @@ func (s *server) handleExportKML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	scope, ok := s.parseExportScope(w, r, logbookID)
 	if !ok {
 		return
 	}
@@ -778,7 +787,7 @@ func (s *server) handleExportKML(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.kml"`)
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := formats.ExportKML(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, w); err != nil {
+	if _, err := formats.ExportKML(r.Context(), s.deps.DB, scope, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream KML export", "logbook_id", logbookID, "error", err)
 	}
 }
@@ -799,12 +808,11 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
-	if !ok {
-		return
-	}
-
 	if s.deps.DB == nil {
+		startPtr, endPtr, ok := parseOptionalTimeRange(w, r)
+		if !ok {
+			return
+		}
 		if isAllPersonalExportScope(r) {
 			logbookID = ""
 		}
@@ -812,7 +820,7 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logbookIDs, ok := s.resolveExportLogbookIDs(w, r, logbookID)
+	scope, ok := s.parseExportScope(w, r, logbookID)
 	if !ok {
 		return
 	}
@@ -821,7 +829,7 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="signalbook-qsl-labels.csv"`)
 		w.WriteHeader(http.StatusOK)
-		if _, err := formats.ExportQSLLabelsCSV(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, w); err != nil {
+		if _, err := formats.ExportQSLLabelsCSV(r.Context(), s.deps.DB, scope, w); err != nil {
 			s.deps.Logger.ErrorContext(r.Context(), "failed to stream QSL labels CSV export", "logbook_id", logbookID, "error", err)
 		}
 		return
@@ -830,21 +838,28 @@ func (s *server) handleExportQSLLabels(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook-qsl-labels.pdf"`)
 	w.WriteHeader(http.StatusOK)
-	if _, err := formats.ExportQSLLabelsPDF(r.Context(), s.deps.DB, logbookIDs, startPtr, endPtr, w); err != nil {
+	if _, err := formats.ExportQSLLabelsPDF(r.Context(), s.deps.DB, scope, w); err != nil {
 		s.deps.Logger.ErrorContext(r.Context(), "failed to stream QSL labels PDF export", "logbook_id", logbookID, "error", err)
 	}
 }
 
-func filterDemoQSOsForExport(logbookID string, startPtr, endPtr *time.Time) []demoQSO {
+func filterDemoQSOsForExport(r *http.Request, logbookID string, startPtr, endPtr *time.Time) []demoQSO {
+	stationCall := ""
+	if r != nil {
+		stationCall = strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("station_callsign")))
+	}
 	all := demoQSOFixtures()
 	matched := make([]demoQSO, 0, len(all))
 	for _, item := range all {
 		if logbookID != "" && item.LogbookID != logbookID {
 			continue
 		}
+		if stationCall != "" && !strings.EqualFold(item.StationCallsign, stationCall) {
+			continue
+		}
 		matched = append(matched, item)
 	}
-	if len(matched) == 0 {
+	if len(matched) == 0 && stationCall == "" {
 		matched = all
 	}
 
@@ -866,7 +881,7 @@ func filterDemoQSOsForExport(logbookID string, startPtr, endPtr *time.Time) []de
 }
 
 func (s *server) handleDemoExportCSV(w http.ResponseWriter, r *http.Request, logbookID, variant string, startPtr, endPtr *time.Time) {
-	records := filterDemoQSOsForExport(logbookID, startPtr, endPtr)
+	records := filterDemoQSOsForExport(r, logbookID, startPtr, endPtr)
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="signalbook.csv"`)
@@ -929,7 +944,7 @@ func (s *server) handleDemoExportCSV(w http.ResponseWriter, r *http.Request, log
 }
 
 func (s *server) handleDemoExportKML(w http.ResponseWriter, r *http.Request, logbookID string, startPtr, endPtr *time.Time) {
-	records := filterDemoQSOsForExport(logbookID, startPtr, endPtr)
+	records := filterDemoQSOsForExport(r, logbookID, startPtr, endPtr)
 
 	var buf bytes.Buffer
 	buf.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n  <name>Signal Book QSOs (Demo)</name>\n")
@@ -953,7 +968,7 @@ func (s *server) handleDemoExportKML(w http.ResponseWriter, r *http.Request, log
 }
 
 func (s *server) handleDemoExportQSLLabels(w http.ResponseWriter, r *http.Request, logbookID, format string, startPtr, endPtr *time.Time) {
-	records := filterDemoQSOsForExport(logbookID, startPtr, endPtr)
+	records := filterDemoQSOsForExport(r, logbookID, startPtr, endPtr)
 
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
