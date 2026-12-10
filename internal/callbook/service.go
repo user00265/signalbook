@@ -61,26 +61,27 @@ type LookupOptions struct {
 
 // Result holds normalized operator and station metadata returned by a callbook lookup.
 type Result struct {
-	Callsign  string     `json:"callsign"`
-	Name      string     `json:"name"`
-	QTH       string     `json:"qth"`
-	Grid      string     `json:"grid"`
-	State     string     `json:"state"`
-	County    string     `json:"county"`
-	Country   string     `json:"country"`
-	DXCC      int        `json:"dxcc"`
-	CQZone    int        `json:"cq_zone"`
-	ITUZone   int        `json:"itu_zone"`
-	IOTA      string     `json:"iota,omitempty"`
-	DOK       string     `json:"dok,omitempty"`
-	Lat       *float64   `json:"lat,omitempty"`
-	Lon       *float64   `json:"lon,omitempty"`
-	Email     string     `json:"email"`
-	QSLInfo   string     `json:"qsl_info"`
-	ImageURL  string     `json:"image_url"`
-	Source    string     `json:"source"`
-	FetchedAt *time.Time `json:"fetched_at,omitempty"`
-	Warnings  []string   `json:"warnings,omitempty"`
+	Callsign    string     `json:"callsign"`
+	Name        string     `json:"name"`
+	QTH         string     `json:"qth"`
+	Grid        string     `json:"grid"`
+	State       string     `json:"state"`
+	County      string     `json:"county"`
+	Country     string     `json:"country"`
+	CountryCode string     `json:"country_code"`
+	DXCC        int        `json:"dxcc"`
+	CQZone      int        `json:"cq_zone"`
+	ITUZone     int        `json:"itu_zone"`
+	IOTA        string     `json:"iota,omitempty"`
+	DOK         string     `json:"dok,omitempty"`
+	Lat         *float64   `json:"lat,omitempty"`
+	Lon         *float64   `json:"lon,omitempty"`
+	Email       string     `json:"email"`
+	QSLInfo     string     `json:"qsl_info"`
+	ImageURL    string     `json:"image_url"`
+	Source      string     `json:"source"`
+	FetchedAt   *time.Time `json:"fetched_at,omitempty"`
+	Warnings    []string   `json:"warnings,omitempty"`
 }
 
 type sessionKey struct {
@@ -210,6 +211,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 	} else if ttlSec > 0 {
 		if cached, ok := s.getCached(ctx, cacheKey); ok {
 			s.logger.DebugContext(ctx, "callbook cache hit", "callsign", fullCall, "source", cached.Source)
+			s.enrichCountryCode(ctx, &cached)
 			cached.Warnings = disabledWarningsBeforeSource(order, byProvider, cached.Source)
 			return cached, nil
 		}
@@ -217,6 +219,7 @@ func (s *Service) Lookup(ctx context.Context, userID, rawCall string, opts ...Lo
 	}
 
 	storeCache := func(r Result, warnList []string) Result {
+		s.enrichCountryCode(ctx, &r)
 		providerWarnings := r.Warnings
 		now := time.Now().UTC()
 		r.FetchedAt = &now
@@ -366,12 +369,37 @@ func (s *Service) lookupExact(
 	return Result{}, warnings, ErrNotFound
 }
 
+func (s *Service) enrichCountryCode(ctx context.Context, r *Result) {
+	if r == nil {
+		return
+	}
+	if r.CountryCode == "" && r.DXCC > 0 {
+		r.CountryCode = refdata.DXCCCountryCode(r.DXCC)
+	}
+	if r.CountryCode == "" && s.refdata != nil && r.Callsign != "" {
+		if entity, ok := s.refdata.LookupDXCC(ctx, r.Callsign, time.Now().UTC()); ok {
+			if r.DXCC == 0 && entity.ADIF > 0 {
+				r.DXCC = entity.ADIF
+			}
+			if r.Country == "" && entity.Name != "" {
+				r.Country = entity.Name
+			}
+			if entity.CountryCode != "" {
+				r.CountryCode = entity.CountryCode
+			} else if entity.ADIF > 0 {
+				r.CountryCode = refdata.DXCCCountryCode(entity.ADIF)
+			}
+		}
+	}
+}
+
 func clearLocationFields(r *Result) {
 	r.Grid = ""
 	r.QTH = ""
 	r.State = ""
 	r.County = ""
 	r.Country = ""
+	r.CountryCode = ""
 	r.DXCC = 0
 	r.CQZone = 0
 	r.ITUZone = 0

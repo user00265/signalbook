@@ -111,28 +111,30 @@ func demoCallbookResult(call string) callbook.Result {
 				QTH:      fixture.State,
 				Grid:     fixture.Grid,
 				State:    fixture.State,
-				Country:  fixture.Country,
-				DXCC:     fixture.DXCC,
-				CQZone:   fixture.CQZone,
-				ITUZone:  fixture.ITUZone,
-				Source:   "demo",
+				Country:     fixture.Country,
+				CountryCode: fixture.CountryCode,
+				DXCC:        fixture.DXCC,
+				CQZone:      fixture.CQZone,
+				ITUZone:     fixture.ITUZone,
+				Source:      "demo",
 			}
 		}
 	}
 
 	return callbook.Result{
-		Callsign: call,
-		Name:     "ARRL Headquarters Station",
-		QTH:      "Newington",
-		Grid:     "FN31pr",
-		State:    "CT",
-		County:   "Hartford",
-		Country:  "United States",
-		DXCC:     291,
-		CQZone:   5,
-		ITUZone:  8,
-		QSLInfo:  "LoTW, Bureau, Direct",
-		Source:   "demo",
+		Callsign:    call,
+		Name:        "ARRL Headquarters Station",
+		QTH:         "Newington",
+		Grid:        "FN31pr",
+		State:       "CT",
+		County:      "Hartford",
+		Country:     "United States",
+		CountryCode: "us",
+		DXCC:        291,
+		CQZone:      5,
+		ITUZone:     8,
+		QSLInfo:     "LoTW, Bureau, Direct",
+		Source:      "demo",
 	}
 }
 
