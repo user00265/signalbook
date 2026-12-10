@@ -17,7 +17,38 @@
 
   const PRESETS_STORAGE_KEY = 'signalbook_qso_presets';
   const PINNED_STORAGE_KEY = 'signalbook_qso_pinned_fields';
+  const LAST_OP_STORAGE_KEY = 'signalbook_qso_last_op';
   const QSL_MSG_MAX_LEN = 240;
+
+  function loadStoredLastOp() {
+    const empty = { freqMHz: '', band: '', mode: '', submode: '' };
+    if (typeof window === 'undefined') return empty;
+    try {
+      const raw = window.localStorage.getItem(LAST_OP_STORAGE_KEY);
+      if (!raw) return empty;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          freqMHz: typeof parsed.freqMHz === 'string' ? parsed.freqMHz : '',
+          band: typeof parsed.band === 'string' ? parsed.band : '',
+          mode: typeof parsed.mode === 'string' ? parsed.mode : '',
+          submode: typeof parsed.submode === 'string' ? parsed.submode : ''
+        };
+      }
+    } catch {
+      // Ignore malformed localStorage entries.
+    }
+    return empty;
+  }
+
+  function saveStoredLastOp(op) {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(LAST_OP_STORAGE_KEY, JSON.stringify(op));
+    } catch {
+      // Ignore storage quota or private mode errors.
+    }
+  }
 
   const DEFAULT_PRESETS = [
     {
@@ -419,8 +450,9 @@
   } = $props();
 
   const initialUtc = utcParts();
+  const initialLastOp = loadStoredLastOp();
 
-  let activeTab = $state('awards');
+  let activeTab = $state('details');
   let callInputEl = $state(null);
 
   let liveUtc = $state(true);
@@ -428,20 +460,19 @@
   let qsoTime = $state(initialUtc.time);
 
   let call = $state('');
-  let band = $state('20m');
-  let freqMHz = $state('14.074');
+  let band = $state(initialLastOp.band);
+  let freqMHz = $state(initialLastOp.freqMHz);
   let rxBand = $state('');
   let rxFreqMHz = $state('');
-  let mode = $state('FT8');
-  let submode = $state('');
+  let mode = $state(initialLastOp.mode);
+  let submode = $state(initialLastOp.submode);
+  let opTouched = $state(false);
   let propMode = $state('');
   let satName = $state('');
-  let satMode = $state('FM');
+  let satMode = $state('');
   let qsoEndTime = $state('');
-  let rstSent = $state(defaultRst('FT8', '', ''));
-  let rstRcvd = $state(defaultRst('FT8', '', ''));
-  let rstSentDirty = $state(false);
-  let rstRcvdDirty = $state(false);
+  let rstSent = $state('');
+  let rstRcvd = $state('');
 
   let stationLocationId = $state('');
   let operatorOverride = $state('');
@@ -681,15 +712,10 @@
   });
 
   let displayRecentRows = $derived.by(() => {
-    if (exactWorkedRows.length === 0) {
-      return recentQsos.map((qso) => ({ qso, matched: false }));
+    if (exactWorkedRows.length > 0) {
+      return exactWorkedRows.map((qso) => ({ qso, matched: true }));
     }
-    const matchedIds = new Set(exactWorkedRows.map((item) => item.id));
-    const head = exactWorkedRows.map((qso) => ({ qso, matched: true }));
-    const tail = recentQsos
-      .filter((qso) => !matchedIds.has(qso.id))
-      .map((qso) => ({ qso, matched: false }));
-    return [...head, ...tail].slice(0, 15);
+    return recentQsos.map((qso) => ({ qso, matched: false }));
   });
 
   let locatorInfo = $derived.by(() => {
@@ -699,9 +725,12 @@
 
   let entryTabs = $derived([
     {
-      id: 'awards',
-      label: 'Awards & refs',
-      count: [stateCode, county, iota, sotaRef, potaRef, wwffRef, dok, sig].filter((v) => v.trim()).length || undefined
+      id: 'details',
+      label: 'Entity & details',
+      count:
+        [country, stateCode, county, String(dxcc), String(cqZone), String(ituZone), antPath, partnerEmail].filter(
+          (v) => v.trim()
+        ).length || undefined
     },
     {
       id: 'satellite',
@@ -734,7 +763,7 @@
     }
   });
 
-  // Close presets popover on outside click or Escape.
+  // Close presets popover on outside click.
   $effect(() => {
     if (!presetsOpen) return;
     function handlePointerDown(event) {
@@ -742,28 +771,40 @@
         presetsOpen = false;
       }
     }
-    function handleKeyDown(event) {
-      if (event.key === 'Escape') {
-        presetsOpen = false;
-      }
-    }
     window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
     };
+  });
+
+  // Escape closes the presets popover if open, otherwise clears the contact form.
+  $effect(() => {
+    function handleEscape(event) {
+      if (event.key !== 'Escape') return;
+      if (presetsOpen) {
+        event.preventDefault();
+        presetsOpen = false;
+        return;
+      }
+      if (!submitting) {
+        event.preventDefault();
+        clearContact();
+      }
+    }
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
   });
 
   function applyPreset(preset) {
     if (!preset) return;
-    band = preset.band || '20m';
+    band = preset.band || '';
     freqMHz = preset.freqMHz || '';
-    mode = preset.mode || 'FT8';
+    mode = preset.mode || '';
     submode = preset.submode || '';
+    opTouched = true;
     propMode = preset.propMode || '';
     satName = preset.satName || '';
-    satMode = preset.satMode || 'FM';
+    satMode = preset.satMode || '';
     if (
       preset.stationLocationId &&
       Array.isArray(stationLocations) &&
@@ -771,7 +812,6 @@
     ) {
       stationLocationId = String(preset.stationLocationId);
     }
-    syncDefaultRst(mode, submode, propMode);
     fieldErrors = { ...fieldErrors, band: '', freqMHz: '', mode: '', satName: '' };
     presetsOpen = false;
   }
@@ -789,7 +829,7 @@
       submode,
       propMode,
       satName: propMode === 'SAT' ? satName.trim().toUpperCase() : '',
-      satMode: propMode === 'SAT' ? satMode : 'FM',
+      satMode: propMode === 'SAT' ? satMode : '',
       stationLocationId: stationLocationId || ''
     };
     presets = [entry, ...presets];
@@ -840,7 +880,7 @@
     const timer = window.setTimeout(async () => {
       try {
         const data = await api.get(`/logbooks/${encodeURIComponent(lbId)}/qsos`, {
-          query: { search: clean, limit: 10 },
+          query: { search: clean, limit: 25 },
           signal: controller.signal
         });
         if (!controller.signal.aborted) {
@@ -1038,6 +1078,18 @@
       });
       if (!signal?.aborted) {
         recentQsos = Array.isArray(data?.items) ? data.items : [];
+        // Without CAT, pre-fill only the last frequency and mode from the most recent QSO when blank.
+        if (!opTouched && !freqMHz && !band && !mode && recentQsos.length > 0) {
+          const last = recentQsos[0];
+          const lastFreq = last.freq_hz > 0 ? formatHzToMHz(last.freq_hz) : '';
+          const lastBand = last.band || (last.freq_hz > 0 ? bandFromHz(last.freq_hz) : '');
+          const lastMode = last.mode || '';
+          const lastSubmode = last.submode || '';
+          freqMHz = lastFreq;
+          band = lastBand;
+          mode = lastMode;
+          submode = lastSubmode;
+        }
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -1199,10 +1251,11 @@
   function handleBandChange(event) {
     const nextBand = event.currentTarget.value;
     band = nextBand;
+    opTouched = true;
     const spec = BANDS.find((b) => b.name === nextBand);
     const currentHz = parseMHzToHz(freqMHz);
-    if (spec && (!currentHz || currentHz < spec.minHz || currentHz > spec.maxHz)) {
-      freqMHz = spec.defaultMHz;
+    if (currentHz && (!spec || currentHz < spec.minHz || currentHz > spec.maxHz)) {
+      freqMHz = '';
     }
     if (fieldErrors.band) {
       fieldErrors = { ...fieldErrors, band: '' };
@@ -1211,11 +1264,15 @@
 
   function handleFreqInput(event) {
     freqMHz = event.currentTarget.value;
+    opTouched = true;
     const hz = parseMHzToHz(freqMHz);
     if (hz) {
       const matchedBand = bandFromHz(hz);
       if (matchedBand) {
         band = matchedBand;
+        if (fieldErrors.band) {
+          fieldErrors = { ...fieldErrors, band: '' };
+        }
       }
       if (fieldErrors.freqMHz) {
         fieldErrors = { ...fieldErrors, freqMHz: '' };
@@ -1237,25 +1294,12 @@
     }
   }
 
-  function syncDefaultRst(nextMode, nextSubmode, nextProp, force = false) {
-    const rst = defaultRst(nextMode, nextSubmode, nextProp);
-    if (force || !rstSentDirty) {
-      rstSent = rst;
-      if (force) rstSentDirty = false;
-    }
-    if (force || !rstRcvdDirty) {
-      rstRcvd = rst;
-      if (force) rstRcvdDirty = false;
-    }
-  }
-
   function handleModeChange(event) {
     const nextMode = event.currentTarget.value;
     mode = nextMode;
+    opTouched = true;
     const entry = modeList.find((m) => m.mode === nextMode);
-    const nextSub = entry && entry.submodes.length > 0 ? entry.submodes[0] : '';
-    submode = nextSub;
-    syncDefaultRst(nextMode, nextSub, propMode);
+    submode = entry && entry.submodes.length > 0 ? entry.submodes[0] : '';
     if (fieldErrors.mode) {
       fieldErrors = { ...fieldErrors, mode: '' };
     }
@@ -1263,7 +1307,7 @@
 
   function handleSubmodeChange(event) {
     submode = event.currentTarget.value;
-    syncDefaultRst(mode, submode, propMode);
+    opTouched = true;
   }
 
   function handlePropModeChange(event) {
@@ -1271,7 +1315,6 @@
     if (propMode === 'SAT' && !satName) {
       satName = SATELLITES[0];
     }
-    syncDefaultRst(mode, submode, propMode);
   }
 
   function togglePinnedField(key) {
@@ -1280,6 +1323,25 @@
       window.localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedFields));
     } catch {
       // Ignore storage quota errors.
+    }
+  }
+
+  function hasPinnedValue(key) {
+    switch (key) {
+      case 'pota':
+        return Boolean(potaRef.trim());
+      case 'sota':
+        return Boolean(sotaRef.trim());
+      case 'iota':
+        return Boolean(iota.trim());
+      case 'wwff':
+        return Boolean(wwffRef.trim());
+      case 'dok':
+        return Boolean(dok.trim());
+      case 'sig':
+        return Boolean(sig.trim() || sigInfo.trim());
+      default:
+        return false;
     }
   }
 
@@ -1292,17 +1354,28 @@
       errors.call = 'Use letters, digits, and optional / modifiers (3 to 20 characters).';
     }
 
+    let parsedHz = 0;
+    if (freqMHz.trim()) {
+      const hz = parseMHzToHz(freqMHz);
+      if (hz === null || hz <= 0) {
+        errors.freqMHz = 'Enter a valid frequency in MHz, such as 14.074 or 7.0245.';
+      } else {
+        parsedHz = hz;
+        if (!band) {
+          const matchedBand = bandFromHz(hz);
+          if (matchedBand) {
+            band = matchedBand;
+          }
+        }
+      }
+    }
+
     if (!band) {
-      errors.band = 'Select a band.';
+      errors.band = 'Select a band or enter a frequency.';
     }
 
     if (!mode) {
       errors.mode = 'Select a mode.';
-    }
-
-    const parsedHz = parseMHzToHz(freqMHz);
-    if (parsedHz === null || parsedHz <= 0) {
-      errors.freqMHz = 'Enter a valid frequency in MHz, such as 14.074 or 7.0245.';
     }
 
     let parsedRxHz = 0;
@@ -1351,6 +1424,42 @@
   async function focusCallsignInput() {
     await tick();
     callInputEl?.focus();
+  }
+
+  function resetContactFields() {
+    call = '';
+    rstSent = '';
+    rstRcvd = '';
+    operatorName = '';
+    qth = '';
+    grid = '';
+    country = '';
+    dxcc = '';
+    cqZone = '';
+    ituZone = '';
+    stateCode = '';
+    county = '';
+    iota = '';
+    sotaRef = '';
+    potaRef = '';
+    wwffRef = '';
+    dok = '';
+    sig = '';
+    sigInfo = '';
+    antPath = '';
+    partnerEmail = '';
+    antAz = '';
+    antEl = '';
+    qsoEndTime = '';
+    qslVia = '';
+    qslMsgSent = '';
+    comment = '';
+    notes = '';
+    liveCallbook = null;
+    callbookError = '';
+    callbookWarnings = [];
+    workedMatches = [];
+    fieldErrors = {};
   }
 
   async function handleSubmit(event) {
@@ -1465,40 +1574,17 @@
       } else if (action === 'skipped') {
         submitSuccess = `Duplicate QSO with ${saved.call} on ${saved.band} ${saved.submode || saved.mode} already exists; no fields changed.`;
       } else {
-        submitSuccess = `Logged ${saved.call} on ${saved.band} ${saved.submode || saved.mode} (${formatHzToMHz(saved.freq_hz)} MHz).`;
+        const freqSuffix = saved.freq_hz > 0 ? ` (${formatHzToMHz(saved.freq_hz)} MHz)` : '';
+        submitSuccess = `Logged ${saved.call} on ${saved.band} ${saved.submode || saved.mode}${freqSuffix}.`;
       }
-      call = '';
-      operatorName = '';
-      qth = '';
-      grid = '';
-      country = '';
-      dxcc = '';
-      cqZone = '';
-      ituZone = '';
-      stateCode = '';
-      county = '';
-      iota = '';
-      sotaRef = '';
-      potaRef = '';
-      wwffRef = '';
-      dok = '';
-      sig = '';
-      sigInfo = '';
-      antPath = '';
-      partnerEmail = '';
-      antAz = '';
-      antEl = '';
-      qsoEndTime = '';
-      qslVia = '';
-      qslMsgSent = '';
-      comment = '';
-      notes = '';
-      liveCallbook = null;
-      callbookError = '';
-      callbookWarnings = [];
-      workedMatches = [];
-      syncDefaultRst(mode, submode, propMode, true);
-      fieldErrors = {};
+      saveStoredLastOp({
+        freqMHz: saved.freq_hz > 0 ? formatHzToMHz(saved.freq_hz) : freqMHz.trim(),
+        band: saved.band || band,
+        mode: saved.mode || mode,
+        submode: saved.submode || submode
+      });
+      recentQsos = [saved, ...recentQsos.filter((item) => item.id !== saved.id)].slice(0, 15);
+      resetContactFields();
       await Promise.allSettled([
         loadRecentQsos(activeLogbook.id),
         loadMapContext(activeLogbook.id)
@@ -1514,92 +1600,31 @@
   }
 
   async function clearContact() {
-    call = '';
-    operatorName = '';
-    qth = '';
-    grid = '';
-    country = '';
-    dxcc = '';
-    cqZone = '';
-    ituZone = '';
-    stateCode = '';
-    county = '';
-    iota = '';
-    sotaRef = '';
-    potaRef = '';
-    wwffRef = '';
-    dok = '';
-    sig = '';
-    sigInfo = '';
-    antPath = '';
-    partnerEmail = '';
-    antAz = '';
-    antEl = '';
-    qsoEndTime = '';
-    qslVia = '';
-    qslMsgSent = '';
-    comment = '';
-    notes = '';
-    liveCallbook = null;
-    callbookError = '';
-    callbookWarnings = [];
-    workedMatches = [];
-    syncDefaultRst(mode, submode, propMode, true);
-    fieldErrors = {};
+    resetContactFields();
     submitError = '';
     submitSuccess = '';
     await focusCallsignInput();
   }
 
   async function resetForm() {
-    call = '';
-    band = '20m';
-    freqMHz = '14.074';
+    resetContactFields();
+    band = '';
+    freqMHz = '';
     rxBand = '';
     rxFreqMHz = '';
-    mode = 'FT8';
+    mode = '';
     submode = '';
+    opTouched = true;
     propMode = '';
     satName = '';
-    satMode = 'FM';
-    syncDefaultRst('FT8', '', '', true);
-    qsoEndTime = '';
+    satMode = '';
     operatorOverride = '';
-    operatorName = '';
-    qth = '';
-    grid = '';
-    country = '';
-    dxcc = '';
-    cqZone = '';
-    ituZone = '';
-    stateCode = '';
-    county = '';
-    iota = '';
-    sotaRef = '';
-    potaRef = '';
-    wwffRef = '';
-    dok = '';
-    sig = '';
-    sigInfo = '';
-    antPath = '';
-    partnerEmail = '';
-    antAz = '';
-    antEl = '';
     qslSent = 'N';
     qslSentVia = '';
-    qslVia = '';
-    qslMsgSent = '';
     lotwQslSent = 'N';
     eqslQslSent = 'N';
-    comment = '';
-    notes = '';
-    liveCallbook = null;
-    callbookError = '';
-    callbookWarnings = [];
-    workedMatches = [];
     equipmentTouched = false;
     applyLocationEquipmentDefaults(selectedLocation);
-    fieldErrors = {};
     submitError = '';
     submitSuccess = '';
     await focusCallsignInput();
@@ -1728,7 +1753,7 @@
                 <input
                   type="text"
                   class="input text-xs py-1 px-2 flex-1 min-w-0"
-                  placeholder={`${band} ${submode || mode}`}
+                  placeholder={[band, submode || mode].filter(Boolean).join(' ') || 'Preset name'}
                   aria-label="New preset name"
                   bind:value={newPresetName}
                   onkeydown={(e) => {
@@ -1949,7 +1974,6 @@
                   oninput={handleFreqInput}
                   aria-invalid={fieldErrors.freqMHz ? 'true' : undefined}
                   aria-describedby={fieldErrors.freqMHz ? 'qso-freq-err' : undefined}
-                  required
                 />
               </div>
 
@@ -1964,6 +1988,7 @@
                   aria-invalid={fieldErrors.band ? 'true' : undefined}
                   required
                 >
+                  <option value="">Select band</option>
                   {#each BAND_GROUPS as group}
                     <optgroup label={group.label}>
                       {#each group.bands as item}
@@ -1985,6 +2010,7 @@
                   aria-invalid={fieldErrors.mode ? 'true' : undefined}
                   required
                 >
+                  <option value="">Select mode</option>
                   {#each modeList as item}
                     <option value={item.mode}>{item.mode}</option>
                   {/each}
@@ -2013,6 +2039,10 @@
             </div>
             {#if fieldErrors.freqMHz}
               <span id="qso-freq-err" class="field-error -mt-2">{fieldErrors.freqMHz}</span>
+            {:else if fieldErrors.band}
+              <span class="field-error -mt-2">{fieldErrors.band}</span>
+            {:else if fieldErrors.mode}
+              <span class="field-error -mt-2">{fieldErrors.mode}</span>
             {/if}
 
             <!-- RST Sent & RST Rcvd -->
@@ -2024,11 +2054,8 @@
                   name="rst_sent"
                   type="text"
                   class="input mono"
-                  value={rstSent}
-                  oninput={(event) => {
-                    rstSent = event.currentTarget.value;
-                    rstSentDirty = true;
-                  }}
+                  placeholder={mode ? defaultRst(mode, submode, propMode) : ''}
+                  bind:value={rstSent}
                 />
               </div>
 
@@ -2039,11 +2066,8 @@
                   name="rst_rcvd"
                   type="text"
                   class="input mono"
-                  value={rstRcvd}
-                  oninput={(event) => {
-                    rstRcvd = event.currentTarget.value;
-                    rstRcvdDirty = true;
-                  }}
+                  placeholder={mode ? defaultRst(mode, submode, propMode) : ''}
+                  bind:value={rstRcvd}
                 />
               </div>
             </div>
@@ -2122,21 +2146,25 @@
               {/if}
             </div>
 
-            <!-- Quick-pin activation fields toggle -->
+            <!-- Award & reference field toggles -->
             <div class="pt-2 border-t border-border-muted flex flex-col gap-2">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-xs text-muted mr-1">Pin fields:</span>
+                <span class="text-xs text-muted mr-1">Fields:</span>
                 {#each PINNABLE_FIELDS as item}
                   {@const isPinned = pinnedFields[item.key]}
+                  {@const hasVal = hasPinnedValue(item.key)}
                   <button
                     type="button"
-                    class="px-2 py-0.5 rounded border text-xs font-medium cursor-pointer transition-colors {isPinned
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs font-medium cursor-pointer transition-colors {isPinned
                       ? 'bg-confirmed-bg border-confirmed text-confirmed'
                       : 'bg-subtle border-border text-muted hover:text-ink'}"
                     aria-pressed={isPinned}
                     onclick={() => togglePinnedField(item.key)}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {#if !isPinned && hasVal}
+                      <span class="w-1.5 h-1.5 rounded-full bg-confirmed" aria-hidden="true"></span>
+                    {/if}
                   </button>
                 {/each}
               </div>
@@ -2170,6 +2198,7 @@
                       <label for="qso-pin-pota">POTA reference</label>
                       <AwardRefInput
                         id="qso-pin-pota"
+                        name="pota_ref"
                         program="pota"
                         placeholder="US-2485"
                         bind:value={potaRef}
@@ -2181,6 +2210,7 @@
                       <label for="qso-pin-sota">SOTA reference</label>
                       <AwardRefInput
                         id="qso-pin-sota"
+                        name="sota_ref"
                         program="sota"
                         placeholder="W0C/FR-004"
                         bind:value={sotaRef}
@@ -2192,6 +2222,7 @@
                       <label for="qso-pin-iota">IOTA reference</label>
                       <AwardRefInput
                         id="qso-pin-iota"
+                        name="iota"
                         program="iota"
                         placeholder="NA-099"
                         bind:value={iota}
@@ -2203,6 +2234,7 @@
                       <label for="qso-pin-wwff">WWFF reference</label>
                       <AwardRefInput
                         id="qso-pin-wwff"
+                        name="wwff_ref"
                         program="wwff"
                         placeholder="KFF-2485"
                         bind:value={wwffRef}
@@ -2214,6 +2246,7 @@
                       <label for="qso-pin-dok">DOK</label>
                       <input
                         id="qso-pin-dok"
+                        name="dok"
                         type="text"
                         class="input mono uppercase"
                         placeholder="B12"
@@ -2226,10 +2259,22 @@
                       <label for="qso-pin-sig">SIG</label>
                       <input
                         id="qso-pin-sig"
+                        name="sig"
                         type="text"
                         class="input mono uppercase"
                         placeholder="GMA / BOTA"
                         bind:value={sig}
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="qso-pin-sig-info">SIG info</label>
+                      <input
+                        id="qso-pin-sig-info"
+                        name="sig_info"
+                        type="text"
+                        class="input"
+                        placeholder="Reference or details"
+                        bind:value={sigInfo}
                       />
                     </div>
                   {/if}
@@ -2514,8 +2559,8 @@
               </dl>
             </div>
           </div>
-        {:else if activeTab === 'awards'}
-          <div id="panel-awards" role="tabpanel" aria-labelledby="tab-awards" class="flex flex-col gap-3">
+        {:else if activeTab === 'details'}
+          <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" class="flex flex-col gap-3">
             <div class="field">
               <label for="qso-country">Country</label>
               <input
@@ -2593,63 +2638,7 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-2.5">
-              <div class="field">
-                <label for="qso-iota">IOTA</label>
-                <AwardRefInput
-                  id="qso-iota"
-                  name="iota"
-                  program="iota"
-                  placeholder="NA-099"
-                  bind:value={iota}
-                />
-              </div>
-
-              <div class="field">
-                <label for="qso-sota">SOTA</label>
-                <AwardRefInput
-                  id="qso-sota"
-                  name="sota_ref"
-                  program="sota"
-                  placeholder="W0C/FR-004"
-                  bind:value={sotaRef}
-                />
-              </div>
-
-              <div class="field">
-                <label for="qso-pota">POTA</label>
-                <AwardRefInput
-                  id="qso-pota"
-                  name="pota_ref"
-                  program="pota"
-                  placeholder="US-2485"
-                  bind:value={potaRef}
-                />
-              </div>
-
-              <div class="field">
-                <label for="qso-wwff">WWFF</label>
-                <AwardRefInput
-                  id="qso-wwff"
-                  name="wwff_ref"
-                  program="wwff"
-                  placeholder="KFF-2485"
-                  bind:value={wwffRef}
-                />
-              </div>
-
-              <div class="field">
-                <label for="qso-dok">DOK</label>
-                <input
-                  id="qso-dok"
-                  name="dok"
-                  type="text"
-                  class="input mono uppercase"
-                  placeholder="B12"
-                  bind:value={dok}
-                />
-              </div>
-
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div class="field">
                 <label for="qso-ant-path">Antenna path</label>
                 <select id="qso-ant-path" name="ant_path" class="select" bind:value={antPath}>
@@ -2660,40 +2649,16 @@
               </div>
 
               <div class="field">
-                <label for="qso-sig">SIG (special interest)</label>
+                <label for="qso-email">Partner email</label>
                 <input
-                  id="qso-sig"
-                  name="sig"
-                  type="text"
-                  class="input mono uppercase"
-                  placeholder="GMA / BOTA"
-                  bind:value={sig}
-                />
-              </div>
-
-              <div class="field">
-                <label for="qso-sig-info">SIG info</label>
-                <input
-                  id="qso-sig-info"
-                  name="sig_info"
-                  type="text"
+                  id="qso-email"
+                  name="email"
+                  type="email"
                   class="input"
-                  placeholder="Reference or details"
-                  bind:value={sigInfo}
+                  placeholder="operator@example.com"
+                  bind:value={partnerEmail}
                 />
               </div>
-            </div>
-
-            <div class="field">
-              <label for="qso-email">Partner email</label>
-              <input
-                id="qso-email"
-                name="email"
-                type="email"
-                class="input"
-                placeholder="operator@example.com"
-                bind:value={partnerEmail}
-              />
             </div>
           </div>
         {:else if activeTab === 'satellite'}
@@ -2739,6 +2704,7 @@
               <div class="field">
                 <label for="qso-sat-mode">Satellite mode</label>
                 <select id="qso-sat-mode" name="sat_mode" class="select mono" bind:value={satMode}>
+                  <option value="">Select mode</option>
                   {#each SAT_MODES as sm}
                     <option value={sm}>{sm}</option>
                   {/each}
@@ -2925,7 +2891,7 @@
           <button
             type="button"
             class="btn"
-            title="Clear callsign, RST, grid, and notes while keeping band, mode, and station"
+            title="Clear contact fields while keeping frequency, mode, and station (Esc)"
             onclick={clearContact}
             disabled={submitting}
           >
@@ -2941,7 +2907,12 @@
             Reset all
           </button>
         </div>
-        <button type="submit" class="btn btn-primary" disabled={submitting}>
+        <button
+          type="submit"
+          class="btn btn-primary"
+          title="Save QSO to logbook (Enter)"
+          disabled={submitting}
+        >
           {submitting ? 'Saving QSO...' : 'Save QSO'}
         </button>
       </div>
