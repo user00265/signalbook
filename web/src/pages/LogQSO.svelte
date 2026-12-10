@@ -17,38 +17,7 @@
 
   const PRESETS_STORAGE_KEY = 'signalbook_qso_presets';
   const PINNED_STORAGE_KEY = 'signalbook_qso_pinned_fields';
-  const LAST_OP_STORAGE_KEY = 'signalbook_qso_last_op';
   const QSL_MSG_MAX_LEN = 240;
-
-  function loadStoredLastOp() {
-    const empty = { freqMHz: '', band: '', mode: '', submode: '' };
-    if (typeof window === 'undefined') return empty;
-    try {
-      const raw = window.localStorage.getItem(LAST_OP_STORAGE_KEY);
-      if (!raw) return empty;
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          freqMHz: typeof parsed.freqMHz === 'string' ? parsed.freqMHz : '',
-          band: typeof parsed.band === 'string' ? parsed.band : '',
-          mode: typeof parsed.mode === 'string' ? parsed.mode : '',
-          submode: typeof parsed.submode === 'string' ? parsed.submode : ''
-        };
-      }
-    } catch {
-      // Ignore malformed localStorage entries.
-    }
-    return empty;
-  }
-
-  function saveStoredLastOp(op) {
-    if (typeof window === 'undefined') return;
-    try {
-      window.localStorage.setItem(LAST_OP_STORAGE_KEY, JSON.stringify(op));
-    } catch {
-      // Ignore storage quota or private mode errors.
-    }
-  }
 
   const DEFAULT_PRESETS = [
     {
@@ -450,7 +419,6 @@
   } = $props();
 
   const initialUtc = utcParts();
-  const initialLastOp = loadStoredLastOp();
 
   let activeTab = $state('details');
   let callInputEl = $state(null);
@@ -460,13 +428,12 @@
   let qsoTime = $state(initialUtc.time);
 
   let call = $state('');
-  let band = $state(initialLastOp.band);
-  let freqMHz = $state(initialLastOp.freqMHz);
+  let band = $state('');
+  let freqMHz = $state('');
   let rxBand = $state('');
   let rxFreqMHz = $state('');
-  let mode = $state(initialLastOp.mode);
-  let submode = $state(initialLastOp.submode);
-  let opTouched = $state(false);
+  let mode = $state('');
+  let submode = $state('');
   let propMode = $state('');
   let satName = $state('');
   let satMode = $state('');
@@ -801,7 +768,6 @@
     freqMHz = preset.freqMHz || '';
     mode = preset.mode || '';
     submode = preset.submode || '';
-    opTouched = true;
     propMode = preset.propMode || '';
     satName = preset.satName || '';
     satMode = preset.satMode || '';
@@ -1078,18 +1044,6 @@
       });
       if (!signal?.aborted) {
         recentQsos = Array.isArray(data?.items) ? data.items : [];
-        // Without CAT, pre-fill only the last frequency and mode from the most recent QSO when blank.
-        if (!opTouched && !freqMHz && !band && !mode && recentQsos.length > 0) {
-          const last = recentQsos[0];
-          const lastFreq = last.freq_hz > 0 ? formatHzToMHz(last.freq_hz) : '';
-          const lastBand = last.band || (last.freq_hz > 0 ? bandFromHz(last.freq_hz) : '');
-          const lastMode = last.mode || '';
-          const lastSubmode = last.submode || '';
-          freqMHz = lastFreq;
-          band = lastBand;
-          mode = lastMode;
-          submode = lastSubmode;
-        }
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -1251,7 +1205,6 @@
   function handleBandChange(event) {
     const nextBand = event.currentTarget.value;
     band = nextBand;
-    opTouched = true;
     const spec = BANDS.find((b) => b.name === nextBand);
     const currentHz = parseMHzToHz(freqMHz);
     if (currentHz && (!spec || currentHz < spec.minHz || currentHz > spec.maxHz)) {
@@ -1264,7 +1217,6 @@
 
   function handleFreqInput(event) {
     freqMHz = event.currentTarget.value;
-    opTouched = true;
     const hz = parseMHzToHz(freqMHz);
     if (hz) {
       const matchedBand = bandFromHz(hz);
@@ -1297,7 +1249,6 @@
   function handleModeChange(event) {
     const nextMode = event.currentTarget.value;
     mode = nextMode;
-    opTouched = true;
     const entry = modeList.find((m) => m.mode === nextMode);
     submode = entry && entry.submodes.length > 0 ? entry.submodes[0] : '';
     if (fieldErrors.mode) {
@@ -1307,7 +1258,6 @@
 
   function handleSubmodeChange(event) {
     submode = event.currentTarget.value;
-    opTouched = true;
   }
 
   function handlePropModeChange(event) {
@@ -1577,12 +1527,6 @@
         const freqSuffix = saved.freq_hz > 0 ? ` (${formatHzToMHz(saved.freq_hz)} MHz)` : '';
         submitSuccess = `Logged ${saved.call} on ${saved.band} ${saved.submode || saved.mode}${freqSuffix}.`;
       }
-      saveStoredLastOp({
-        freqMHz: saved.freq_hz > 0 ? formatHzToMHz(saved.freq_hz) : freqMHz.trim(),
-        band: saved.band || band,
-        mode: saved.mode || mode,
-        submode: saved.submode || submode
-      });
       recentQsos = [saved, ...recentQsos.filter((item) => item.id !== saved.id)].slice(0, 15);
       resetContactFields();
       await Promise.allSettled([
@@ -1614,7 +1558,6 @@
     rxFreqMHz = '';
     mode = '';
     submode = '';
-    opTouched = true;
     propMode = '';
     satName = '';
     satMode = '';
@@ -1969,7 +1912,7 @@
                   type="text"
                   inputmode="decimal"
                   class="input mono"
-                  placeholder="14.074"
+                  placeholder="MHz"
                   value={freqMHz}
                   oninput={handleFreqInput}
                   aria-invalid={fieldErrors.freqMHz ? 'true' : undefined}
