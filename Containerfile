@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
+FROM --platform=$BUILDPLATFORM dhi.io/golang:1.27-alpine3.24-dev AS builder
+
+USER root
 
 ARG TARGETOS=linux
 ARG TARGETARCH
@@ -23,9 +25,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -ldflags "-s -w -buildid=${VERSION} -X github.com/user00265/signalbook/internal/app.Version=${VERSION} -X github.com/user00265/signalbook/internal/app.Revision=${REVISION} -X github.com/user00265/signalbook/internal/app.BuildTime=${BUILD_TIME} -X github.com/user00265/signalbook/internal/buildkeys.ClubLogAPIKey=${CLUBLOG_API_KEY} -X github.com/user00265/signalbook/internal/buildkeys.HamDashAPIKey=${HAMDASH_API_KEY}" \
     -o /out/signalbook ./cmd/signalbook
 
-RUN mkdir -p /data/uploads /data/exports && chown -R 65532:65532 /data
+RUN install -d -o 65532 -g 65532 /data/uploads /data/exports
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM dhi.io/static:20261020-alpine3.24
 
 WORKDIR /app
 
@@ -34,7 +36,7 @@ COPY --from=builder --chown=65532:65532 /data /data
 
 VOLUME ["/data"]
 EXPOSE 8080
-USER nonroot:nonroot
+USER 65532:65532
 
 ENTRYPOINT ["/app/signalbook"]
 CMD ["serve"]

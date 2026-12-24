@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Static image used by GoReleaser dockers_v2 (multi-arch binaries staged at $TARGETPLATFORM/signalbook).
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM dhi.io/static:20261020-alpine3.24
 
 ARG TARGETPLATFORM
 
@@ -11,7 +11,7 @@ COPY ${TARGETPLATFORM}/signalbook /app/signalbook
 
 VOLUME ["/data"]
 EXPOSE 8080
-USER nonroot:nonroot
+USER 65532:65532
 
 ENTRYPOINT ["/app/signalbook"]
 CMD ["serve"]
