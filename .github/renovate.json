@@ -53,6 +53,13 @@
         "dockerfile"
       ],
       "groupName": "Container base images"
+    },
+    {
+      "description": "Group local dev Compose image updates",
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "groupName": "Local dev containers"
     }
   ]
 }
