@@ -17,7 +17,27 @@
   "postUpdateOptions": [
     "gomodTidy"
   ],
+  "hostRules": [
+    {
+      "matchHost": "dhi.io",
+      "hostType": "docker",
+      "username": "{{ secrets.MEND_DHI_USERNAME }}",
+      "password": "{{ secrets.MEND_DHI_PASSWORD }}"
+    }
+  ],
   "packageRules": [
+    {
+      "description": "Query dhi.io directly for Docker Hardened Images",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "dhi.io/**"
+      ],
+      "registryUrls": [
+        "https://dhi.io"
+      ]
+    },
     {
       "description": "Group Go minor and patch updates",
       "matchManagers": [
