@@ -231,7 +231,7 @@ func (s *Service) signAndUploadGroup(
 		}
 
 		filename := fmt.Sprintf("signalbook-%s.tq8", strings.ToLower(strings.ReplaceAll(st.Call, "/", "-")))
-		uploadRes, uploadErr := s.client.Upload(ctx, bytes.NewReader(tq8Buf.Bytes()), filename)
+		uploadRes, uploadErr := s.client.Upload(ctx, bytes.NewReader(tq8Buf.Bytes()), filename, service.LogUpload)
 		if uploadErr != nil {
 			tx.Rollback()
 			if certID != "" {

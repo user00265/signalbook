@@ -13,6 +13,7 @@ import (
 	"time"
 
 	gabbi "github.com/user00265/go-gabbi"
+	"github.com/user00265/go-gabbi/service"
 	"gorm.io/gorm"
 
 	"github.com/user00265/signalbook/internal/id"
@@ -199,7 +200,7 @@ func (s *Service) RequestRenewal(
 	}
 
 	filename := strings.ToLower(cred.Cert.Callsign) + ".tq5"
-	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
+	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename, service.RequestUpload)
 	if err != nil {
 		s.deletePendingRenewalAfterUploadError(ctx, pending.ID)
 		return model.LoTWPendingRenewal{}, fmt.Errorf("lotw: submit renewal request: %w", err)
@@ -330,7 +331,7 @@ func (s *Service) CreateCertRequest(
 	}
 
 	filename := strings.ToLower(callsign) + ".tq5"
-	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename)
+	uploadRes, err := s.client.Upload(ctx, bytes.NewReader(tq5Bytes), filename, service.RequestUpload)
 	if err != nil {
 		s.deletePendingRenewalAfterUploadError(ctx, pending.ID)
 		return PendingRequestSummary{}, fmt.Errorf("lotw: submit certificate request: %w", err)
